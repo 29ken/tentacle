@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   defaultSheetTitle,
   exerciseTitle,
+  settleDirection,
   sheetId,
   sheetMeasures,
   sheetSlots,
@@ -11,6 +12,8 @@ import {
   type FundamentalsSheet,
   type SheetExercise,
 } from "./sheet.ts";
+import { catalogueFor } from "./catalogue.ts";
+import { INSTRUMENTS } from "./scales.ts";
 
 const scale = (over: Partial<SheetExercise> = {}): SheetExercise => ({
   family: "scales",
@@ -121,5 +124,46 @@ describe("naming", () => {
   it("marks the octave count only when there is more than one", () => {
     expect(exerciseTitle(scale({ octaves: 2 }), "violin")).toContain("· 2 oct");
     expect(exerciseTitle(scale(), "violin")).not.toContain("oct");
+  });
+});
+
+describe("settleDirection", () => {
+  const shiftReturn = (direction: "up" | "updown"): SheetExercise =>
+    scale({ family: "shifting", shiftPattern: "shiftReturn", direction });
+
+  it("mints one sheet for a drill that ignores its direction, whichever the dial said", () => {
+    const up = sheet({ exercise: settleDirection(shiftReturn("up")) });
+    const updown = sheet({ exercise: settleDirection(shiftReturn("updown")) });
+    expect(sheetXml(up)).toBe(sheetXml(updown)); // the same music…
+    expect(sheetId(up)).toBe(sheetId(updown)); // …is the same document
+    expect(sheetId(sheet({ exercise: settleDirection(scale({ family: "pulse", direction: "updown" })) })))
+      .toBe(sheetId(sheet({ exercise: scale({ family: "pulse", direction: "up" }) })));
+  });
+
+  it("leaves a direction the drill uses alone", () => {
+    expect(settleDirection(scale({ direction: "updown" })).direction).toBe("updown");
+    const oneFinger = scale({ family: "shifting", shiftPattern: "oneFinger", direction: "updown" });
+    expect(settleDirection(oneFinger).direction).toBe("updown");
+  });
+
+  it("keeps the id of every sheet already minted with the settled value", () => {
+    const ex = shiftReturn("updown");
+    expect(settleDirection(ex)).toBe(ex);
+    expect(sheetId(sheet({ exercise: settleDirection(ex) }))).toBe(sheetId(sheet({ exercise: ex })));
+    const pulse = scale({ family: "pulse", direction: "up" });
+    expect(settleDirection(pulse)).toBe(pulse);
+  });
+
+  it("keeps every catalogue search hit on the id it has always been saved under", () => {
+    // The search is the door Fundamentals opens on, so a saved Shift & return came
+    // through here with the catalogue's own direction. Re-saving the same hit must
+    // land on the same tile, or the fix for one duplicate mints another.
+    for (const inst of INSTRUMENTS) {
+      for (const entry of catalogueFor(inst.id)) {
+        const saved = sheet({ instrumentId: inst.id, exercise: entry.exercise });
+        const resaved = sheet({ instrumentId: inst.id, exercise: settleDirection(entry.exercise) });
+        expect(sheetId(resaved)).toBe(sheetId(saved));
+      }
+    }
   });
 });

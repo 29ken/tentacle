@@ -96,6 +96,9 @@ export const PRACTICE_BASES = new Set([
   "tentacle.history.v1",
   "tentacle.history.sheets.v1",
   "tentacle.gamify.v1",
+  // A claimed signed-out bucket the account's backup has not been added to yet (see
+  // useGamification.absorbAnonGamify) — practice the server never received, by definition.
+  "tentacle.gamify.pending.v1",
   "tentacle.studio.v1",
   "tentacle.dailyprogress.v1",
   "tentacle.deep.v1",
@@ -127,6 +130,10 @@ export const SCOPED_BASES = [
   "tentacle.history.v1",
   "tentacle.history.sheets.v1",
   "tentacle.gamify.v1",
+  // A signed-out bucket claimed into this account before its backup had landed, waiting
+  // to be added to it. Only ever written under an account's scope; listed so a sign-out
+  // purges it with the rest (or holds it with the practice) and a rename moves it.
+  "tentacle.gamify.pending.v1",
   "tentacle.studio.v1",
   "tentacle.dailyprogress.v1",
   "tentacle.practiceset.v2",

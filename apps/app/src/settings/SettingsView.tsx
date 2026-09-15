@@ -27,6 +27,7 @@ import {
 import { useStringAge } from "../state/useStringAge.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { isoDay, stringStatus, STRING_INTERVAL_CHOICES } from "./stringAge.ts";
+import { GLIMMER_PRESETS } from "./glimmerPresets.ts";
 import { Select } from "../ui/Select.tsx";
 import { shareOrSaveFile } from "../ui/share.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
@@ -623,7 +624,10 @@ function DeleteAccount({ token, onDeleted }: { token: string; onDeleted: () => v
     setErr(null);
     try {
       await community.deleteAccount(token);
-      signOut();
+      // The account is gone; so is the reason to keep anything of it here. The plain
+      // sign-out would try to upload first, 401 against the session the cascade just
+      // killed, and HOLD the practice on the device for a sign-in that can never come.
+      await signOut({ purge: true });
       onDeleted();
     } catch (e) {
       // A refusal is not a network problem, and saying it is sends the one person who
@@ -842,18 +846,16 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
     // on the spot, so an event queued here and sent later is an event nobody ever
     // receives. trackSignOut() does both halves and is awaited for that reason.
     await trackSignOut();
-    try {
-      // The device's push registration goes WITH the session, in the same call.
-      // Un-registering afterwards could never work: that request authenticates with
-      // the session this one just revoked, so it 401'd, the client swallowed it, and
-      // the token stayed enabled — the signed-out account's homework, comments and
-      // announcements kept arriving on the phone, which on a shared iPad or a resold
-      // device is someone else's phone.
-      await community.logout(token, currentDeviceToken());
-    } catch {
-      /* the local session goes regardless */
-    }
-    signOut();
+    // The device's push registration goes WITH the session, in the same call.
+    // Un-registering afterwards could never work: that request authenticates with
+    // the session this one just revoked, so it 401'd, the client swallowed it, and
+    // the token stayed enabled — the signed-out account's homework, comments and
+    // announcements kept arriving on the phone, which on a shared iPad or a resold
+    // device is someone else's phone. It is handed to signOut rather than called
+    // here because signOut uploads the unsynced practice FIRST, and it needs the
+    // session alive to do it: revoking beforehand turned every one of those uploads
+    // into a 401 and a hold.
+    await signOut({ revoke: () => community.logout(token, currentDeviceToken()) });
     onSignedOut?.();
   };
 
@@ -995,8 +997,9 @@ function TestingSection() {
               />
             </div>
             <div className="row" style={{ gap: 8 }}>
-              {/* nothing, one draw, a ten, the whole collection */}
-              {[0, 130, 650, 5070].map((n) => (
+              {/* nothing, one draw, the bundle of five, forty draws — read from
+                  the purse's own prices, so a repricing never strands the dial */}
+              {GLIMMER_PRESETS.map((n) => (
                 <button key={n} className="tonal" onClick={() => setPreview({ glimmers: n })} style={{ flex: 1 }}>
                   {n}
                 </button>

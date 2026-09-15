@@ -29,6 +29,7 @@ import { timedSlotsToTimeline, type PlayTimeline } from "../live/timeline.ts";
 import {
   buildExercise,
   exerciseLabel,
+  hasDirection,
   type DoubleStopInterval,
   type ExerciseFamily,
   type ExerciseParams,
@@ -85,6 +86,34 @@ export interface FundamentalsSheet {
   bpm: number;
   instrumentId: string;
   exercise: SheetExercise;
+}
+
+/**
+ * The exercise with a direction it does not use pinned to one value.
+ *
+ * The pulse, the foundation rungs and "Shift & return" are up-and-back by nature and
+ * ignore `direction` when they are built (see exercises.hasDirection) — but the id a
+ * sheet is filed under hashes every field of its exercise, so "up" and "up & down" of
+ * the same drill minted two library tiles of identical music, the duplicate the
+ * content-addressing exists to prevent. Settling the field at the point a sheet is
+ * composed, rather than inside the id, keeps ids stable: an id that moved would orphan
+ * the annotations hanging off it.
+ *
+ * The value is whatever the drill's own door has always minted, so that the sheets
+ * already saved through it keep their ids. Shift & return is a catalogue drill, and
+ * the catalogue mints every entry "updown" (catalogue.ts) — the search is the screen
+ * Fundamentals opens on, so that is where its saved sheets came from. The pulse and
+ * the foundation rungs are never in the catalogue; the composer, the recommendations
+ * and the diagnostic presets mint them "up". What this does move is a sheet built by
+ * hand with the composer's dial on the other value — a Shift & return with the dial
+ * left on its "Up" default, a pulse composed after a search hit had set it to "Up &
+ * down" — which, saved again from the same dials, lands on the settled id: a one-time
+ * second tile, with the old one and its marks left where they were.
+ */
+export function settleDirection(ex: SheetExercise): SheetExercise {
+  if (hasDirection(ex.family, ex.shiftPattern)) return ex;
+  const direction: ScaleDirection = ex.family === "shifting" ? "updown" : "up";
+  return ex.direction === direction ? ex : { ...ex, direction };
 }
 
 /** A sheet exercise as the generator's parameter object. */

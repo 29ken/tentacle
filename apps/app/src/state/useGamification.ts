@@ -15,6 +15,7 @@ import { track } from "../analytics/track.ts";
 import { useEffect } from "react";
 import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
+import { PRACTICE_CHANNEL, useSyncStatus } from "./syncStatus.ts";
 import {
   dayOf,
   monthOf,
@@ -75,6 +76,13 @@ export interface Persisted {
   lastSync: string; // ISO date of the newest run already counted
   /** Streak-freezes on hand (rest days you can bank). */
   freezes: number;
+  /**
+   * ISO instant of the last restore paid from this wallet. Unlike XP the wallet
+   * is not monotonic — a restore SPENDS from it — so two copies cannot be merged
+   * by taking the larger (see mergeWallet). "" when nothing has been spent, or on
+   * a snapshot written before the stamp existed.
+   */
+  freezesSpentAt: string;
   /** YYYY-MM of the last monthly freeze grant (so it grants once per month). */
   freezeMonth: string;
   /** YYYY-MM-DD days a freeze has protected (bounded, newest first). */
@@ -94,6 +102,7 @@ function emptyPersisted(): Persisted {
     bestStreak: 0,
     lastSync: "",
     freezes: 0,
+    freezesSpentAt: "",
     freezeMonth: "",
     frozenDays: [],
     declinedRestore: "",
@@ -101,10 +110,76 @@ function emptyPersisted(): Persisted {
 }
 
 /**
+ * Reconcile the freeze wallet of two copies.
+ *
+ * The wallet is a balance that goes DOWN when a streak is bought back, so "the
+ * larger wins" is wrong for it: a second device still holding the pre-spend
+ * balance put the spent freezes straight back on the next merge — and the
+ * protected days union in regardless, so the player kept both the restore and
+ * the freezes it cost, every month, on any two devices. So the copy that SPENT
+ * most recently is taken as the balance, and the other is read as a stale
+ * picture of it, corrected by the two things it can prove the balance missed:
+ *
+ *   • restores it made that the balance never saw — each protected day in its
+ *     list and not in the balance's cost one freeze (two devices both buying a
+ *     streak back before either synced);
+ *   • the monthly grant, which lands on whichever device syncs first in a new
+ *     month: a `freezeMonth` ahead of the balance's is proof of one such grant.
+ *     Only the one is added back — it is the only one known for certain — so a
+ *     skipped month in between stays skipped: never doubled, at worst one short.
+ *
+ * The grant deliberately does NOT stamp the wallet. A stale copy that draws the
+ * month's freeze is still stale, and the cap can swallow the grant on it: 3 on
+ * a copy that never saw the spend stays 3, and taking that as the balance would
+ * refund the spend all over again.
+ *
+ * Two copies neither of which has ever spent merge the way they always did, so
+ * an upgrade changes nothing until a streak is next bought back.
+ *
+ * The choice of "late" must not depend on which copy is `a`: a merge runs on both
+ * devices, each with itself as `a`, and the server carries the result back and
+ * forth between them. Two copies stamped by the SAME spend (the stamp is copied on
+ * every merge, so both then hold that restore and its days) can still differ by
+ * the grants each drew afterwards — an iPad that drew February's and a phone that
+ * skipped February and drew March's. Reading whichever was local as the balance
+ * gave 2 on one device and 3 on the other, and every sync flipped the backup
+ * between them, for ever. So on an equal stamp the copy with the EARLIER grant
+ * month is the balance and the other's month proves the one grant it missed,
+ * which is also the only reading that credits both months; on an equal month
+ * the larger balance has drawn more of the same grants. Either way the result
+ * is the same whichever device asks, so the sync settles.
+ */
+function mergeWallet(a: Persisted, b: Persisted): number {
+  if (!a.freezesSpentAt && !b.freezesSpentAt) return Math.max(a.freezes, b.freezes);
+  const [late, early] = spentLater(a, b) ? [a, b] : [b, a];
+  const seen = new Set(late.frozenDays);
+  const unseenSpends = early.frozenDays.filter((d) => !seen.has(d)).length;
+  const missedGrant = early.freezeMonth > late.freezeMonth ? MONTHLY_FREEZE : 0;
+  return Math.max(0, Math.min(MAX_FREEZES, late.freezes - unseenSpends + missedGrant));
+}
+
+/** Whether `a` is the wallet to read as the balance (see mergeWallet). A strict
+ *  total order on the fields the merge reads, so that swapping the copies swaps
+ *  the answer — and two copies it cannot tell apart give the same result either
+ *  way round. */
+function spentLater(a: Persisted, b: Persisted): boolean {
+  if (a.freezesSpentAt !== b.freezesSpentAt) return a.freezesSpentAt > b.freezesSpentAt;
+  if (a.freezeMonth !== b.freezeMonth) return a.freezeMonth < b.freezeMonth;
+  return a.freezes >= b.freezes;
+}
+
+/**
  * Reconcile two gamification snapshots (the device and the account backup) on
  * sign-in. XP and the lifetime counters are monotonic, so the larger wins;
- * unlocked badges union keeping the earliest unlock date; freeze bookkeeping
- * takes the most-advanced values. Nothing earned on either side is lost.
+ * unlocked badges union keeping the earliest unlock date; the protected days
+ * union and the freeze wallet follows whichever copy moved last (mergeWallet).
+ *
+ * "The larger wins" reads each copy as a picture of the same total, which holds
+ * whenever one side last synced from the other. Two copies that both accrued
+ * since they last met (a school iPad off the network and the phone at home)
+ * keep only the busier one's count — the same trade addXp documents for a
+ * potion. The one bucket known to be an addition rather than a picture, the
+ * anonymous one, is taken in by absorbPersisted instead, which sums.
  */
 export function mergePersisted(a: Persisted, b: Persisted): Persisted {
   const unlocked: Record<string, string> = { ...a.unlocked };
@@ -119,7 +194,8 @@ export function mergePersisted(a: Persisted, b: Persisted): Persisted {
     totals: mergeTotals(a.totals, b.totals),
     bestStreak: Math.max(a.bestStreak, b.bestStreak),
     lastSync: a.lastSync > b.lastSync ? a.lastSync : b.lastSync,
-    freezes: Math.max(a.freezes, b.freezes),
+    freezes: mergeWallet(a, b),
+    freezesSpentAt: a.freezesSpentAt > b.freezesSpentAt ? a.freezesSpentAt : b.freezesSpentAt,
     freezeMonth: a.freezeMonth > b.freezeMonth ? a.freezeMonth : b.freezeMonth,
     frozenDays: [...new Set([...a.frozenDays, ...b.frozenDays])]
       .sort((x, y) => (x < y ? 1 : -1))
@@ -128,6 +204,177 @@ export function mergePersisted(a: Persisted, b: Persisted): Persisted {
     // answer, and an older anchor can only re-open a streak that's long gone.
     declinedRestore: a.declinedRestore > b.declinedRestore ? a.declinedRestore : b.declinedRestore,
   };
+}
+
+/**
+ * Take the anonymous bucket into the account on sign-in.
+ *
+ * mergePersisted reconciles two copies of the SAME player's progress — the device
+ * and the account backup — where the larger counter is the more complete picture
+ * of one thing. The anonymous bucket is not another copy: it is practice done
+ * signed out on this device, after the last sign-out cleared the bare keys, so
+ * nothing in it can be in the account already. Its XP, its cleared quests (which
+ * the purse is paid on) and its run counts are additions, and "the larger wins"
+ * threw the smaller side away: an account with 900 XP that took in a signed-out
+ * afternoon's 80 kept 900, and the two quests the claim prompt had just promised
+ * to keep never arrived. The Studio clock sums its minutes here for exactly this
+ * reason; the counters that grow with practice sum too. Everything that is a
+ * high-water mark or a union still merges as it does for a backup.
+ *
+ * The freeze wallet is the larger of the two, as the backup merge did before it
+ * learned about spends. The bucket's wallet was granted to that copy, one freeze a
+ * month, exactly as the account's was — so it is neither an addition (summing would
+ * hand the player a second monthly freeze) nor a stale picture of the account's
+ * (mergeWallet's premise): a bucket that bought a streak back while signed out
+ * spent from its OWN grants, and reading its post-spend balance as the account's
+ * emptied a wallet the account never spent. The larger is the most the one player
+ * could have banked on either side, and it is bounded by the cap.
+ */
+export function absorbPersisted(account: Persisted, anon: Persisted): Persisted {
+  const merged = mergePersisted(account, anon);
+  const at = account.totals;
+  const bt = anon.totals;
+  return {
+    ...merged,
+    xp: account.xp + anon.xp,
+    questsDone: account.questsDone + anon.questsDone,
+    totals: {
+      ...merged.totals,
+      runs: at.runs + bt.runs,
+      greens: at.greens + bt.greens,
+      perfects: at.perfects + bt.perfects,
+      liveRuns: at.liveRuns + bt.liveRuns,
+      reportRuns: at.reportRuns + bt.reportRuns,
+      greatRuns: at.greatRuns + bt.greatRuns,
+    },
+    freezes: Math.max(account.freezes, anon.freezes),
+  };
+}
+
+/**
+ * The bucket's bookkeeping, taken in ahead of its numbers: what the account's copy
+ * has to know NOW so the engine does not pay for the bucket twice, while the
+ * additions themselves wait for the backup (see absorbAnonGamify).
+ *
+ * History absorbs the bucket's runs in the same pass this runs in, and the engine
+ * re-syncs the moment history changes, paying for every run newer than
+ * `lastSync`. On a scope the sign-out purged that is "" — so without the bucket's
+ * lastSync every signed-out run would be paid again here, and then a third time
+ * when the parked bucket lands. The award keys keep today's quests from being
+ * re-paid the same way; the unlock dates and the high-water marks are the same
+ * either side of the pull.
+ *
+ * The wallet waits with the numbers, protected days included. Until the pull
+ * lands this copy is not the account's, and mergeWallet reads whatever it holds
+ * as a picture of the account's: the bucket's spend stamp would make its
+ * post-spend balance THE balance, and its protected days alone would be charged
+ * to the account as spends it never saw. Either way a wallet the account never
+ * spent came back empty. The cost of waiting is a few seconds in which a streak
+ * bought back while signed out reads as broken.
+ */
+function adoptBookkeeping(account: Persisted, anon: Persisted): Persisted {
+  const merged = mergePersisted(account, anon);
+  return {
+    ...merged,
+    xp: account.xp,
+    questsDone: account.questsDone,
+    totals: {
+      ...merged.totals,
+      runs: account.totals.runs,
+      greens: account.totals.greens,
+      perfects: account.totals.perfects,
+      liveRuns: account.totals.liveRuns,
+      reportRuns: account.totals.reportRuns,
+      greatRuns: account.totals.greatRuns,
+    },
+    freezes: account.freezes,
+    freezesSpentAt: account.freezesSpentAt,
+    freezeMonth: account.freezeMonth,
+    frozenDays: account.frozenDays,
+  };
+}
+
+/**
+ * A claimed bucket the backup has not yet been added to, under the account's own
+ * scoped key so a kill or a sign-out before the pull lands (clearAccount keeps it
+ * under the practice hold) does not lose it. Mirrored in memory for the session.
+ */
+const PENDING_KEY = "tentacle.gamify.pending.v1";
+
+function loadPending(): Persisted | null {
+  if (!canStore()) return null;
+  try {
+    const raw = localStorage.getItem(scopedKey(PENDING_KEY));
+    return raw ? parsePersisted(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePending(p: Persisted | null): void {
+  if (!canStore()) return;
+  try {
+    if (p) localStorage.setItem(scopedKey(PENDING_KEY), JSON.stringify(p));
+    else localStorage.removeItem(scopedKey(PENDING_KEY));
+  } catch {
+    /* quota issues must never break signing in */
+  }
+}
+
+let pendingAbsorb: Persisted | null = loadPending();
+
+/** Whether the account's backup has been merged into this device for the current
+ *  sign-in. A channel nobody registered is one no restore will ever come from. */
+function backupLanded(): boolean {
+  return useSyncStatus.getState().restored[PRACTICE_CHANNEL] !== null;
+}
+
+/**
+ * The accountScope adapter's absorb, on the live store: `raw` is the anonymous
+ * bucket's serialized snapshot (null when there is none).
+ *
+ * The sum has to land on the account's numbers, and on a scope the sign-out purged
+ * those are not on the device until usePracticeSync's pull lands — a pull with no
+ * timeout, retried every few seconds on school Wi-Fi, that the claim prompt does
+ * not wait for. Summing onto the empty copy gave 80, and the pull then merged 80
+ * with the backup's 900 by "the larger wins": the afternoon was gone exactly as
+ * before, whenever the tap beat the network. So until the backup has landed the
+ * bucket is PARKED, and the pull adds it once it has the account's copy in hand
+ * (settlePendingAbsorb); only its bookkeeping goes in now (adoptBookkeeping). A
+ * second bucket parked before the first lands (a sign-out under the practice hold,
+ * more signed-out practice, the same account back) folds into the first — both are
+ * additions, so they add.
+ */
+export function absorbAnonGamify(raw: string | null): void {
+  if (!raw) return;
+  const anon = parsePersisted(raw);
+  const local = gamifySnapshot(useGamification.getState());
+  // hydrate() persists the result under the account's scoped key.
+  if (backupLanded()) {
+    useGamification.getState().hydrate(absorbPersisted(local, anon));
+    return;
+  }
+  pendingAbsorb = pendingAbsorb ? absorbPersisted(pendingAbsorb, anon) : anon;
+  savePending(pendingAbsorb);
+  useGamification.getState().hydrate(adoptBookkeeping(local, anon));
+}
+
+/**
+ * The restored account with the parked bucket added in. usePracticeSync calls this
+ * on the merged snapshot before applying it, so the sum rides the same hydrate and
+ * push as the restore; a no-op when nothing is parked.
+ */
+export function settlePendingAbsorb(restored: Persisted): Persisted {
+  const pending = pendingAbsorb ?? loadPending();
+  if (!pending) return restored;
+  pendingAbsorb = null;
+  savePending(null);
+  return absorbPersisted(restored, pending);
+}
+
+/** Test seam: what is parked for the active scope, if anything. */
+export function _pendingAbsorbForTests(): Persisted | null {
+  return pendingAbsorb;
 }
 
 /** Coerce a partial/untrusted snapshot (e.g. the account backup) into a valid
@@ -202,6 +449,7 @@ export function gamifySnapshot(s: Persisted): Persisted {
     bestStreak: s.bestStreak,
     lastSync: s.lastSync,
     freezes: s.freezes,
+    freezesSpentAt: s.freezesSpentAt,
     freezeMonth: s.freezeMonth,
     frozenDays: s.frozenDays,
     declinedRestore: s.declinedRestore,
@@ -320,6 +568,7 @@ export const useGamification = create<GamifyState>((set, get) => ({
       bestStreak,
       lastSync,
       freezes,
+      freezesSpentAt: s.freezesSpentAt,
       freezeMonth,
       frozenDays,
       declinedRestore: s.declinedRestore,
@@ -336,6 +585,9 @@ export const useGamification = create<GamifyState>((set, get) => ({
       const next: Persisted = {
         ...gamifySnapshot(s),
         freezes: s.freezes - offer.days.length,
+        // Stamp the spend, so a merge with a copy that never saw it does not put
+        // the freezes back (see mergeWallet).
+        freezesSpentAt: new Date().toISOString(),
         frozenDays: [...offer.days, ...s.frozenDays].slice(0, MAX_FROZEN_DAYS),
         bestStreak: Math.max(s.bestStreak, offer.streak),
         // A restore answers the standing question, so any old refusal is spent.
@@ -380,16 +632,15 @@ export const useGamification = create<GamifyState>((set, get) => ({
 }));
 
 accountScope.register({
-  // Pending toasts belong to the previous scope's play — drop them.
-  reload: () => useGamification.setState({ ...load(), celebrations: [] }),
-  absorbAnon: (readAnon) => {
-    const raw = readAnon(KEY);
-    if (!raw) return;
-    // Same union semantics as the account-backup merge on sign-in (monotonic
-    // maxima — see mergePersisted); hydrate() persists under the scoped key.
-    const merged = mergePersisted(gamifySnapshot(useGamification.getState()), parsePersisted(raw));
-    useGamification.getState().hydrate(merged);
+  reload: () => {
+    // Pending toasts belong to the previous scope's play — drop them.
+    useGamification.setState({ ...load(), celebrations: [] });
+    // …and a parked bucket belongs to the scope that parked it.
+    pendingAbsorb = loadPending();
   },
+  // Not the backup merge: the bucket is practice the account has never seen, and
+  // its counters ADD (see absorbPersisted) — once the backup is here to add to.
+  absorbAnon: (readAnon) => absorbAnonGamify(readAnon(KEY)),
 });
 
 /**

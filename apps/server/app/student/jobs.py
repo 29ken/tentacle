@@ -58,6 +58,16 @@ _UPDATABLE = {"status", "result", "error", "error_kind"}
 
 _lock = threading.Lock()  # serialises the read-modify-write in update()
 
+# Boot reconciliation (reclaim_orphans) runs on a thread — main.lifespan starts it
+# and does not wait, so a DB that is cold or unreachable delays the reconcile and
+# not the socket bind. That costs the ordering the inline version had for free:
+# reclaim marks EVERY queued/running row as interrupted, on the reasoning that
+# nothing can still be running because nothing is, and a job created while the
+# reconcile is still deciding would be swept up with the dead ones and its owner
+# told the server restarted. So create() waits for a reconcile in progress before
+# it inserts; free when none is running (tests create jobs without ever booting).
+_reconcile = threading.Lock()
+
 
 def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
@@ -147,6 +157,8 @@ def _insert(conn, user_id: int) -> Job:
 
 
 def create(user_id: int) -> Job:
+    with _reconcile:  # never insert under a boot reconcile — see _reconcile
+        pass
     conn = store.connect()
     try:
         job = _insert(conn, user_id)
@@ -173,6 +185,8 @@ def claim(user_id: int) -> tuple[Job, bool]:
     own per-user lock (service.rebuild) — this one guards a few milliseconds of
     bookkeeping, not the replay.
     """
+    with _reconcile:  # never insert under a boot reconcile — see _reconcile
+        pass
     conn = store.connect()
     try:
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))",
@@ -278,21 +292,22 @@ def reclaim_orphans() -> int:
     """
     if not store.configured():
         return 0
-    conn = store.connect()
-    try:
-        rows = conn.execute(
-            "UPDATE student_rebuild_jobs SET status = ?, error = ?, error_kind = ?, "
-            "updated_at = ? WHERE status IN (?, ?) RETURNING id",
-            (
-                ERROR,
-                "the server restarted while rebuilding — please try again",
-                "interrupted",
-                _utcnow_iso(),
-                QUEUED,
-                RUNNING,
-            ),
-        ).fetchall()
-        conn.commit()
-        return len(rows)
-    finally:
-        conn.close()
+    with _reconcile:
+        conn = store.connect()
+        try:
+            rows = conn.execute(
+                "UPDATE student_rebuild_jobs SET status = ?, error = ?, error_kind = ?, "
+                "updated_at = ? WHERE status IN (?, ?) RETURNING id",
+                (
+                    ERROR,
+                    "the server restarted while rebuilding — please try again",
+                    "interrupted",
+                    _utcnow_iso(),
+                    QUEUED,
+                    RUNNING,
+                ),
+            ).fetchall()
+            conn.commit()
+            return len(rows)
+        finally:
+            conn.close()

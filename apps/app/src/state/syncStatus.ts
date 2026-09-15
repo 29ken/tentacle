@@ -19,6 +19,11 @@
  */
 import { create } from "zustand";
 
+/** usePracticeSync's channel (history, sheets, XP/streaks, The Deep). Named here,
+ *  in the leaf, because the gamification store has to ask about it and is itself
+ *  imported by the sync. */
+export const PRACTICE_CHANNEL = "practice";
+
 interface SyncStatus {
   /** Channel id → the auth token whose data that channel has finished
    *  restoring. null while a restore is in flight (or nobody is signed in). */

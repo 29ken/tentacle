@@ -28,7 +28,7 @@ import {
 import { useDeepState } from "../skins/deep/deepState.ts";
 import { lookSnapshot, useInkyLook } from "../skins/deep/useInkyLook.ts";
 import { boundedFlush, type Flusher, type FlushResult } from "./syncFlush.ts";
-import { registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
+import { PRACTICE_CHANNEL, registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
 import { MAX_AUTH_STRIKES, clearAuthStrikes, noteAuthStrike, useCommunityAuth } from "./useCommunityAuth.ts";
 import {
   mergeRuns,
@@ -41,6 +41,7 @@ import {
   gamifySnapshot,
   mergePersisted,
   normalizePersisted,
+  settlePendingAbsorb,
   useGamification,
   type Persisted,
 } from "./useGamification.ts";
@@ -55,7 +56,7 @@ const SNAPSHOT_VERSION = 5;
 /** This module's restore channel — anything gated on "the account has landed"
  *  waits for it (see syncStatus). Registered at module load, so a reader that
  *  asks before the first pull even starts still waits. */
-const CHANNEL = "practice";
+const CHANNEL = PRACTICE_CHANNEL;
 registerRestoreChannel(CHANNEL);
 const PUSH_DEBOUNCE_MS = 2500; // coalesce a burst of changes into one upload
 const RESTORE_RETRY_MS = 8000; // re-attempt the pull when the server is unreachable
@@ -341,7 +342,13 @@ export async function restoreOnce(
   // taken before the await silently threw that run and its XP away.
   const local = localSnapshot();
   const server = normalizeSnapshot(res.data);
-  const merged = server ? mergeSnapshots(local, server) : local;
+  const union = server ? mergeSnapshots(local, server) : local;
+  // A signed-out bucket claimed before this pull landed is waiting to be ADDED
+  // to the account's numbers, which are only now in hand: added any earlier it
+  // sat on the purged-empty local copy and the merge above threw it away
+  // (see useGamification.absorbAnonGamify). Folded in here so it rides this
+  // same apply and push.
+  const merged = { ...union, gamify: settlePendingAbsorb(union.gamify) };
   applySnapshot(merged);
   refs.version.current = res.version;
   refs.lastSig.current = snapshotSignature(merged);
