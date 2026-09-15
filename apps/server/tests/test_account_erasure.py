@@ -236,6 +236,42 @@ def test_delete_account_erases_analytics_without_the_store_s_own_erase(client, s
     assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 0
 
 
+def test_delete_account_keeps_the_bridged_refresh_without_the_index(client, store, monkeypatch):
+    """The call site's own erase must hold on a database without the refresh index.
+
+    The store that has no erase_user is the one whose refresh_event_firsts, refused the
+    concurrent form for want of uq_event_firsts_actor_name, falls back to a plain
+    REFRESH inside the connection's open transaction and returns without committing —
+    and the call site closes that connection next, which rolls the recompute back. So
+    the bridge is exercised against that shape of refresh, not the current one: the
+    index dropped, the store's refresh replaced by the plain form as it stood, and the
+    view read back afterwards on a fresh connection.
+    """
+    from app.analytics import db as analytics_db
+
+    auth, user = register(client)
+    uid = _uid(user["username"])
+    _seed_side_stores(uid, store)
+    with closing(analytics_db.connect()) as aconn:
+        analytics_db.refresh_event_firsts(aconn)
+        aconn.execute("DROP INDEX uq_event_firsts_actor_name")
+        aconn.commit()
+    assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 1
+
+    monkeypatch.delattr(analytics_db, "erase_user", raising=False)
+    monkeypatch.setattr(
+        analytics_db,
+        "refresh_event_firsts",
+        lambda conn: conn.execute("REFRESH MATERIALIZED VIEW event_firsts"),
+    )
+    assert client.delete("/community/me", headers=auth).status_code == 200
+
+    assert _count(analytics_db.connect, "events", uid) == 0
+    assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 0, (
+        "the bridged refresh was rolled back with the connection"
+    )
+
+
 def test_delete_account_leaves_other_accounts_alone(client, store):
     """The erase is per-user, not per-table — someone else's practice must survive."""
     from app.lessons import db as lessons_db

@@ -721,6 +721,13 @@ def delete_account(
                 aconn.execute("DELETE FROM events WHERE user_id = ?", (uid,))
                 aconn.commit()
                 analytics_db.refresh_event_firsts(aconn)
+                # On a database without the refresh index the store's refresh falls
+                # back to a plain REFRESH inside this connection's open transaction,
+                # and the store that lacks erase_user is the one whose fallback does
+                # not commit it — while closing() below rolls back whatever is left
+                # open. Commit here so the recompute survives on that image too; on
+                # the concurrent path nothing is open and this is a no-op.
+                aconn.commit()
     except Exception:  # noqa: BLE001
         log.exception("analytics erase failed for user %s", uid)
 
