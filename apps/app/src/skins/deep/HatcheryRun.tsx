@@ -78,6 +78,7 @@ import { RANK_NAME, SPARE_AT, rankOf, slotOf, sparesIn } from "./refine.ts";
 import { reducedMotion } from "./reducedMotion.ts";
 import { useInkyLook } from "./useInkyLook.ts";
 import { useTf } from "../../i18n.ts";
+import { announce } from "../../ui/announcer.ts";
 
 /**
  * One row per rarity, and nothing else in this file branches on it.
@@ -555,6 +556,16 @@ export function Reveal({
 
   const prize = prizeOf(draw.key);
   const potion = isBoost(draw.key);
+  // The reveal, spoken through the app's one permanent live region (ui/announcer
+  // .ts) the moment the card is up — not by a role on the card, which mounts with
+  // the prize already inside and so is the change a screen reader skips. The
+  // card IS the reveal: nothing is given away early by saying its tier and name
+  // here, and a player who cannot see the art has no other way to learn what
+  // the water gave up. Both are the card's own text nodes, so their dictionary
+  // entries serve the announcement.
+  useEffect(() => {
+    if (phase === "card") announce(look.label, prize.name);
+  }, [phase, look.label, prize.name]);
   const lit = phase !== "descend" && phase !== "charge"; // the colour is out
   // forceBuilt, so an uncustomised Inky still renders through the part layers —
   // otherwise the flat colourway sprite would show him WITHOUT the prize on.
@@ -723,7 +734,7 @@ export function Reveal({
       )}
 
       {phase === "card" && (
-        <div className={`hx-card${draw.copies > 0 ? " is-copy" : ""}`} role="status">
+        <div className={`hx-card${draw.copies > 0 ? " is-copy" : ""}`}>
           <span className="hx-tier">{look.label}</span>
           {/* For an epic or a legendary the payoff is HIM wearing it. A crown is
               a 257x184 cutout and a card showing it reads like a receipt; the

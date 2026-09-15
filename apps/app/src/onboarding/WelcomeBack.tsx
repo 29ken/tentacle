@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Logo } from "../ui/Logo.tsx";
 import { useTf } from "../i18n.ts";
+import { announce } from "../ui/announcer.ts";
 
 const HOLD_MS = 1500; // fully shown before it starts leaving
 const FADE_MS = 420; // fade-out duration — keep in sync with .welcomeback-out in styles.css
@@ -34,13 +35,18 @@ export function WelcomeBack({ name, onDone }: { name: string; onDone: () => void
     return () => window.clearTimeout(hold);
   }, [close]);
 
+  // Spoken through the app's one permanent live region (ui/announcer.ts), not by
+  // a role on the layer: it mounts with its greeting already inside, which a
+  // screen reader does not reliably announce — and it is gone again in a second
+  // and a half, so a greeting that is not spoken as it lands is never heard.
+  // Once, on mount: the name does not change while it is up.
+  useEffect(() => {
+    announce(tf("Welcome back, {name}", { name }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return createPortal(
-    <div
-      className={["welcomeback-layer", leaving ? "is-leaving" : ""].join(" ")}
-      onClick={close}
-      role="status"
-      aria-label={tf("Welcome back, {name}", { name })}
-    >
+    <div className={["welcomeback-layer", leaving ? "is-leaving" : ""].join(" ")} onClick={close}>
       <div className="welcomeback-card">
         <span className="welcomeback-logo">
           <Logo size={72} />

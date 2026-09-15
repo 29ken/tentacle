@@ -200,19 +200,46 @@ function ownLiveRegions(): string[] {
     .map(rel);
 }
 
+/**
+ * The surfaces that gave up a region of their own and speak through the announcer
+ * instead. Losing the region was the easy half: a banner with neither a role nor
+ * an announce() is quieter than it was before any of this, and the scan above
+ * would count that as progress. So each of these has to be seen calling
+ * announce() — the wiring itself, since no harness here mounts a component.
+ */
+const SPEAKS = [
+  "ui/OfflineBar.tsx",
+  "ui/LockPrompt.tsx",
+  "onboarding/SoundCheck.tsx",
+  "onboarding/WelcomeBack.tsx",
+  "skins/SkinHome.tsx",
+  "skins/deep/HatcheryRun.tsx",
+  "skins/deep/InkyCustomize.tsx",
+];
+
 describe("a banner is heard", () => {
   it("through the one region this section keeps mounted", () => {
     // The announcer must be in the tree from the first render to the last: main.tsx
     // mounts it at the root, beside the notice bar it speaks for.
     const main = readFileSync(join(SRC, "main.tsx"), "utf8");
     expect(main).toMatch(/<LiveAnnouncer \/>/);
-    expect(under(ownLiveRegions(), "ui/")).toEqual(["ui/LiveAnnouncer.tsx"]);
+    expect(under(ownLiveRegions(), "ui/", "onboarding/", "skins/")).toEqual(["ui/LiveAnnouncer.tsx"]);
+  });
+
+  it("because every surface that gave up its own region writes into it", () => {
+    const silent = SPEAKS.filter((f) => {
+      const src = readFileSync(join(SRC, f), "utf8");
+      return !/import \{[^}]*\bannounce\b[^}]*\} from "[^"]*announcer\.ts"/.test(src) || !/\bannounce\(/.test(src);
+    });
+    expect(silent, "lost their live region and never call announce()").toEqual([]);
+    // The notice bar speaks from its queue rather than the component (announcer.test.ts).
+    expect(readFileSync(join(SRC, "ui/notices.ts"), "utf8")).toMatch(/\bannounce\(/);
   });
 
   it("and the rest of the app is not growing regions of its own", () => {
     // The toaster, the studio away bar, the library's consent hold and the rest
     // still mount theirs filled; each belongs to another section. Lower the
     // ceiling as they move to announce().
-    expect(ownLiveRegions().filter((p) => !p.startsWith("ui/")).length).toBeLessThanOrEqual(24);
+    expect(ownLiveRegions().filter((p) => !p.startsWith("ui/")).length).toBeLessThanOrEqual(19);
   });
 });

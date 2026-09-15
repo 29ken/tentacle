@@ -66,6 +66,7 @@ import {
   type PartSlot,
 } from "./parts.ts";
 import { useTf } from "../../i18n.ts";
+import { announce } from "../../ui/announcer.ts";
 
 type Kind = "eye" | "mouth" | "cheek" | "hat" | "cos";
 /** Colour is a category like any other here, but its tiles are dots, not art. */
@@ -334,6 +335,16 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
     }),
     ...(tryColorway ? [COLORWAYS.find((c) => c.id === tryColorway)?.name ?? tryColorway] : []),
   ];
+  // Spoken through the app's one permanent live region (ui/announcer.ts), not by
+  // aria-live on the bar: the bar mounts with its first try-on already inside,
+  // which a screen reader does not reliably announce, so the first thing put on
+  // approval was the one never heard. "Trying on" and the names are the bar's own
+  // text nodes, so their dictionary entries serve the announcement; a change to
+  // the list is a new announcement, the same words again or not.
+  const trying = tryingNames.join(", ");
+  useEffect(() => {
+    if (trying) announce("Trying on", trying);
+  }, [trying]);
 
   // ONCE REBUILT, STAY REBUILT (Ken, 2026-08-28). His own parts are cut from
   // his own render, so the photograph and the rebuild are the same picture —
@@ -431,7 +442,7 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
           the tile you already own in that slot, so the bar teaches the tap
           instead of carrying a button of its own — and leaving does the rest. */}
       {tryingAny && (
-        <div className="ink-tryon" aria-live="polite">
+        <div className="ink-tryon">
           <span className="ink-tryon-what">
             Trying on <strong>{tryingNames.join(", ")}</strong>
             <small className="ink-tryon-back">

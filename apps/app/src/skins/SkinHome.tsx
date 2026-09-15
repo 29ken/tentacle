@@ -76,6 +76,7 @@ const Hatchery = lazy(() => import("./deep/Hatchery.tsx").then((m) => ({ default
 import { dayKey } from "../state/studioTime.ts";
 import { useStudioSession } from "../state/useStudioSession.ts";
 import { useTf } from "../i18n.ts";
+import { announce } from "../ui/announcer.ts";
 
 // The den (and through it the whole three.js stage) stays OUT of the boot path:
 // SkinHome renders on every launch, the den only when the player opens the
@@ -622,12 +623,23 @@ export function SkinHome(props: SkinHomeProps) {
  * invitation — telling someone already signed in to sign in would be a lie —
  * so the stage just says he's on his way and holds.
  */
+const FINDING = "Finding your Inky…";
+const FINDING_SUB = "One moment — his den is still coming down.";
+
 function EmptySea({ signedIn, onSignIn }: { signedIn: boolean; onSignIn: () => void }) {
+  // Spoken through the app's one permanent live region (ui/announcer.ts), not by
+  // aria-live on the stage: it mounts with its text already inside, which a screen
+  // reader does not reliably announce, so a signed-in player whose story had not
+  // landed yet heard nothing at all from an empty stage. The two lines are the
+  // stage's own text nodes, so their dictionary entries serve the announcement.
+  useEffect(() => {
+    if (signedIn) announce(FINDING, FINDING_SUB);
+  }, [signedIn]);
   if (signedIn) {
     return (
-      <div className="sk-empty-sea" aria-live="polite">
-        <span className="sk-empty-sea-title">Finding your Inky…</span>
-        <span className="sk-empty-sea-sub">One moment — his den is still coming down.</span>
+      <div className="sk-empty-sea">
+        <span className="sk-empty-sea-title">{FINDING}</span>
+        <span className="sk-empty-sea-sub">{FINDING_SUB}</span>
       </div>
     );
   }
