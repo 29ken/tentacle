@@ -61,9 +61,36 @@ const DIATONIC_STEPS: Record<DoubleStopInterval, number> = {
 
 const single = (n: ScaleNote): ExerciseSlot => ({ pitches: [n] });
 
-/** Mirror an ascending run back down for "up & down", without repeating the top. */
-function mirror(up: ExerciseSlot[]): ExerciseSlot[] {
-  return [...up, ...up.slice(0, -1).reverse()];
+/**
+ * Mirror an ascending run back down for "up & down", without repeating the top.
+ *
+ * `down` is the same drill generated over the scale's DESCENDING form (see
+ * `descendingForm`), so a melodic minor comes back through its natural 6th and
+ * 7th the way the plain scale does — not through the raised degrees it went up
+ * on. It is cut to the ascent's length because the instrument-ceiling clamp works
+ * on MIDI, and the natural degrees sit lower: left alone, the descent could run
+ * a dyad further than the ascent did and the turn would no longer be symmetric.
+ */
+function mirror(up: ExerciseSlot[], down: ExerciseSlot[] = up): ExerciseSlot[] {
+  return [...up, ...down.slice(0, up.length - 1).reverse()];
+}
+
+/**
+ * The scale each degree reads as on the way DOWN, in ascending order — the same
+ * length as the "up" run, so a drill can be generated over it exactly as over
+ * the ascent. For every type but the melodic minor this IS the ascent; the
+ * melodic minor's descent is recovered from `buildScale`'s own "updown" run,
+ * which is where its natural-form spelling and cautionary accidentals already
+ * live (the same recovery `sequenceRun` does for a sequenced plain scale).
+ */
+function descendingForm(root: Root, type: ScaleType, startOctave: number, octaves: number): ScaleNote[] {
+  const up = buildScale(root, type, startOctave, octaves, "up");
+  if (!type.descendIntervals) return up;
+  const updown = buildScale(root, type, startOctave, octaves, "updown");
+  const n = up.length;
+  // `updown` is [ascent…, descent…] where descent[k] is degree n-2-k, so degree i
+  // reads back at n + (n - 2 - i). The top degree keeps its ascending spelling.
+  return up.map((note, i) => (i === n - 1 ? note : (updown[n + (n - 2 - i)] ?? note)));
 }
 
 /**
@@ -86,17 +113,22 @@ export function buildDoubleStops(
   maxMidi?: number,
 ): ExerciseSlot[] {
   const step = DIATONIC_STEPS[interval];
-  const full = buildScale(root, type, startOctave, octaves + 1, "up");
   const count = octaves * 7 + 1; // one dyad per base-scale degree, incl. the top tonic
-  const up: ExerciseSlot[] = [];
-  for (let i = 0; i < count; i++) {
-    const lower = full[i];
-    const upper = full[i + step];
-    if (!lower || !upper) break;
-    if (maxMidi != null && upper.midi > maxMidi) break; // past the instrument's top
-    up.push({ pitches: [lower, upper] });
-  }
-  return direction === "updown" ? mirror(up) : up;
+  const dyads = (full: ScaleNote[]): ExerciseSlot[] => {
+    const out: ExerciseSlot[] = [];
+    for (let i = 0; i < count; i++) {
+      const lower = full[i];
+      const upper = full[i + step];
+      if (!lower || !upper) break;
+      if (maxMidi != null && upper.midi > maxMidi) break; // past the instrument's top
+      out.push({ pitches: [lower, upper] });
+    }
+    return out;
+  };
+  const up = dyads(buildScale(root, type, startOctave, octaves + 1, "up"));
+  return direction === "updown"
+    ? mirror(up, dyads(descendingForm(root, type, startOctave, octaves + 1)))
+    : up;
 }
 
 /**
@@ -112,19 +144,24 @@ export function buildBrokenThirds(
   direction: ScaleDirection = "up",
   maxMidi?: number,
 ): ExerciseSlot[] {
-  const full = buildScale(root, type, startOctave, octaves + 1, "up");
   const top = octaves * 7; // index of the top tonic within the requested range
-  const up: ExerciseSlot[] = [];
-  for (let i = 0; i < top; i++) {
-    // The pattern reaches a third above the current degree (full[i+2]); if that runs
-    // past the instrument's top, truncate the run so no drill notes the unplayable.
-    if (maxMidi != null && full[i + 2] != null && full[i + 2].midi > maxMidi) break;
-    up.push(single(full[i]));
-    up.push(single(full[i + 2]));
-  }
-  const landing = full[top];
-  if (landing != null && (maxMidi == null || landing.midi <= maxMidi)) up.push(single(landing));
-  return direction === "updown" ? mirror(up) : up;
+  const thirds = (full: ScaleNote[]): ExerciseSlot[] => {
+    const out: ExerciseSlot[] = [];
+    for (let i = 0; i < top; i++) {
+      // The pattern reaches a third above the current degree (full[i+2]); if that runs
+      // past the instrument's top, truncate the run so no drill notes the unplayable.
+      if (maxMidi != null && full[i + 2] != null && full[i + 2].midi > maxMidi) break;
+      out.push(single(full[i]));
+      out.push(single(full[i + 2]));
+    }
+    const landing = full[top];
+    if (landing != null && (maxMidi == null || landing.midi <= maxMidi)) out.push(single(landing));
+    return out;
+  };
+  const up = thirds(buildScale(root, type, startOctave, octaves + 1, "up"));
+  return direction === "updown"
+    ? mirror(up, thirds(descendingForm(root, type, startOctave, octaves + 1)))
+    : up;
 }
 
 /**
@@ -162,14 +199,13 @@ export function buildBariolage(
   pedalMidi: number,
   direction: ScaleDirection = "up",
 ): ExerciseSlot[] {
-  const line = buildScale(root, type, startOctave, octaves, "up");
   const pedal = scaleNoteFromMidi(pedalMidi, root.preferFlats);
-  const up: ExerciseSlot[] = [];
-  for (const n of line) {
-    up.push(single(pedal));
-    up.push(single(n));
-  }
-  return direction === "updown" ? mirror(up) : up;
+  const crossings = (line: ScaleNote[]): ExerciseSlot[] =>
+    line.flatMap((n) => [single(pedal), single(n)]);
+  const up = crossings(buildScale(root, type, startOctave, octaves, "up"));
+  return direction === "updown"
+    ? mirror(up, crossings(descendingForm(root, type, startOctave, octaves)))
+    : up;
 }
 
 /**

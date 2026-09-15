@@ -55,8 +55,8 @@ import { PracticePlan } from "../scoring/PracticePlan.tsx";
 import { ReportNotes } from "../scoring/ReportNotes.tsx";
 import { ReportSummary } from "../scoring/ReportSummary.tsx";
 import { RecordingPlayer } from "../components/RecordingPlayer.tsx";
-import { liveNoteResults } from "../live/liveReport.ts";
 import { countGrades, runId, slimNotes } from "../state/history.ts";
+import { scaleTakeRecord, takeContext, type TakeSnapshot } from "./scaleTake.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { improvement } from "../scoring/improvement.ts";
 import { currentGraderStamp } from "../state/useSkillLevel.ts";
@@ -430,24 +430,38 @@ export function ScalePractice({
    * the tap — the recurring iOS rule, without which the count-in plays late or silent.
    */
   /**
-   * The tempo and notation this run was actually clocked to, frozen at Play.
+   * The exercise this run was actually played on, frozen at Play.
    *
-   * The slider and the +/- steppers are only disabled WHILE a take is running, so
-   * between the take finishing and the player tapping "Get full report" they are
-   * free to dial in the next go — and the report was built from whatever the
-   * slider said at the moment of the tap. Nudge 60 to 100 first and the recording
-   * is graded against a 600 ms grid it was never played to: a player dead on the
-   * click is told they dragged badly, and that verdict is what reaches history and
-   * the student model. Both the graded XML and the click tempo are captured here
-   * so the report describes the take that happened.
+   * Every setup control — the slider, the +/- steppers, Root, Type, the routine
+   * chips — is only disabled WHILE a take is running, so between the take
+   * finishing and the player tapping "Get full report" they are free to dial in
+   * the next go, and everything derived from the controls recomputes under the
+   * result. Nudge 60 to 100 first and the recording was graded against a 600 ms
+   * grid it was never played to: a player dead on the click was told they dragged
+   * badly, and that verdict reached history and the student model. Tap the next
+   * routine chip first and the report, graded correctly, was filed with the NEW
+   * scale's name and key signature and painted onto the NEW scale's noteheads.
+   * So the whole description of the take is captured here — tempo, both XML
+   * copies, label, key, sheet slot and beat grid — and everything that describes
+   * the take afterwards reads it from here, never from the controls.
+   *
+   * React state rather than a ref so the annotated sheet and the playback cursor
+   * render from it too; it is set in the same gesture as `live.start`, so it is
+   * in place before the count-in's first frame.
    */
-  const runSnapRef = useRef<{ bpm: number; xml: string } | null>(null);
+  const [takeSnap, setTakeSnap] = useState<TakeSnapshot | null>(null);
+  const controlsNow = useMemo<TakeSnapshot>(
+    () => ({ bpm, gradedXml, displayXml, label, fifths, sheetKey, timeline }),
+    [bpm, gradedXml, displayXml, label, fifths, sheetKey, timeline],
+  );
+  /** The take being described — frozen at Play while one is on screen, else the controls. */
+  const take = takeContext(takeSnap, controlsNow, live.phase);
   const startLiveRun = useCallback(() => {
-    runSnapRef.current = { bpm, xml: gradedXml };
+    setTakeSnap(controlsNow);
     setStageOpen(true);
     void live.start(timeline, { accompaniment: settings.accompaniment, expressive });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeline, settings.accompaniment, expressive, bpm, gradedXml]);
+  }, [timeline, settings.accompaniment, expressive, controlsNow]);
 
   // A finished take hands the screen back to the score + report on this page.
   useEffect(() => {
@@ -466,55 +480,58 @@ export function ScalePractice({
   // does for a piece in PlayAlong — see getFullReport below.
   const refineRun = useHistory((s) => s.refine);
   const recordedRef = useRef<string | null>(null);
+  /** The history row THIS take was logged as, so the deep report can supersede its
+   *  score. A ref, not state: under a diagnostic preset the report is requested in
+   *  the same commit the row is written, and a state value would still read null
+   *  there. Cleared when the next run starts, and never set for a partial take
+   *  (those are not logged — see scaleTake.shouldLogTake), so a full report on a
+   *  stopped-early take cannot rewrite the previous take's row. */
+  const refineTargetRef = useRef<string | null>(null);
+  /** Which take the screen is on. A report requested for one take and landing
+   *  after the next has started belongs to a take that is gone (see getFullReport). */
+  const takeSeqRef = useRef(0);
   useEffect(() => {
-    if (live.phase !== "done" || live.overall == null) return;
-    const date = new Date().toISOString();
-    const id = runId(date, `scale:${label}`, live.overall);
-    if (recordedRef.current === id) return;
-    recordedRef.current = id;
-    setLoggedRunId(id);
-    saveSheet(sheetKey, displayXml);
-    recordRun({
-      id,
-      key: `scale:${label}`,
-      title: label,
-      date,
-      kind: "live",
-      bpm,
-      a4,
-      overall: live.overall,
-      ...currentGraderStamp(expressive),
-      grades: countGrades(live.notes.map((n) => n.grade)),
-      detail: {
-        notes: liveNoteResults(live.notes, timeline.notes, a4),
-        sheetKey,
-      },
-    });
+    const rec = scaleTakeRecord(take, live, a4, expressive, new Date().toISOString());
+    if (!rec || recordedRef.current === rec.id) return;
+    recordedRef.current = rec.id;
+    refineTargetRef.current = rec.id;
+    setLoggedRunId(rec.id);
+    saveSheet(rec.sheet.key, rec.sheet.xml);
+    recordRun(rec.run);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live.phase, live.overall]);
 
-  // A fresh live run invalidates the previous take's deep report + sheet cursor.
+  // A fresh live run invalidates the previous take's deep report + sheet cursor —
+  // and its claim on the history row that report would have refined, and on the
+  // "better than your last go" comparison. A request still in flight for that take
+  // is disowned here too: it is no longer this screen's business whether it lands,
+  // so the button must not go on saying "Analyzing…" over the new take.
   useEffect(() => {
     if (live.phase === "countin") {
+      takeSeqRef.current += 1;
       setFullReport(null);
       setReportError(null);
+      setReportBusy(false);
       setPlaybackBeat(null);
+      setLoggedRunId(null);
+      refineTargetRef.current = null;
     }
   }, [live.phase]);
 
   // Map a recording-playback time (seconds) onto a scale beat for the annotated
   // sheet's cursor. The take opens with a lead of silence (audio_offset_ms) then
   // the metronome count-in (one bar — see countInBeatsFor), so the scale's beat 0
-  // sits that far in. Played to the metronome at `bpm`, so that's the exact clock.
+  // sits that far in. Played to the metronome at the TAKE's tempo, so that's the
+  // exact clock — the slider may have moved since.
   const playbackBeatFromTime = useCallback(
     (t: number): number | null => {
-      if (!bpm) return null;
+      if (!take.bpm) return null;
       const offsetSec = (fullReport?.audio_offset_ms ?? 0) / 1000;
-      const countInSec = (countInBeatsFor(timeline) * 60) / bpm;
-      const beats = ((t - offsetSec - countInSec) * bpm) / 60;
-      return Math.max(0, Math.min(beats, timeline.totalBeats));
+      const countInSec = (countInBeatsFor(take.timeline) * 60) / take.bpm;
+      const beats = ((t - offsetSec - countInSec) * take.bpm) / 60;
+      return Math.max(0, Math.min(beats, take.timeline.totalBeats));
     },
-    [bpm, fullReport, timeline],
+    [take, fullReport],
   );
 
   // Send the finished live take to the server engine for the deep coaching report
@@ -524,6 +541,7 @@ export function ScalePractice({
   // (recordingLeadMs) or it would anchor the grid on the clicks (see PlayAlong).
   const getFullReport = useCallback(async () => {
     if (!live.recordingUrl) return;
+    const seq = takeSeqRef.current;
     setReportBusy(true);
     setReportError(null);
     try {
@@ -533,50 +551,59 @@ export function ScalePractice({
       const file = new File([blob], `scale-take${ext}`, { type });
       // Grade against the tempo-bearing XML (auto_tempo still refits to the take),
       // not the tempo-stripped notation copy used for on-screen rendering — and
-      // against the copy FROZEN AT PLAY, not whatever the slider says now. The
-      // tempo controls are live again the moment a take finishes, so reading them
-      // here graded the recording to a click it was never played to. Falls back to
-      // the current values for a take that predates the snapshot (an upload).
-      const snap = runSnapRef.current;
-      const xml = snap?.xml ?? gradedXml;
-      const runBpm = snap?.bpm ?? bpm;
+      // against the exercise FROZEN AT PLAY, not whatever the controls say now
+      // (see `takeSnap`): the tempo, so the recording is graded to the click it
+      // was played to; and the label + key signature, so the student model files
+      // the take under the scale that was played rather than the one selected
+      // since. `take` already falls back to the controls for a take that predates
+      // the snapshot.
       const lead = live.recordingLeadMs ?? undefined;
       // The tempo the metronome actually clicked this run at, so the deep report
       // grades timing against the same click the live score did.
-      const rep = await api.analyzeWithScore(file, xml, a4, expressive, true, lead,
-                                             undefined, runBpm);
-      setFullReport(rep);
-      // The deep report graded the SAME take, offline and with the whole take in
-      // hand, so its score supersedes the on-device one everywhere the run is read
-      // back — history, the uncapped archive behind it, the tempo ladder and the
-      // routine-step clearing threshold. PlayAlong has always done this; scales did
-      // not, so the screen showed the server's number while history filed the live
-      // one, and a step could read "cleared" on a take the server scored below the
-      // threshold. `refine` keeps the first number as quickOverall and is
-      // idempotent, so re-fetching a report cannot double-apply it.
-      if (loggedRunId) {
-        refineRun(loggedRunId, {
-          overall: rep.overall_score,
-          pitch: rep.pitch_score,
-          rhythm: rep.rhythm_score,
-        });
+      const rep = await api.analyzeWithScore(file, take.gradedXml, a4, expressive, true, lead,
+                                             undefined, take.bpm);
+      // Has the player started another go while the server was working? Then this
+      // report is about a take that is no longer on screen, and showing it would
+      // print take 1's score as take 2's, hang take 1's annotated sheet under take
+      // 2's recording, and — once take 2 had been logged — rewrite TAKE 2's history
+      // row with take 1's grades. It belongs to a take that is gone, so let it go.
+      if (takeSeqRef.current === seq) {
+        setFullReport(rep);
+        // The deep report graded the SAME take, offline and with the whole take in
+        // hand, so its score supersedes the on-device one everywhere the run is
+        // read back — history, the uncapped archive behind it, the tempo ladder
+        // and the routine-step clearing threshold. PlayAlong has always done this;
+        // scales did not, so the screen showed the server's number while history
+        // filed the live one, and a step could read "cleared" on a take the server
+        // scored below the threshold. `refine` keeps the first number as
+        // quickOverall and is idempotent, so re-fetching a report cannot
+        // double-apply it.
+        if (refineTargetRef.current) {
+          refineRun(refineTargetRef.current, {
+            overall: rep.overall_score,
+            pitch: rep.pitch_score,
+            rhythm: rep.rhythm_score,
+          });
+        }
       }
       // Fold the graded take into the server-side student model (best-effort;
       // signed-out / offline are silent no-ops). Under a diagnostic preset the
-      // caller owns the timing — see ScalePreset.onGraded.
+      // caller owns the timing — see ScalePreset.onGraded. This one goes even for
+      // a take the screen has moved on from: the student really did play it.
       const commit = () => {
         void recordAnalyzedTake({
           report: rep,
           source: "scales",
-          piece: { key: `scale:${label}`, title: label, kind: "scale" },
+          piece: { key: `scale:${take.label}`, title: take.label, kind: "scale" },
           metadata: {
             mode: "live",
             // The tempo the take was played at, not the slider's value now.
-            bpm: runBpm,
+            bpm: take.bpm,
             a4,
             expressive,
-            key_fifths: fifths,
+            key_fifths: take.fifths,
             lead_ms: lead ?? null,
+            partial: live.partial,
             tempo_bpm: rep.tempo_bpm ?? null,
             ...(preset?.tag
               ? { diagnostic_probe: preset.tag, diagnostic_attempt: preset.attempt ?? 1 }
@@ -592,12 +619,14 @@ export function ScalePractice({
         preset?.onGraded?.();
       }
     } catch (e) {
-      setReportError(e instanceof Error ? e.message : String(e));
+      // Same rule for the failure: an error from the previous take's request has
+      // no business appearing under the take now on screen.
+      if (takeSeqRef.current === seq) setReportError(e instanceof Error ? e.message : String(e));
     } finally {
-      setReportBusy(false);
+      // …and it must not clear an "Analyzing…" that belongs to the newer take's request.
+      if (takeSeqRef.current === seq) setReportBusy(false);
     }
-  }, [live.recordingUrl, live.recordingLeadMs, gradedXml, bpm, label, fifths, a4, expressive,
-      loggedRunId, refineRun]);
+  }, [live.recordingUrl, live.recordingLeadMs, live.partial, take, a4, expressive, refineRun]);
 
   // Under a diagnostic probe, run the server report as soon as a live take finishes.
   // The guided check can't ask the player to hunt for "Get full report" — and that
@@ -1053,14 +1082,17 @@ export function ScalePractice({
       {mode === "live" ? (
         <LivePlayView
           live={live}
-          title={label}
+          // The panel is headed for the take it shows: the result and "Hear your take"
+          // below are the frozen take's, and the controls may have moved on to the
+          // next scale before the player reads them.
+          title={take.label}
           wrapperClass=""
           // A scale is the thing a student repeats most, so "better than your
           // last go" is where it reads most clearly — and the drill is exactly
           // where a beginner's absolute score sits still for weeks.
           improvement={
             loggedRunId && live.overall != null
-              ? improvement(live.overall, runs, `scale:${label}`, loggedRunId)
+              ? improvement(live.overall, runs, `scale:${take.label}`, loggedRunId)
               : null
           }
           // The take is played on the full-screen sheet, so bring the result back into view
@@ -1164,7 +1196,7 @@ export function ScalePractice({
                   to sit above the sheet and drive its playback cursor. */}
               <div className="play-results">
                 {live.phase === "done" && live.recordingUrl && !fullReport && (
-                  <RecordingPlayer url={live.recordingUrl} label="Hear your take" exportName={label} />
+                  <RecordingPlayer url={live.recordingUrl} label="Hear your take" exportName={take.label} />
                 )}
                 {live.phase === "done" && live.recordingUrl && !fullReport && (
                   <div className="row" style={{ marginTop: 8, gap: 8, alignItems: "center" }}>
@@ -1211,7 +1243,9 @@ export function ScalePractice({
                       }
                     >
                       <AnnotatedScore
-                        musicXml={displayXml}
+                        // The take's own notation: the controls may have moved on
+                        // to another scale since, and its noteheads are not these.
+                        musicXml={take.displayXml}
                         notes={fullReport.notes}
                         cursorBeat={playbackBeat}
                         confidenceCalibrated={fullReport.analysis?.confidence_calibrated}
