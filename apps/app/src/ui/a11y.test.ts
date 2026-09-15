@@ -180,7 +180,9 @@ function untrappedDialogs(): string[] {
  * overlays sat in exactly that gap. Per file, like `untrappedDialogs`: a file that
  * portals anything must declare a role somewhere — or declare, with `aria-hidden`,
  * that it is decoration something else speaks for (the welcome-back card, whose
- * greeting the announcer has already said).
+ * greeting the announcer has already said) — or spread a `…DialogAttrs()` helper,
+ * which is how a surface that is mounted while hidden (the stage) carries the role
+ * only while it is actually showing.
  */
 function undeclaredPortals(): string[] {
   return sources()
@@ -189,7 +191,8 @@ function undeclaredPortals(): string[] {
       return (
         /createPortal\(/.test(src) &&
         !/role=\{?["'](dialog|alertdialog|status|listbox|menu|tooltip)["']\}?/.test(src) &&
-        !/aria-hidden=\{?["']?true["']?\}?/.test(src)
+        !/aria-hidden=\{?["']?true["']?\}?/.test(src) &&
+        !/\{\.\.\.\w*[dD]ialogAttrs\(/.test(src)
       );
     })
     .map(rel);
