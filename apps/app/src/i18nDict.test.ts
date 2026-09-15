@@ -375,8 +375,11 @@ describe("a count and its unit are one phrase", () => {
 
   it("and the rest of the app is not growing new ones", () => {
     // Other sections' screens still assemble "3 takes" in a template, which no
-    // dictionary key can match; lower the ceiling as each moves to tf().
-    expect(found.template.length).toBeLessThanOrEqual(23);
+    // dictionary key can match; lower the ceiling as each moves to tf(). It sits
+    // exactly on today's count on purpose: with slack in it, a screen that had
+    // moved to tf() could slide back to a template and still fit under it, so
+    // the number has to move in the same change as the screen, either way.
+    expect(found.template.length).toBeLessThanOrEqual(15);
   });
 });
 
