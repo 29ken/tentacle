@@ -38,7 +38,7 @@ import { FocusSetup } from "./FocusSetup.tsx";
 import { useStudioPrefs } from "../state/useStudioPrefs.ts";
 import { useDiagnostic } from "../state/useDiagnostic.ts";
 import { DiagnosticRunner } from "../onboarding/Diagnostic.tsx";
-import { LOCALES, useLocale, useT, type MsgKey } from "../i18n.ts";
+import { LOCALES, useLocale, useT, useTf, type MsgKey } from "../i18n.ts";
 import { LegalLinks } from "../ui/legalLinks.tsx";
 
 const MODES: { id: ThemeMode; key: MsgKey }[] = [
@@ -79,6 +79,7 @@ function LanguageRow() {
         onChange={(v) => setLocale(v as (typeof LOCALES)[number]["code"])}
         options={LOCALES.map((l) => ({ value: l.code, label: l.name }))}
         title={t("language.title")}
+        aria-label={t("language.title")}
       />
     </div>
   );
@@ -118,6 +119,7 @@ function InstrumentRow() {
         onChange={(v) => setInstrument(v as InstrumentId)}
         options={STRING_INSTRUMENTS.map((i) => ({ value: i.id, label: i.name }))}
         title="Your instrument"
+        aria-label="Your instrument"
       />
     </div>
   );
@@ -145,6 +147,7 @@ function TuningReferenceRow() {
         onChange={(v) => setA4(Number(v))}
         options={A4_OPTIONS.map((hz) => ({ value: String(hz), label: `${hz} Hz` }))}
         title="A4 tuning reference"
+        aria-label="A4 tuning reference"
       />
     </div>
   );
@@ -211,6 +214,7 @@ function StringChangeRow() {
             label: c.label,
           }))}
           title="How long a set of strings lasts"
+          aria-label="How long a set of strings lasts"
         />
       </div>
     </div>
@@ -237,6 +241,7 @@ function SheetSizeRow() {
           { value: "2", label: "Large" },
         ]}
         title="Default sheet-music size"
+        aria-label="Default sheet-music size"
       />
     </div>
   );
@@ -260,6 +265,7 @@ function PageDirectionRow() {
           { value: "vertical", label: "Swipe ↑ ↓" },
         ]}
         title="Page-turn direction"
+        aria-label="Page-turn direction"
       />
     </div>
   );
@@ -318,6 +324,7 @@ function LevelRow() {
           { value: "advanced", label: "Advanced · ±6 / 18¢" },
         ]}
         title="Grading strictness"
+        aria-label="Grading strictness"
       />
     </div>
   );
@@ -486,6 +493,7 @@ function ServerRow() {
  *  the copy below reads it). On success the server revokes this account's other
  *  sessions. */
 function ChangePassword({ token }: { token: string }) {
+  const tf = useTf();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [busy, setBusy] = useState(false);
@@ -535,7 +543,9 @@ function ChangePassword({ token }: { token: string }) {
       </label>
       {next.length > 0 && remaining > 0 && (
         <p className="hint-inline">
-          {remaining} more character{remaining === 1 ? "" : "s"} — random words get there fastest.
+          {/* One phrase, not a count + a spliced plural "s": the translator matches whole text nodes. */}
+          {remaining === 1 ? "1 more character" : tf("{n} more characters", { n: remaining })} — random words get there
+          fastest.
         </p>
       )}
       {error && <p className="form-error">{error}</p>}

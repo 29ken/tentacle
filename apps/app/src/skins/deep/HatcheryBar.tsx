@@ -16,11 +16,13 @@ import { ownedSet, useGacha } from "./gacha.ts";
 import { PULL_COST, useGlimmers } from "./glimmers.ts";
 import { prizeOf } from "./prize.ts";
 import { useGlimmerBalance } from "./useGlimmerBalance.ts";
+import { useTf } from "../../i18n.ts";
 
 /** How many pieces of art the bar has room for. */
 const SHOWN = 6;
 
 export function HatcheryBar({ onOpen }: { onOpen: () => void }) {
+  const tf = useTf();
   const balance = useGlimmerBalance();
   const unlocked = useGlimmers((s) => s.unlocked);
   const draws = useGacha((s) => s.draws);
@@ -41,7 +43,9 @@ export function HatcheryBar({ onOpen }: { onOpen: () => void }) {
         <span className="sk-hatchery-sub">
           {/* The pool can no longer exhaust, so there is no "every part is
               yours" state to render — a duplicate refines the slot instead. */}
-          {ready > 0 ? `${ready} draw${ready === 1 ? "" : "s"} ready` : "Practise to draw"}
+          {/* The count goes through tf(): "3 draws ready" built in a template is a text
+              node no key matches, and the bar read English in every locale. */}
+          {ready === 0 ? "Practise to draw" : ready === 1 ? "1 draw ready" : tf("{n} draws ready", { n: ready })}
         </span>
       </span>
 

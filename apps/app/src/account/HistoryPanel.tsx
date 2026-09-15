@@ -314,6 +314,7 @@ function PieceRow({
   onNote: (run: PracticeRun, note: string | undefined) => void;
   onRemove: (id: string) => void;
 }) {
+  const tf = useTf();
   const lastAt = g.runs.reduce((m, r) => (r.date > m ? r.date : m), "");
   const climb = g.trend.length > 1 ? g.trend[g.trend.length - 1] - g.trend[0] : null;
   return (
@@ -322,7 +323,10 @@ function PieceRow({
         <span className="acct-piece-main">
           <span className="acct-piece-title">{g.title}</span>
           <span className="acct-piece-meta">
-            {g.totalRuns} take{g.totalRuns === 1 ? "" : "s"} · best {Math.round(g.best)} · {agoLabel(lastAt)}
+            {/* A plural "s" spliced on as its own text node is untranslatable — a
+                template keeps the whole count as one phrase for every locale. */}
+            {g.totalRuns === 1 ? "1 take" : tf("{n} takes", { n: g.totalRuns })} · best {Math.round(g.best)} ·{" "}
+            {agoLabel(lastAt)}
           </span>
         </span>
         <Sparkline values={g.trend} />

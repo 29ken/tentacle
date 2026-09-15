@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   isOnboarded,
+  levelHint,
   markOnboarded,
   micLevel,
   preferredA4,
@@ -35,5 +36,19 @@ describe("micLevel quality bands", () => {
     expect(RMS_QUIET).toBeLessThan(RMS_HOT);
     expect(micLevel(RMS_QUIET)).toBe("good"); // >= QUIET is good
     expect(micLevel(RMS_HOT)).toBe("good"); // <= HOT is good
+  });
+});
+
+describe("levelHint", () => {
+  it("has a different thing to say for every band, and says what to do", () => {
+    // The line is spoken as well as shown (announce), so each band must be its
+    // own sentence: the same words for "quiet" and "silent" would read as no
+    // change to a screen reader, and the coaching is the point of the step.
+    const hints = (["silent", "quiet", "good", "hot"] as const).map(levelHint);
+    expect(new Set(hints).size).toBe(4);
+    expect(levelHint("silent")).toMatch(/nothing's coming through/);
+    expect(levelHint("quiet")).toMatch(/closer|louder/);
+    expect(levelHint("hot")).toMatch(/ease off|move the phone back/);
+    expect(levelHint("good")).toMatch(/Good, clear level/);
   });
 });

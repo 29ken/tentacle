@@ -47,6 +47,15 @@
   --md-surface-container-highest: #f7f1e4;
   --md-on-surface: #241b12;
   --md-on-surface-variant: #6e5f47;
+  /* Material's inverse pair — a chip of the theme's ink with its paper on top,
+     for the few things that must read over ANY tile (the library's drag pill).
+     Declared once, as indirections: every theme and skin sets the surface pair
+     on <html>, and a var() in a custom property resolves against the element it
+     is declared on, so the flip follows them all. For a long time nothing
+     declared these at all, and the pill that follows the finger painted with no
+     background and inherited colour — unreadable over the board. */
+  --md-inverse-surface: var(--md-on-surface);
+  --md-inverse-on-surface: var(--md-surface);
   --md-outline: #9c8b6e;
   --md-outline-variant: #cdbf9f;
   --md-error: #d6324c;
@@ -1444,6 +1453,74 @@ input[type="file"]::file-selector-button {
 .segment-active {
   background: var(--md-primary);
   color: var(--md-on-primary);
+}
+
+/* Settings → Appearance → UI style: the skin picker.
+
+   Deliberately NOT in skins/skins.css. That sheet is part of the Deep's lazily
+   loaded chunk, which arrives only once a player has chosen the Deep — and the
+   picker is how they choose it. When these rules lived there, every install on
+   the default classic skin saw two unstyled buttons: the swatch is an empty span
+   with no size of its own, so the one thing that advertises the Deep was
+   invisible until the player had already picked it once that session. The
+   picker has to render in EVERY skin, so it lives in the always-loaded sheet.
+   Swatches carry their identity's colors literally, since the target skin's
+   tokens aren't active while you're choosing it. */
+
+.skin-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.skin-option {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  grid-template-areas: "swatch name" "swatch sub";
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1.5px solid var(--md-outline-variant);
+  border-radius: var(--shape-l);
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.skin-option-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 8px 24px -14px var(--glow-hero);
+}
+.skin-option:active {
+  transform: scale(0.99);
+}
+
+.skin-swatch {
+  grid-area: swatch;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.skin-swatch[data-skin-swatch="classic"] {
+  background: linear-gradient(135deg, #e8dbc0 0%, #e8dbc0 49%, #100c0a 51%, #100c0a 100%);
+}
+.skin-swatch[data-skin-swatch="deep"] {
+  background: radial-gradient(circle at 32% 30%, #f6fffd 0%, #bfe8e2 18%, transparent 40%),
+    linear-gradient(160deg, #0b2233 0%, #04080f 60%, #123a3a 100%);
+}
+
+.skin-option-name {
+  grid-area: name;
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+.skin-option-sub {
+  grid-area: sub;
+  font-size: 0.78125rem;
+  color: var(--md-on-surface-variant);
 }
 
 .live-settings {
@@ -4422,6 +4499,22 @@ html.dark .score-wrap {
   font-weight: 800;
   letter-spacing: 0.02em;
   color: var(--accent);
+}
+
+/* Present for a screen reader, absent for everyone else — the app's one live
+   region (ui/LiveAnnouncer.tsx) wears this. Not display:none or visibility:hidden,
+   which take the node out of the accessibility tree along with the layout; the
+   1px clipped box is the shape every reader still speaks. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* Celebration toast (quest done / badge earned / streak extended) */

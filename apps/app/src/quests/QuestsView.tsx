@@ -108,8 +108,13 @@ function Mini({ runs, frozen }: { runs: PracticeRun[]; frozen: ReadonlySet<strin
       <StreakFlame streak={streak} />
       <span className="widget-figures" style={{ "--streak-hue": streakColor(streak) } as CSSProperties}>
         <span className="widget-big" style={{ color: "var(--streak-hue)" }}>
+          {/* The number paints at .widget-big in the streak hue and the unit is the small
+              grey <em> after it, so the count stays OUTSIDE the em — one phrase inside it
+              shrank the whole readout to unit size. The unit is a whole word rather than
+              "day" + a spliced "s": the translator matches each text node exactly, and
+              "day" / "days" are dictionary entries while "s" is not. */}
           {streak}
-          <em> day{streak === 1 ? "" : "s"}</em>
+          <em>{streak === 1 ? " day" : " days"}</em>
         </span>
         <WeekDots runs={runs} compact frozen={frozen} />
       </span>

@@ -274,7 +274,7 @@ export function AnnotatedScore({
         // the user read/scroll, then finish the rest of the score in the background.
         // On a thousand-note piece this makes the sheet interactive in a frame or two
         // instead of after a multi-second whole-score layout.
-        const prog = renderProgressively(osmd, { viewportEl: wrapRef.current });
+        const prog = renderProgressively(osmd, { viewportEl: wrapRef.current, hostEl: host });
         progressiveRef.current = prog;
         await prog.done;
         if (cancelled) return;

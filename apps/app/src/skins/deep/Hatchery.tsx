@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { tapLight } from "../../ui/haptics.ts";
 import { lockBodyScroll } from "../../ui/bodyScrollLock.ts";
 import { useModalDialog } from "../../ui/useFocusTrap.ts";
+import { useBackButton } from "../../ui/hardwareBack.ts";
 import type { BannerId } from "./banners.ts";
 import { useInkyScaleVar } from "./deepState.ts";
 import type { Draw } from "./gacha.ts";
@@ -60,6 +61,10 @@ export function Hatchery({ onClose }: { onClose: () => void }) {
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
   }, [run, onClose]);
+  // Android Back is the same escape hatch: out of the run, then out of the door.
+  // Without a claim the press was swallowed whole (ui/hardwareBack keeps the shell
+  // off it under any aria-modal surface), and the ✕ was the only way out.
+  useBackButton(run ? () => setRun(null) : onClose);
 
   // A drag anywhere on the reveal used to slide this sheet off its own edges and
   // show the den through, during the one moment the app most wants to be looked

@@ -6,6 +6,7 @@ import { useHistory } from "../state/useHistory.ts";
 import { instrumentSpec, useInstrument } from "../state/useInstrument.ts";
 import { useFoundation } from "../practice/useFoundation.ts";
 import { ChevronRightIcon } from "../ui/icons.tsx";
+import { useTf } from "../i18n.ts";
 import { NotationSkeleton } from "../ui/Skeleton.tsx";
 import { Select } from "../ui/Select.tsx";
 import {
@@ -455,6 +456,7 @@ function FindExercise({
   onPickEntry: (entry: CatalogueEntry) => void;
   onBuildYourOwn: () => void;
 }) {
+  const tf = useTf();
   const entries = useMemo(() => catalogueFor(instrumentId), [instrumentId]);
   const hits = useMemo(() => searchCatalogue(entries, { text, group }), [entries, text, group]);
   const pickedId = picked?.startsWith("cat:") ? picked.slice(4) : null;
@@ -468,9 +470,9 @@ function FindExercise({
       <div className="row">
         <strong>Find an exercise</strong>
         <span className="hint" style={{ margin: 0 }}>
-          {hits.length === 0
-            ? "No matches"
-            : `${hits.length} exercise${hits.length === 1 ? "" : "s"}`}
+          {/* Through tf(): a count assembled in a template is one text node no
+              dictionary key equals, so the tally read English in every locale. */}
+          {hits.length === 0 ? "No matches" : hits.length === 1 ? "1 exercise" : tf("{n} exercises", { n: hits.length })}
         </span>
       </div>
       <div className="library-search">

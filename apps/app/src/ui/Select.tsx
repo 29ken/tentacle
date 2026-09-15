@@ -7,6 +7,21 @@
  *
  * Listbox semantics: trigger button (aria-haspopup/expanded), options with
  * aria-selected, arrow-key navigation, Escape/outside-tap to dismiss.
+ *
+ * Naming: the trigger's name is built from BOTH the caller's label and the
+ * current value (aria-labelledby over a hidden label span and the value span),
+ * because a name from either alone loses the other. A native <select> is read as
+ * "Instrument, Violin, pop-up button"; a button carrying only its value says what
+ * is chosen but not what for ("Violin, pop-up button"), and a button carrying
+ * aria-label says what for but never what is chosen — aria-label REPLACES the
+ * button's content in the accessible name, so the selection went silent on every
+ * screen that named its selects. The two spans stay separate text nodes rather
+ * than one composed string so the live translator can still match each by its
+ * exact English. The listbox itself takes the plain label. A title that only
+ * repeats the label is dropped from the trigger: with the label already in the
+ * name, the title would be read a second time as the button's description
+ * ("Your instrument, Viola, pop-up button … Your instrument"), and a tooltip
+ * that says what the row beside it already says is not worth that.
  */
 import {
   Fragment,
@@ -71,6 +86,8 @@ export function Select({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  const labelId = `${menuId}-label`;
+  const valueId = `${menuId}-value`;
 
   const current = String(value);
   const selectedIndex = options.findIndex((o) => o.value === current);
@@ -208,14 +225,24 @@ export function Select({
         type="button"
         className="select-trigger"
         disabled={disabled}
-        title={title}
-        aria-label={ariaLabel}
+        title={title === ariaLabel ? undefined : title}
+        aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => (open ? close(false) : openMenu())}
         onKeyDown={onTriggerKeyDown}
       >
-        <span className="select-value">{selected?.label ?? current}</span>
+        {/* Hidden, not visually-hidden: an element referenced by aria-labelledby
+            contributes its text even when display:none, and nothing has to be
+            kept out of the flex row's layout. */}
+        {ariaLabel && (
+          <span id={labelId} hidden>
+            {ariaLabel}
+          </span>
+        )}
+        <span id={valueId} className="select-value">
+          {selected?.label ?? current}
+        </span>
       </button>
       {open &&
         createPortal(

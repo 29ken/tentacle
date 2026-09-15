@@ -5,6 +5,7 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { Avatar } from "../community/CommunityView.tsx";
 import { timeAgo } from "../community/timeago.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useTf } from "../i18n.ts";
 import { useNotifications } from "./useNotifications.ts";
 import { notificationText, notificationTarget, type NotificationTarget } from "./render.ts";
 import type { AppNotification } from "../api/community.ts";
@@ -92,7 +93,10 @@ function NotificationRow({
   n: AppNotification;
   onOpen?: (target: NotificationTarget) => void;
 }) {
-  const { title, detail } = notificationText(n);
+  // The headline is built here with a name spliced in, so the DOM translator can
+  // never match it; useTf() is what re-renders the row when the language changes
+  // or the locale's dictionary finishes loading.
+  const { title, detail } = notificationText(n, useTf());
   const target = notificationTarget(n);
   const name = n.actor?.display_name || n.actor?.username || "?";
 

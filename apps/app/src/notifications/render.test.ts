@@ -74,6 +74,33 @@ describe("notificationText", () => {
     expect(notificationText(who).title).toBe("Anna K was reported");
   });
 
+  it("looks every headline up as a template, then fills the name in", () => {
+    // The row splices an actor or a class into the sentence, so the DOM translator
+    // can never match the rendered text; the only way the inbox gets a language is
+    // for the TEMPLATE to be what the dictionary is asked for, with the holes
+    // filled afterwards. A tf that marks what it was asked for shows exactly that
+    // — and would show a spliced English sentence if any row skipped it.
+    const seen: string[] = [];
+    const tf = (template: string, params: Record<string, string | number>) => {
+      seen.push(template);
+      return "«" + template.replace(/\{(\w+)\}/g, (_, k) => String(params[k])) + "»";
+    };
+    expect(notificationText(make({}), tf).title).toBe("«Anna K started following you»");
+    expect(notificationText(make({ actor: null }), tf).title).toBe("««Someone» started following you»");
+    expect(
+      notificationText(make({ kind: "assignment", meta: { class: "Strings 101" } }), tf).title,
+    ).toBe("«New homework in Strings 101»");
+    expect(notificationText(make({ kind: "submission", meta: { score: 88 } }), tf).detail).toBe(
+      "«scored 88»",
+    );
+    expect(
+      notificationText(make({ kind: "report", meta: { target: "post" } }), tf).title,
+    ).toBe("««Anna K's post» was reported»");
+    expect(seen).toContain("{who} started following you");
+    expect(seen).toContain("New homework in {cls}");
+    expect(seen).toContain("{what} was reported");
+  });
+
   it("renders nothing for a kind this build doesn't know", () => {
     const n = make({ kind: "some_future_kind" as AppNotification["kind"] });
     expect(notificationText(n).title).toBe("");

@@ -36,6 +36,7 @@ import {
   useDiagnostic,
 } from "../state/useDiagnostic.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useTf } from "../i18n.ts";
 import { TargetIcon } from "../ui/icons.tsx";
 import { fetchStudentModel, type DiagnosticProbe } from "../api/student.ts";
 import { loadSkillLevel, useSkillLevel } from "../state/useSkillLevel.ts";
@@ -374,6 +375,7 @@ function StrictnessProposal({ onDone }: { onDone: () => void }) {
  * dismiss for the session; tap to open the guided runner.
  */
 export function DiagnosticBanner() {
+  const tf = useTf();
   const { info, dismissed, localDone, clearLocalDone, dismiss, refresh } = useDiagnostic();
   const username = useCommunityAuth((s) => s.user?.username ?? null);
   const [phase, setPhase] = useState<"idle" | "intro" | "run" | "propose">("idle");
@@ -546,9 +548,13 @@ export function DiagnosticBanner() {
         <div style={veil} onClick={() => setPhase("idle")}>
           <div className="panel" style={card} onClick={(e) => e.stopPropagation()}>
             <h2>
+              {/* Whole phrases through tf(): a count assembled in a template is one text
+                  node no dictionary key equals, so the heading stayed English abroad. */}
               {resuming
-                ? `Skill check — ${left} take${left === 1 ? "" : "s"} left`
-                : `Skill check — ${probes.length} short takes`}
+                ? left === 1
+                  ? "Skill check — 1 take left"
+                  : tf("Skill check — {n} takes left", { n: left })
+                : tf("Skill check — {n} short takes", { n: probes.length })}
             </h2>
             <p className="hint">
               One take each for your left hand, your timing and your bow. We grade them and

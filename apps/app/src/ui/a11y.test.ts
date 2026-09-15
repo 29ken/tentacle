@@ -101,10 +101,15 @@ function insideLabel(src: string, at: number): boolean {
 function namelessControls(): string[] {
   const out: string[] = [];
   for (const path of sources()) {
-    // The shared wrapper spreads its caller's props, including the label.
-    if (rel(path) === "ui/Select.tsx") continue;
+    // The shared wrappers spread their caller's props, including the label.
+    if (rel(path) === "ui/Select.tsx" || rel(path) === "ui/MultiSelect.tsx") continue;
     const src = flat(readFileSync(path, "utf8"));
-    for (const name of ["select", "input"]) {
+    // The app's own <Select> replaced the native one almost everywhere, and it is no
+    // better named: without an aria-label its trigger announces as its current
+    // value ("English, pop-up button") and its portalled listbox has no name at
+    // all — `title` only demotes to a hint. Scanning for `<select` alone missed
+    // every one of them by case.
+    for (const name of ["select", "Select", "MultiSelect", "input"]) {
       for (const tag of tags(src, name)) {
         // A placeholder names a text field; a date field has none to give.
         if (name === "input" && !tag.text.includes('type="date"')) continue;
@@ -134,10 +139,10 @@ describe("a control says what it is for", () => {
   });
 
   it("and so is the rest of the app", () => {
-    // No ceiling on this one: with the schedule editor's two date pickers named,
-    // all sixteen of these controls in the app carry a name — twelve by
-    // aria-label, two by a <label for>, two by the <label> they sit inside — so
-    // the honest guard is that it stays that way rather than a number to sit on.
+    // No ceiling on this one: with the schedule editor's two date pickers and the
+    // seven Settings <Select>s named, every one of these controls in the app carries
+    // a name — by aria-label, by a <label for>, or by the <label> it sits inside —
+    // so the honest guard is that it stays that way rather than a number to sit on.
     expect(namelessControls()).toEqual([]);
   });
 });
@@ -165,6 +170,37 @@ function untrappedDialogs(): string[] {
     .filter((p) => p !== "ui/PreviewPanel.tsx");
 }
 
+/**
+ * Files that portal a surface into the body without declaring what it is.
+ *
+ * A portalled overlay covers the screen visually and nothing else: to a screen
+ * reader it is more content at the end of the document, and the covered screen is
+ * still there to swipe into. Every other guard here starts from `role="dialog"`, so
+ * a surface that declares no role at all is invisible to them — four full-screen
+ * overlays sat in exactly that gap. Per file, like `untrappedDialogs`: a file that
+ * portals anything must declare a role somewhere — or declare, with `aria-hidden`,
+ * that it is decoration something else speaks for (the welcome-back card, whose
+ * greeting the announcer has already said).
+ */
+function undeclaredPortals(): string[] {
+  return sources()
+    .filter((path) => {
+      const src = readFileSync(path, "utf8");
+      return (
+        /createPortal\(/.test(src) &&
+        !/role=\{?["'](dialog|alertdialog|status|listbox|menu|tooltip)["']\}?/.test(src) &&
+        !/aria-hidden=\{?["']?true["']?\}?/.test(src)
+      );
+    })
+    .map(rel);
+}
+
+describe("a portalled surface says what it is", () => {
+  it("everywhere in the app", () => {
+    expect(undeclaredPortals()).toEqual([]);
+  });
+});
+
 describe("a modal dialog owns the keyboard", () => {
   /**
    * `aria-modal` tells a screen reader the rest of the page is inert; it does
@@ -179,5 +215,67 @@ describe("a modal dialog owns the keyboard", () => {
 
   it("and the rest of the app is not getting worse", () => {
     expect(untrappedDialogs().length).toBeLessThanOrEqual(23);
+  });
+});
+
+/**
+ * Files carrying a live region of their own.
+ *
+ * A live region announces CHANGES to a node already in the tree. A banner that
+ * returns null until it has something to say and then mounts `role="status"`
+ * with its text inside — every banner in the app, until the announcer — is the
+ * case a screen reader skips, and iOS VoiceOver skips most reliably. The app has
+ * one permanent, visually hidden region (ui/LiveAnnouncer.tsx) that banners write
+ * into through ui/announcer.ts; a role on a banner as well is at best redundant
+ * and at worst spoken twice. Per file, like the dialog scan: a file may hold a
+ * region that never unmounts, so this is a floor on the work, not a verdict.
+ */
+function ownLiveRegions(): string[] {
+  return sources()
+    .filter((path) => /aria-live=|role=\{?["']status["']\}?/.test(readFileSync(path, "utf8")))
+    .map(rel);
+}
+
+/**
+ * The surfaces that gave up a region of their own and speak through the announcer
+ * instead. Losing the region was the easy half: a banner with neither a role nor
+ * an announce() is quieter than it was before any of this, and the scan above
+ * would count that as progress. So each of these has to be seen calling
+ * announce() — the wiring itself, since no harness here mounts a component.
+ */
+const SPEAKS = [
+  "ui/OfflineBar.tsx",
+  "ui/LockPrompt.tsx",
+  "onboarding/SoundCheck.tsx",
+  "onboarding/WelcomeBack.tsx",
+  "skins/SkinHome.tsx",
+  "skins/deep/HatcheryRun.tsx",
+  "skins/deep/InkyCustomize.tsx",
+];
+
+describe("a banner is heard", () => {
+  it("through the one region this section keeps mounted", () => {
+    // The announcer must be in the tree from the first render to the last: main.tsx
+    // mounts it at the root, beside the notice bar it speaks for.
+    const main = readFileSync(join(SRC, "main.tsx"), "utf8");
+    expect(main).toMatch(/<LiveAnnouncer \/>/);
+    expect(under(ownLiveRegions(), "ui/", "onboarding/", "skins/")).toEqual(["ui/LiveAnnouncer.tsx"]);
+  });
+
+  it("because every surface that gave up its own region writes into it", () => {
+    const silent = SPEAKS.filter((f) => {
+      const src = readFileSync(join(SRC, f), "utf8");
+      return !/import \{[^}]*\bannounce\b[^}]*\} from "[^"]*announcer\.ts"/.test(src) || !/\bannounce\(/.test(src);
+    });
+    expect(silent, "lost their live region and never call announce()").toEqual([]);
+    // The notice bar speaks from its queue rather than the component (announcer.test.ts).
+    expect(readFileSync(join(SRC, "ui/notices.ts"), "utf8")).toMatch(/\bannounce\(/);
+  });
+
+  it("and the rest of the app is not growing regions of its own", () => {
+    // The toaster, the studio away bar, the library's consent hold and the rest
+    // still mount theirs filled; each belongs to another section. Lower the
+    // ceiling as they move to announce().
+    expect(ownLiveRegions().filter((p) => !p.startsWith("ui/")).length).toBeLessThanOrEqual(19);
   });
 });

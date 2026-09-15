@@ -7,6 +7,7 @@
  */
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
 import { useModalDialog } from "./useFocusTrap.ts";
+import { useBackButton } from "./hardwareBack.ts";
 
 const OUT_SIZE = 256; // px — crisp avatar without bloating the stored data URL
 const JPEG_QUALITY = 0.85;
@@ -32,6 +33,11 @@ export function ImageCropper({
   // button that opened the picker gets the ring back.
   const rootRef = useRef<HTMLDivElement | null>(null);
   useModalDialog(rootRef);
+  // Android Back under this scrim is the Cancel button: the shell keeps its hands
+  // off under any aria-modal surface, so without a claim of its own the press is
+  // swallowed and the only way out is the button. Backing out discards the crop
+  // exactly as Cancel does — nothing is written until "Use photo".
+  useBackButton(onCancel);
 
   // Size the stage to fit the screen (and keep it square on rotate/resize).
   useEffect(() => {

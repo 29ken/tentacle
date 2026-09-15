@@ -69,9 +69,71 @@ async function fromCamera(source: "camera" | "photos"): Promise<string | null | 
 }
 
 /**
+ * How long a picker that has already closed may still be at work before focus
+ * having come back with no file is read as a cancel.
+ *
+ * iOS dismisses the photo sheet BEFORE it hands the file over: a 12 MP HEIC is
+ * transcoded to JPEG first, which takes a second or two on an older phone, and
+ * `change` fires only at the end of that. An 800 ms grace — enough for a desktop
+ * dialog — resolved the cancel while the transcode was still running and then
+ * ignored the photo when it arrived, so "Choose a file" quietly dropped exactly
+ * the pictures a camera roll is full of. Every browser that fires `cancel`
+ * (iOS 16.4, Chrome 113, Firefox 91 and later) reports a real cancel at once
+ * regardless of this figure; it is the wait only a browser without that event
+ * pays, and a few seconds of "Loading" after backing out of a picker there is
+ * the far cheaper of the two mistakes.
+ */
+export const PICKER_SETTLE_MS = 4000;
+
+/** The ways a hidden file picker can end, as fromFileInput hears them. */
+export interface PickerSettler {
+  /** `change` fired; the file, or null when it fired with none. */
+  change(file: File | null): void;
+  /** `cancel` fired — the browser saying the user backed out. Authoritative. */
+  cancel(): void;
+  /** Focus came back to the window: the picker sheet has closed, one way or another. */
+  focusReturned(): void;
+}
+
+/**
+ * Fold the three ways a picker ends into one answer, given exactly once.
+ *
+ * The first of `change` and `cancel` wins outright. Focus returning is only a
+ * hint — the sheet closed, and either a file or nothing is on its way — so it
+ * starts the grace above rather than deciding; a `change` inside that grace
+ * cancels the timer, which is what the old code lacked: its timer settled null
+ * and latched, so the file that followed was thrown away. Pure and timer-driven,
+ * so the race is testable without a DOM.
+ */
+export function fileInputSettler(
+  finish: (file: File | null) => void,
+  graceMs = PICKER_SETTLE_MS,
+): PickerSettler {
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const done = (file: File | null) => {
+    if (settled) return;
+    settled = true;
+    if (timer !== null) clearTimeout(timer);
+    finish(file);
+  };
+  return {
+    change: done,
+    cancel: () => done(null),
+    focusReturned: () => {
+      // Focus can flicker back more than once while a sheet dismisses; one
+      // grace, from the first return.
+      if (settled || timer !== null) return;
+      timer = setTimeout(() => done(null), graceMs);
+    },
+  };
+}
+
+/**
  * Hidden `<input type="file">`; `capture` nudges mobile straight to the camera.
- * Resolves null on cancel — including iOS, which never fires `change` when the
- * user backs out, so we also watch for focus returning to the page.
+ * Resolves null on cancel — including a browser that never fires `cancel` when
+ * the user backs out (iOS before 16.4), so focus returning to the page is
+ * watched as well; see fileInputSettler for how the two are reconciled.
  */
 function fromFileInput(capture: boolean): Promise<string | null> {
   return new Promise((resolve) => {
@@ -81,32 +143,19 @@ function fromFileInput(capture: boolean): Promise<string | null> {
     if (capture) input.setAttribute("capture", "environment");
     input.style.display = "none";
 
-    let settled = false;
-    const finish = (value: string | null) => {
-      if (settled) return;
-      settled = true;
+    const settler = fileInputSettler((file) => {
       window.removeEventListener("focus", onFocus);
       input.remove();
-      resolve(value);
-    };
-
-    // When the picker closes, focus returns to the window. If no file landed
-    // shortly after, treat it as a cancel (so the caller never hangs on "Loading").
-    const onFocus = () => {
-      setTimeout(() => {
-        if (!input.files || input.files.length === 0) finish(null);
-      }, 800);
-    };
-
-    input.onchange = () => {
-      const file = input.files?.[0];
-      if (!file) return finish(null);
+      if (!file) return resolve(null);
       const reader = new FileReader();
-      reader.onload = () => finish(typeof reader.result === "string" ? reader.result : null);
-      reader.onerror = () => finish(null);
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
       reader.readAsDataURL(file);
-    };
-    input.oncancel = () => finish(null);
+    });
+
+    const onFocus = () => settler.focusReturned();
+    input.onchange = () => settler.change(input.files?.[0] ?? null);
+    input.oncancel = () => settler.cancel();
 
     window.addEventListener("focus", onFocus);
     document.body.appendChild(input);

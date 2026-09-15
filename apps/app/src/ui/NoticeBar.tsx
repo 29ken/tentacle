@@ -6,6 +6,11 @@ import { dismissNotice, useNotices, type Notice } from "./notices.ts";
  * the top safe area, newest last. Mounted once at the app root, outside <App/>, so
  * a page-turn transition never unmounts one mid-read. Tap the bar to dismiss it;
  * the action button runs its callback and dismisses.
+ *
+ * No live-region role here: a bar mounts with its text already inside, and a
+ * region that appears filled is the change a screen reader does not reliably
+ * speak. notify() announces through ui/announcer.ts instead; a role on the bar
+ * as well would have the readers that DO announce insertions say it twice.
  */
 export function NoticeBar() {
   const notices = useNotices();
@@ -26,7 +31,7 @@ function NoticeRow({ notice }: { notice: Notice }) {
     return () => window.clearTimeout(id);
   }, [notice.id, notice.ttlMs]);
   return (
-    <div className="notice-bar" role="status" aria-live="polite">
+    <div className="notice-bar">
       <button type="button" className="notice-text" onClick={() => dismissNotice(notice.id)}>
         {notice.text}
       </button>

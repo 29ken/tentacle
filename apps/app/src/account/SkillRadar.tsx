@@ -186,8 +186,11 @@ export function SkillRadar({ skills }: { skills: RadarSkill[] }) {
         {selected ? (
           <>
             <strong style={{ color: "var(--md-on-surface)" }}>{selected.label}</strong> —{" "}
-            {Math.round(selected.level)}/100 · {selected.observations} observation
-            {selected.observations === 1 ? "" : "s"} · {Math.round(selected.confidence * 100)}% confident
+            {Math.round(selected.level)}/100 · {selected.observations}
+            {/* Whole words, not a spliced plural "s": the translator matches each text
+                node exactly, so "observations" can be translated and "s" cannot. */}
+            {selected.observations === 1 ? " observation" : " observations"} ·{" "}
+            {Math.round(selected.confidence * 100)}% confident
           </>
         ) : (
           "Tap a point to see its score"

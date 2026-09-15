@@ -6,11 +6,14 @@
  * with nothing registered Back does nothing anywhere: no screen pops, and at the
  * tab root the activity does not finish either, so the app cannot even be left.
  * The properties worth pinning are therefore "the deepest open thing closes",
- * "when nothing is open, the press leaves the app" — and, because the app frame
- * is the only screen registering so far, "a press under a surface the frame
- * cannot see moves nothing at all".
+ * "when nothing is open, the press leaves the app", "a press under a surface the
+ * frame cannot see moves nothing at all" — and, since there is no component
+ * harness to press Back inside a reader, that every surface which holds the
+ * screen actually registers a claim, because the runtime falls back to silence
+ * the moment one is dropped.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { exitApp } = vi.hoisted(() => ({ exitApp: vi.fn() }));
@@ -110,13 +113,25 @@ describe("a press", () => {
   });
 
   it("does not close the app under a dialog that claimed nothing", () => {
-    // Every full-screen surface other sections portal over the frame — the
-    // readers, the age gate, the break screen — registers no claim yet. Leaving
-    // the app from under one would be the worst answer available.
-    vi.stubGlobal("document", { querySelector: () => ({}) });
+    // A surface that holds the screen without a claim — the prompts the shell
+    // does not know about, or a reader whose claim a refactor dropped — must
+    // still stop the press here: leaving the app from under one would be the
+    // worst answer available. The stub answers only the selector the runtime
+    // really asks, so a rename of the attribute it looks for fails this test
+    // rather than silently matching everything.
+    vi.stubGlobal("document", {
+      querySelector: (sel: string) => (sel === '[aria-modal="true"]' ? {} : null),
+    });
     mount(null, 1);
     pressBack();
     expect(exitApp).not.toHaveBeenCalled();
+  });
+
+  it("leaves the app when the only thing on screen is the tab root", () => {
+    vi.stubGlobal("document", { querySelector: () => null });
+    mount(null, 1);
+    pressBack();
+    expect(exitApp).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -155,6 +170,81 @@ describe("the app frame's own answer", () => {
 
   it("keeps the tour on the home tab, where its anchors are", () => {
     expect(shellBack({ ...shell, tourOpen: true, homeTab: false })).toBe("home");
+  });
+});
+
+/** Every component source under src/, as [path relative to src, text]. */
+function sources(): [string, string][] {
+  const root = new URL("..", import.meta.url).pathname;
+  const out: [string, string][] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (name.endsWith(".tsx") && !name.endsWith(".test.tsx")) {
+        out.push([relative(root, full), readFileSync(full, "utf8")]);
+      }
+    }
+  };
+  walk(root);
+  return out;
+}
+
+describe("every surface that holds the screen", () => {
+  // `aria-modal="true"` is the attribute the runtime itself reads to decide the
+  // shell is not what the player is looking at (overlayOnScreen), so it is the
+  // honest list of surfaces a press can land under. Each has to answer Back
+  // itself: the shell holds its hands off under one, so a surface without a
+  // claim swallows the press in silence — the failure this whole file exists
+  // for, and one no test could see until now, since the only wiring assertion
+  // was on App.tsx.
+
+  /** Surfaces the app frame answers for, from its own state (shellBack). */
+  const SHELL_ANSWERS = new Set(["onboarding/Welcome.tsx", "tour/Tour.tsx", "onboarding/SheetPrefsPrompt.tsx"]);
+
+  /** Surfaces that still register nothing. Back under one does what it did before
+   *  any of this existed — nothing — which is the documented interim contract,
+   *  not a regression. Each belongs to another section; when one gains its claim
+   *  the assertion below insists its entry be removed, so this cannot go stale. */
+  const NOT_YET = new Set([
+    "account/ClaimAnonPrompt.tsx",
+    "classroom/ClassroomsView.tsx",
+    "classroom/StudentDetail.tsx",
+    "community/AgeGatePrompt.tsx",
+    "live/StageControls.tsx",
+    "quests/StreakRestorePrompt.tsx",
+  ]);
+
+  const modal = sources().filter(([, src]) => /aria-modal=(?:"true"|\{true\})/.test(src));
+
+  it("is a real list", () => {
+    // The readers, the Hatchery, the break screen — a scan that found none of them
+    // would be scanning the wrong tree, and pass for nothing.
+    const files = new Set(modal.map(([f]) => f));
+    for (const f of [
+      "library/PdfReader.tsx",
+      "library/FullscreenScore.tsx",
+      "skins/deep/Hatchery.tsx",
+      "skins/deep/InkyCustomize.tsx",
+      "studio/BreakScreen.tsx",
+    ]) {
+      expect(files, `${f} no longer holds the screen?`).toContain(f);
+    }
+  });
+
+  it("claims Back, unless the shell answers for it", () => {
+    const silent = modal
+      .filter(([f, src]) => !SHELL_ANSWERS.has(f) && !NOT_YET.has(f) && !/useBackButton\(/.test(src))
+      .map(([f]) => f);
+    expect(silent, "aria-modal surfaces with no useBackButton — Back is swallowed under these").toEqual([]);
+  });
+
+  it("keeps the list of surfaces that still register nothing honest", () => {
+    for (const f of NOT_YET) {
+      const hit = modal.find(([file]) => file === f);
+      expect(hit, `${f} is no longer a modal surface — drop it from NOT_YET`).toBeDefined();
+      expect(hit![1], `${f} now claims Back — drop it from NOT_YET`).not.toMatch(/useBackButton\(/);
+    }
   });
 });
 
