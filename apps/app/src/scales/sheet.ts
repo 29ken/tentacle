@@ -99,16 +99,19 @@ export interface FundamentalsSheet {
  * composed, rather than inside the id, keeps ids stable: an id that moved would orphan
  * the annotations hanging off it.
  *
- * The value is whatever the drill's own door has always minted, so that the sheets
- * already saved through it keep their ids. Shift & return is a catalogue drill, and
- * the catalogue mints every entry "updown" (catalogue.ts) — the search is the screen
- * Fundamentals opens on, so that is where its saved sheets came from. The pulse and
- * the foundation rungs are never in the catalogue; the composer, the recommendations
- * and the diagnostic presets mint them "up". What this does move is a sheet built by
- * hand with the composer's dial on the other value — a Shift & return with the dial
- * left on its "Up" default, a pulse composed after a search hit had set it to "Up &
- * down" — which, saved again from the same dials, lands on the settled id: a one-time
- * second tile, with the old one and its marks left where they were.
+ * The value is the one the drill's main door has always minted, so that the sheets
+ * saved through it keep their ids. The pulse and the foundation rungs have one door
+ * worth the name — the composer, the recommendations and the diagnostic presets all
+ * mint them "up". Shift & return has two that disagree: the catalogue mints every
+ * entry "updown" (catalogue.ts), and the search it feeds is the screen Fundamentals
+ * opens on; the recommendation pills mint "up" (recommend.stepExercise — the
+ * technique routine's "Next up" step, and the "Weakest: shifting" row). The
+ * catalogue's value wins because that is where most of its saved sheets came from,
+ * and the pills' sheets pay for it: a Shift & return saved from a pill, like one
+ * built by hand with the composer's dial left on its "Up" default — or a pulse
+ * composed after a search hit had set the dial to "Up & down" — lands, saved again
+ * from the same door, on the settled id: a one-time second tile, with the old one
+ * and its marks left where they were.
  */
 export function settleDirection(ex: SheetExercise): SheetExercise {
   if (hasDirection(ex.family, ex.shiftPattern)) return ex;
