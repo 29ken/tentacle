@@ -195,7 +195,6 @@ const DICT: Record<string, string> = {
  "You're offline — minting a new code needs a connection.": "你处于离线状态——生成新代码需要网络连接。",
  "Nothing in this window — their last practice was before it.": "此时间段内没有记录——上次练习在此之前。",
  "No practice recorded yet.": "尚无练习记录。",
- "No graded runs in this class yet": "这个班级还没有已评分的演奏",
  "One moment…": "请稍候…",
  "Unlike": "取消赞",
  "Like": "赞",

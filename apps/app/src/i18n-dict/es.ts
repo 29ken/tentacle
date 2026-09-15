@@ -195,7 +195,6 @@ const DICT: Record<string, string> = {
  "You're offline — minting a new code needs a connection.": "Estás sin conexión — generar un código nuevo necesita conexión.",
  "Nothing in this window — their last practice was before it.": "Nada en este periodo — su última práctica fue antes.",
  "No practice recorded yet.": "Aún no hay práctica registrada.",
- "No graded runs in this class yet": "Aún no hay sesiones evaluadas en esta clase",
  "One moment…": "Un momento…",
  "Unlike": "Ya no me gusta",
  "Like": "Me gusta",

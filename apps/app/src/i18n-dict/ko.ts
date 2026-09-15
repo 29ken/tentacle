@@ -195,7 +195,6 @@ const DICT: Record<string, string> = {
  "You're offline — minting a new code needs a connection.": "오프라인 상태입니다. 새 코드를 만들려면 연결이 필요합니다.",
  "Nothing in this window — their last practice was before it.": "이 기간에는 기록이 없습니다. 마지막 연습은 그 이전입니다.",
  "No practice recorded yet.": "아직 연습 기록이 없습니다.",
- "No graded runs in this class yet": "이 클래스에는 아직 채점된 연주가 없습니다",
  "One moment…": "잠시만요…",
  "Unlike": "좋아요 취소",
  "Like": "좋아요",
