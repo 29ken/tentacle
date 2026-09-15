@@ -134,14 +134,37 @@ function emptyPersisted(): Persisted {
  *
  * Two copies neither of which has ever spent merge the way they always did, so
  * an upgrade changes nothing until a streak is next bought back.
+ *
+ * The choice of "late" must not depend on which copy is `a`: a merge runs on both
+ * devices, each with itself as `a`, and the server carries the result back and
+ * forth between them. Two copies stamped by the SAME spend (the stamp is copied on
+ * every merge, so both then hold that restore and its days) can still differ by
+ * the grants each drew afterwards — an iPad that drew February's and a phone that
+ * skipped February and drew March's. Reading whichever was local as the balance
+ * gave 2 on one device and 3 on the other, and every sync flipped the backup
+ * between them, for ever. So on an equal stamp the copy with the EARLIER grant
+ * month is the balance and the other's month proves the one grant it missed,
+ * which is also the only reading that credits both months; on an equal month
+ * the larger balance has drawn more of the same grants. Either way the result
+ * is the same whichever device asks, so the sync settles.
  */
 function mergeWallet(a: Persisted, b: Persisted): number {
   if (!a.freezesSpentAt && !b.freezesSpentAt) return Math.max(a.freezes, b.freezes);
-  const [late, early] = a.freezesSpentAt >= b.freezesSpentAt ? [a, b] : [b, a];
+  const [late, early] = spentLater(a, b) ? [a, b] : [b, a];
   const seen = new Set(late.frozenDays);
   const unseenSpends = early.frozenDays.filter((d) => !seen.has(d)).length;
   const missedGrant = early.freezeMonth > late.freezeMonth ? MONTHLY_FREEZE : 0;
   return Math.max(0, Math.min(MAX_FREEZES, late.freezes - unseenSpends + missedGrant));
+}
+
+/** Whether `a` is the wallet to read as the balance (see mergeWallet). A strict
+ *  total order on the fields the merge reads, so that swapping the copies swaps
+ *  the answer — and two copies it cannot tell apart give the same result either
+ *  way round. */
+function spentLater(a: Persisted, b: Persisted): boolean {
+  if (a.freezesSpentAt !== b.freezesSpentAt) return a.freezesSpentAt > b.freezesSpentAt;
+  if (a.freezeMonth !== b.freezeMonth) return a.freezeMonth < b.freezeMonth;
+  return a.freezes >= b.freezes;
 }
 
 /**

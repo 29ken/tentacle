@@ -126,6 +126,25 @@ describe("the freeze wallet across two devices", () => {
     useGamification.getState().restoreStreak(offer);
     expect(useGamification.getState().freezesSpentAt).not.toBe("");
   });
+
+  it("settles to one balance whichever device asks, so the sync stops flipping", () => {
+    // Both copies saw January's spend. The iPad drew February's grant; the phone
+    // skipped February and drew March's. Each device merges with itself first.
+    const T = "2026-01-20T09:00:00.000Z";
+    const phone = normalizePersisted({ freezes: 2, freezesSpentAt: T, freezeMonth: "2026-03", frozenDays: ["2026-01-19"] });
+    const ipad = normalizePersisted({ freezes: 2, freezesSpentAt: T, freezeMonth: "2026-02", frozenDays: ["2026-01-19"] });
+    const onPhone = mergePersisted(phone, ipad);
+    const onIpad = mergePersisted(ipad, phone);
+    expect(onPhone.freezes).toBe(onIpad.freezes);
+    expect(onPhone.freezes).toBe(3); // one for each month either copy drew
+    // …and the result is a fixed point: merging it back with either copy moves nothing.
+    expect(mergePersisted(onPhone, ipad).freezes).toBe(3);
+    expect(mergePersisted(phone, onIpad).freezes).toBe(3);
+    // Same stamp, same month, one copy short a grant it skipped: the fuller copy.
+    const skipped = normalizePersisted({ freezes: 1, freezesSpentAt: T, freezeMonth: "2026-03", frozenDays: ["2026-01-19"] });
+    expect(mergePersisted(phone, skipped).freezes).toBe(2);
+    expect(mergePersisted(skipped, phone).freezes).toBe(2);
+  });
 });
 
 describe("taking the anonymous bucket into the account", () => {
