@@ -226,6 +226,77 @@ describe("track + flushAnalytics", () => {
     expect(lastCall(fetchFn).body.events[0].name).toBe("signout");
   });
 
+  it("keeps events tracked after a mid-request account switch, and sends them as that account", async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchFn = vi.fn(async () => {
+      await gate;
+      return { ok: true, json: async () => ({ accepted: 1, skipped: 0 }) } as unknown as Response;
+    });
+    globalThis.fetch = fetchFn as unknown as typeof fetch;
+
+    // An anonymous event goes out on the visibility-change flush and sits on the
+    // wire while the user finishes signing up.
+    track("app_resume");
+    const flush = flushAnalytics();
+    await Promise.resolve(); // the anonymous batch is now in the request
+
+    // signIn(): the scope switch clears the queue synchronously, the token lands,
+    // and Welcome tracks the account's very first event onto the fresh queue.
+    accountScope.switchTo("dave");
+    useCommunityAuth.setState({
+      token: "daves-token",
+      user: { consent_status: "granted" } as never,
+    });
+    track("signup", { method: "email" });
+
+    release();
+    await flush;
+    accountScope.switchTo(null);
+
+    // The anonymous batch went out anonymously; the sign-up was neither dropped
+    // as "already sent" nor posted with the headers the drain started with.
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    const [first, second] = fetchFn.mock.calls as unknown as [string, RequestInit][];
+    const firstBody = JSON.parse(first[1].body as string) as FetchCall["body"];
+    const secondBody = JSON.parse(second[1].body as string) as FetchCall["body"];
+    expect(firstBody.events.map((e) => e.name)).toEqual(["app_resume"]);
+    expect((first[1].headers as Record<string, string>).Authorization).toBeUndefined();
+    expect(secondBody.events.map((e) => e.name)).toEqual(["signup"]);
+    expect((second[1].headers as Record<string, string>).Authorization).toBe(
+      "Bearer daves-token",
+    );
+  });
+
+  it("stops uploading when the user opts out while a batch is in flight", async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchFn = vi.fn(async () => {
+      await gate;
+      return { ok: true, json: async () => ({ accepted: 1, skipped: 0 }) } as unknown as Response;
+    });
+    globalThis.fetch = fetchFn as unknown as typeof fetch;
+
+    track("app_open");
+    const flush = flushAnalytics();
+    await Promise.resolve();
+    // Opting out is a promise that nothing more leaves the device — including the
+    // events already queued behind the batch on the wire.
+    track("feature_opened", { feature: "tuner" });
+    useAnalyticsPrefs.setState({ enabled: false });
+    release();
+    await flush;
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    useAnalyticsPrefs.setState({ enabled: true });
+    await flushAnalytics();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps events queued when the server errors, and resends next flush", async () => {
     const failing = mockFetch(false);
     track("feature_opened", { feature: "tuner" });

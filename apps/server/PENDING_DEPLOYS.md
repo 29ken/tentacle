@@ -74,6 +74,15 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Funnel survives a view it does not own — IMAGE (branch `analytics`).** `REFRESH
+      MATERIALIZED VIEW` refused for want of ownership (42501) now logs the repair (re-run
+      `ops/app_role.sql`) and answers from the snapshot instead of 500ing;
+      `analytics_db.erase_user` is the erase path, and its recompute of `event_firsts`
+      is committed on the index-less (pre-0012) fallback too, not rolled back with the
+      connection. **Verify:** after the roll, `GET /v1/analytics/funnels/onboarding`
+      (owner token) is 200 and the task log has no `must be owner of materialized view`
+      line; while 0012 is still unapplied, delete a test account and `psql "$MASTER_DSN"
+      -Atc "select count(*) from event_firsts where actor='u:<id>'"` → 0.
 - [x] **Feed-gate note — NO DEPLOY NEEDED, but it does touch a shipped file (branch
       `community`).** A comment on `FEED_ENABLED` in `app/community/posts.py` recording
       that the client sends no Idempotency-Key and must before the feed turns on (audit
