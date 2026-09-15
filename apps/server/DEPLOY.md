@@ -212,6 +212,11 @@ or re-defaulted without this page moving with it.
 | `TENTACLE_STUDENT_ENGINES` | which student-model engines to run, comma-separated | `baseline` |
 | `TENTACLE_STUDENT_BURST_PER_MIN` / `TENTACLE_STUDENT_SESSIONS_PER_HOUR` | per-account brake on practice-session ingest, which recomputes the whole skill model; `0` disables a window | `120` / `600` |
 | `TENTACLE_STUDENT_REC_BURST_PER_MIN` / `TENTACLE_STUDENT_RECS_PER_HOUR` | the same brake on recommendation status changes, which run the same recompute | `30` / `300` |
+| `TENTACLE_STUDENT_REBUILD_BURST_PER_MIN` / `TENTACLE_STUDENT_REBUILDS_PER_HOUR` | the same brake on `POST /student/rebuild`, the whole-log replay — heavier than either of the two above | `2` / `6` |
+| `TENTACLE_IMPORT_SCORE_WORKERS` / `TENTACLE_IMPORT_SCORE_WAIT_S` | how many `/library/import` difficulty parses (music21) may run at once, and how long a request waits for a slot before it is refused | `1` / `15` |
+| `TENTACLE_IMPORT_BURST_PER_MIN` / `TENTACLE_IMPORT_MAX_PER_HOUR` | per-account brake on `/library/import` | `20` / `200` |
+| `TENTACLE_IMPORT_TIMELINE_MEMO` | how many imported scores' parsed timelines `/notes` keeps memoised by content hash | `16` |
+| `TENTACLE_SCAN_READ_S` / `TENTACLE_MAX_SCAN_CONCURRENT_PER_ACCOUNT` | the read deadline on a scan upload (`PUT /library/scans`), and how many of the upload slots one account may hold at once | `180` / `2` |
 | `TENTACLE_GOOGLE_CLIENT_IDS` | accepted audiences for Google Sign-In tokens | — |
 | `TENTACLE_EMAIL_DEV_ECHO` | dev only — returns the verification code in the API response. **Never set in production** | off |
 
