@@ -6,7 +6,13 @@
  * session (kept by state/useCommunityAuth).
  */
 
-import { apiBaseUrl, guardCleartext, requestDeadline, REQUEST_TIMEOUT_MS } from "./client.ts";
+import {
+  apiBaseUrl,
+  guardCleartext,
+  requestDeadline,
+  REQUEST_TIMEOUT_MS,
+  UPLOAD_TIMEOUT_MS,
+} from "./client.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 
 /** Consecutive fetch rejections — see the two-strike debounce in requestOnce. */
@@ -728,6 +734,10 @@ export interface PostComment {
   created_at: string;
 }
 
+/** How many comments one page of a thread holds — the server's cap, asked for
+ *  explicitly so a full page is a reliable sign that older ones exist. */
+export const COMMENT_PAGE = 50;
+
 /** The optional practice-run fields of a new post (see community/share.ts). */
 export interface PostAttachment {
   piece_title: string;
@@ -918,6 +928,37 @@ async function requestOnce<T>(
   return res.json() as Promise<T>;
 }
 
+/**
+ * The bare fetch the multipart uploads and the blob downloads use, with the same
+ * deadline and offline accounting as requestOnce.
+ *
+ * Four classroom calls bypass requestOnce because their bodies are not JSON (a
+ * part or a take goes up as multipart, and comes back down as a blob), and they
+ * were left with a bare fetch: no deadline, so on a captive portal — which
+ * accepts the connection and never answers — "Turn in" sat on its spinner until
+ * the WebView's own idle timeout, and no strike against the connectivity
+ * store, so the OfflineBar never came up to explain it. `ms` is the upload
+ * ceiling for a body going up and the ordinary one for a read.
+ */
+export async function fetchWithDeadline(
+  url: string,
+  init: RequestInit,
+  ms: number,
+): Promise<Response> {
+  const deadline = requestDeadline(ms);
+  try {
+    const res = await fetch(url, { ...init, signal: deadline.signal });
+    consecutiveFailures = 0;
+    useConnectivity.getState().setOnline(true);
+    return res;
+  } catch (err) {
+    if (++consecutiveFailures >= 2) useConnectivity.getState().setOnline(false);
+    throw err;
+  } finally {
+    deadline.cancel();
+  }
+}
+
 /** What the server wants before it will accept this account's data.
  *  `age_unknown`               — nobody ever asked this account's age; ask and retry.
  *  `parental_consent_required` — under-13, waiting on verifiable parental consent. */
@@ -930,6 +971,12 @@ export class ApiError extends Error {
   readonly status: number;
   /** The X-Consent-Required header, when the server sent one. */
   readonly consentRequired: ConsentRequirement | null;
+  /** Whether the API itself answered, as opposed to something in front of it.
+   *  Every refusal the server writes is JSON (FastAPI's `{"detail": …}`, and the
+   *  500 middleware's too); an edge or proxy page is HTML. A caller that acts
+   *  destructively on a status — dropping a class's offline copy on a 403 — has
+   *  to know which it is looking at. */
+  readonly fromApi: boolean;
 
   constructor(message: string, res: Response) {
     super(message);
@@ -938,6 +985,7 @@ export class ApiError extends Error {
     const h = res.headers.get("X-Consent-Required");
     this.consentRequired =
       h === "age_unknown" || h === "parental_consent_required" ? h : null;
+    this.fromApi = /\bjson\b/i.test(res.headers.get("Content-Type") ?? "");
   }
 }
 
@@ -1367,9 +1415,13 @@ export const community = {
   },
 
   /** The teacher's roster with practice attached — who is actually playing.
-   *  Teacher-only; 403s for a student, so callers must gate on the role. */
-  classStudents(token: string, id: number): Promise<ClassStudents> {
-    return request<ClassStudents>(`/community/classrooms/${id}/students`, token);
+   *  Teacher-only; 403s for a student, so callers must gate on the role.
+   *  `today` is the viewer's own day key: practice days are device-local, so
+   *  windowed from the server's UTC date a Seoul teacher's Monday-morning roster
+   *  was missing every pupil's 07:30 practice until the afternoon. */
+  classStudents(token: string, id: number, today?: string): Promise<ClassStudents> {
+    const q = today ? `?today=${encodeURIComponent(today)}` : "";
+    return request<ClassStudents>(`/community/classrooms/${id}/students${q}`, token);
   },
 
   /** Mint a fresh join code (teacher only) — the old code stops working, so a
@@ -1642,9 +1694,10 @@ export const community = {
     let res: Response;
     try {
       // No Content-Type header: the browser sets the multipart boundary.
-      res = await fetch(
+      res = await fetchWithDeadline(
         `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}/attachment`,
         { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form },
+        UPLOAD_TIMEOUT_MS,
       );
     } catch {
       throw new Error("Can't reach the practice server — the part wasn't sent.");
@@ -1669,9 +1722,10 @@ export const community = {
     guardCleartext();
     let res: Response;
     try {
-      res = await fetch(
+      res = await fetchWithDeadline(
         `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}/attachment`,
         { headers: { Authorization: `Bearer ${token}` } },
+        REQUEST_TIMEOUT_MS,
       );
     } catch {
       throw new Error("Can't reach the practice server — the part didn't load.");
@@ -1765,9 +1819,10 @@ export const community = {
     let res: Response;
     try {
       // No Content-Type header: the browser has to set the multipart boundary.
-      res = await fetch(
+      res = await fetchWithDeadline(
         `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}/submissions`,
         { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form },
+        UPLOAD_TIMEOUT_MS,
       );
     } catch {
       throw new Error("Can't reach the practice server — your take wasn't sent.");
@@ -1805,10 +1860,11 @@ export const community = {
     submissionId: number,
   ): Promise<string> {
     guardCleartext();
-    const res = await fetch(
+    const res = await fetchWithDeadline(
       `${apiBaseUrl()}/community/classrooms/${id}/assignments/${assignmentId}` +
         `/submissions/${submissionId}/audio`,
       { headers: { Authorization: `Bearer ${token}` } },
+      REQUEST_TIMEOUT_MS,
     ).catch(() => {
       throw new Error("Can't reach the practice server.");
     });
@@ -1848,11 +1904,13 @@ export const community = {
     });
   },
 
-  /** A player's saved repertoire (public read). */
-  repertoire(username: string): Promise<{ repertoire: RepertoireItem[] }> {
+  /** A player's saved repertoire. Sign-in-only on the server, like the profile
+   *  it belongs to — the list names the pieces a child is practising — so the
+   *  token is required here too. Every caller already has one in scope. */
+  repertoire(username: string, token: string): Promise<{ repertoire: RepertoireItem[] }> {
     return request<{ repertoire: RepertoireItem[] }>(
       `/community/users/${encodeURIComponent(username)}/repertoire`,
-      null,
+      token,
     );
   },
 
@@ -1964,8 +2022,24 @@ export const community = {
     return request<Post>(`/community/posts/${id}/like`, token, { method: "DELETE" });
   },
 
-  comments(postId: number): Promise<{ comments: PostComment[] }> {
-    return request<{ comments: PostComment[] }>(`/community/posts/${postId}/comments`, null);
+  /** A post's thread, oldest first, the newest COMMENT_PAGE of it. The token is
+   *  not optional in practice: without it the server answers with the global
+   *  feed verdict (503 for an allowlisted tester while the feed is off) and skips
+   *  the block filter, so a blocked author's lines came back on every read the
+   *  app made. `beforeId` walks further back from the smallest id you have. */
+  comments(
+    postId: number,
+    token: string | null,
+    opts?: { limit?: number; beforeId?: number },
+  ): Promise<{ comments: PostComment[] }> {
+    const q = new URLSearchParams();
+    if (opts?.limit) q.set("limit", String(opts.limit));
+    if (opts?.beforeId) q.set("before_id", String(opts.beforeId));
+    const qs = q.toString();
+    return request<{ comments: PostComment[] }>(
+      `/community/posts/${postId}/comments${qs ? `?${qs}` : ""}`,
+      token,
+    );
   },
 
   addComment(token: string, postId: number, text: string): Promise<PostComment> {

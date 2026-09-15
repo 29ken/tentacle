@@ -109,6 +109,45 @@ export function dropCache(key: string): void {
 }
 
 /**
+ * A fetch or a disk read that is in flight when the cache is cleared or a
+ * subtree dropped must not write its answer back afterwards.
+ *
+ * Neither clearing nor dropping can cancel a request already made, and both
+ * used to be undone by one: a class list requested under account A that came
+ * back after A's sign-out re-entered the emptied store under the same unscoped
+ * key, and — because the durable tier names its folder after the CURRENT owner
+ * at write time — landed on disk in the anonymous folder as well, which no
+ * sign-out ever clears. Student B signing in next painted A's classes and join
+ * codes from it and skipped the refetch for the length of the TTL. The disk read
+ * that races the revocation of a class had the same shape in the other tier:
+ * the 403 dropped the subtree, the Filesystem read landed second, saw an empty
+ * store and hydrated the removed class's roster straight back in.
+ *
+ * So every clear and drop takes a tick, a request notes the tick it started at,
+ * and a result is applied only if nothing covering its key has happened since.
+ * A counter, not a clock: two events in the same millisecond must still order.
+ */
+let tick = 0;
+/** When the whole store was last cleared. */
+let clearedAt = 0;
+/** Root → when that subtree was last dropped. */
+const droppedAt = new Map<string, number>();
+
+/** The moment a request starts, to hand back to `applyIfCurrent`. */
+export function cacheTick(): number {
+  return ++tick;
+}
+
+/** Has a clear, or a drop covering this key, happened since `since`? */
+export function invalidatedSince(key: string, since: number): boolean {
+  if (clearedAt > since) return true;
+  for (const [root, at] of droppedAt) {
+    if (at > since && (key === root || key.startsWith(`${root}:`))) return true;
+  }
+  return false;
+}
+
+/**
  * Forget a key and everything nested under it, in BOTH tiers.
  *
  * What a class that is left, deleted or revoked needs: its roster, join code,
@@ -122,6 +161,7 @@ export function dropCacheDeep(root: string): void {
   const under = (key: string) => key === root || key.startsWith(`${root}:`);
   for (const key of [...store.keys()]) if (under(key)) store.delete(key);
   for (const key of [...persistent]) if (under(key)) persistent.delete(key);
+  droppedAt.set(root, ++tick);
   void deletePersistedDeep(root);
 }
 
@@ -134,6 +174,8 @@ export function dropCacheDeep(root: string): void {
  */
 export function clearCache(owner?: string | null): void {
   store.clear();
+  clearedAt = ++tick;
+  droppedAt.clear(); // subsumed: nothing older than the clear can matter now
   // …and the durable tier, or the next account would find the previous one's
   // classes on disk. With a username only that account's copy goes; with no
   // argument, everyone's does.
@@ -206,11 +248,16 @@ export function useCachedResource<T>(
 
   const doFetch = useCallback(async () => {
     const req = ++reqRef.current;
+    const startedAt = cacheTick();
     setRefreshing(true);
     setError(null);
     try {
       const result = await fetcherRef.current();
       if (reqRef.current !== req) return; // superseded by a newer key/refresh
+      // The cache was cleared (a sign-out) or this subtree dropped (a class
+      // revoked) while the request was out: its answer belongs to a session or a
+      // membership that is over, and must reach neither tier nor the screen.
+      if (invalidatedSince(key, startedAt)) return;
       writeCache(key, result);
       setDataState(result);
       setUpdatedAt(readCache<T>(key)?.ts);
@@ -243,8 +290,13 @@ export function useCachedResource<T>(
     // copy stands down if the fetch already filled the cache, so a successful
     // refresh is never overwritten by the older bytes it just replaced.
     let cancelled = false;
+    const startedAt = cacheTick();
     void readPersisted<T>(key).then((stored) => {
       if (cancelled || !stored || readCache<T>(key)) return;
+      // A drop that raced this read (the fetch 403'd first) has already emptied
+      // the store — which is exactly what the guard above cannot tell from
+      // "nothing cached yet". The disk copy must not put the class back.
+      if (invalidatedSince(key, startedAt)) return;
       hydrate(key, stored.data, stored.ts);
       setDataState(stored.data);
       setUpdatedAt(stored.ts);

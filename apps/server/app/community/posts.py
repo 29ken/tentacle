@@ -76,6 +76,10 @@ def create_post(
     if not post.caption.strip() and not post.piece_title:
         raise HTTPException(status_code=400, detail="say something, or attach a practice run")
     content_filter.assert_clean(post.caption, field="post")
+    # The piece title is the player's own text too — it is on the feed card, in
+    # the like/comment notification a stranger receives, and in the moderation
+    # queue — and it went in unfiltered next to a caption that was.
+    content_filter.assert_clean(post.piece_title or "", field="piece")
     _require_verified_email(user)
     idem = request.headers.get("idempotency-key")
     # Progress only means something next to the take it improves on, so a caption-only
@@ -109,12 +113,22 @@ def create_post(
         new_id = cur.fetchone()["id"]
     except db_pg.IntegrityError:
         # Double-submit with the same Idempotency-Key: return the post the first
-        # request already created instead of a second row.
+        # request already created instead of a second row. Only a key can explain
+        # the collision, though — with none sent, an integrity failure is something
+        # else (the account deleted under the request, say) and the lookup below
+        # would find no row and dereference None into a 500.
         conn.rollback()
-        new_id = conn.execute(
-            "SELECT id FROM posts WHERE user_id = ? AND idempotency_key = ?",
-            (user["id"], idem),
-        ).fetchone()["id"]
+        prior = (
+            conn.execute(
+                "SELECT id FROM posts WHERE user_id = ? AND idempotency_key = ?",
+                (user["id"], idem),
+            ).fetchone()
+            if idem
+            else None
+        )
+        if prior is None:
+            raise HTTPException(status_code=409, detail="that post couldn't be saved — try again")
+        new_id = prior["id"]
     row = conn.execute(f"{_POST_SELECT} WHERE p.id = ?", (new_id,)).fetchone()
     return _post_payload(conn, row, user["id"])
 
@@ -176,7 +190,9 @@ def user_posts(
     # Anonymous-readable while the feed is on — see recent_posts above.
     viewer_id = viewer_row["id"] if viewer_row is not None else None
     _require_feed(viewer_id)
-    target = _user_or_404(conn, username)
+    # Same visibility rule as the profile: a child awaiting consent has no public
+    # post list, and a blocker's is an ordinary absence to the person they blocked.
+    target = _visible_user_or_404(conn, username, viewer_row)
     per, offset = _page(page, per_page)
     frag, fp = _block_exclude("p.user_id", viewer_id)
     rows = conn.execute(
@@ -264,20 +280,30 @@ def list_comments(
     then reversed so the page still reads oldest-to-newest as a thread should.
     `before_id` (the smallest id on the page you have) walks further back.
     """
-    _require_feed(viewer_row["id"] if viewer_row is not None else None)
-    _post_or_404(conn, post_id)
+    viewer_id = viewer_row["id"] if viewer_row is not None else None
+    _require_feed(viewer_id)
+    post = _post_or_404(conn, post_id)
+    # The same block check like_post and add_comment apply: a blocked viewer who
+    # kept a post id from before the block could still read every third-party reply
+    # on the blocker's post here, which is watching the blocker's activity — the one
+    # thing a block promises to stop. 404, not 403, so the block is not announced.
+    if viewer_id is not None and _is_blocked(conn, viewer_id, post["user_id"]):
+        raise HTTPException(status_code=404, detail="post not found")
+    # Blocked authors are excluded in SQL, not after the fact, so `limit` means what
+    # it says: filtering the fetched page in Python could hand back a short or empty
+    # page while older comments still existed, and the client had no way to tell.
+    frag, fp = _block_exclude("c.user_id", viewer_id)
     sql = (
         "SELECT c.*, u.username, u.display_name, u.instrument, u.avatar FROM comments c "
-        "JOIN users u ON u.id = c.user_id WHERE c.post_id = ?"
+        "JOIN users u ON u.id = c.user_id WHERE c.post_id = ?" + frag
     )
-    params: list = [post_id]
+    params: list = [post_id, *fp]
     if before_id is not None:
         sql += " AND c.id < ?"
         params.append(before_id)
     sql += " ORDER BY c.id DESC LIMIT ?"
     params.append(limit)
     rows = list(reversed(conn.execute(sql, tuple(params)).fetchall()))
-    blocked = _blocked_ids(conn, viewer_row["id"]) if viewer_row is not None else set()
     return {
         "comments": [
             {
@@ -287,7 +313,6 @@ def list_comments(
                 "created_at": r["created_at"],
             }
             for r in rows
-            if r["user_id"] not in blocked
         ]
     }
 

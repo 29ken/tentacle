@@ -13,6 +13,7 @@ import type { ScoreMode } from "../library/useActiveScore.ts";
 import { useFeedEnabled } from "../state/useFeedEnabled.ts";
 import type { NotificationTarget } from "../notifications/render.ts";
 import { isSessionRejected } from "./apiFailure.ts";
+import { isForCurrentSession, notificationTargetAction } from "./sessionRace.ts";
 import { FeedView, PostCard } from "./FeedView.tsx";
 import { FriendsTab } from "./FriendsTab.tsx";
 import { type FollowList, ProfileView } from "./ProfileView.tsx";
@@ -99,13 +100,18 @@ export function CommunityView({
   // A notification tapped elsewhere in the app hands us a target; open it, then
   // report back so it's consumed. Signed out there is nothing to drill into, so
   // it's dropped rather than queued — the sign-in screen is the right landing.
+  // Dropped means consumed too: left in place, the target fired for the first
+  // token to appear, i.e. whichever account signed in next on a shared iPad.
   useEffect(() => {
-    if (!openTarget || !token) return;
-    if (openTarget.kind === "user") setViewing([{ user: openTarget.username, list: null }]);
-    else if (openTarget.kind === "class") {
-      setTab("classes");
-      setViewingClass(openTarget.classId);
-    } else if (openTarget.kind === "post") setTab("feed");
+    const action = notificationTargetAction(openTarget, token);
+    if (action === "none") return;
+    if (action === "open" && openTarget) {
+      if (openTarget.kind === "user") setViewing([{ user: openTarget.username, list: null }]);
+      else if (openTarget.kind === "class") {
+        setTab("classes");
+        setViewingClass(openTarget.classId);
+      } else if (openTarget.kind === "post") setTab("feed");
+    }
     onTargetOpened?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openTarget, token]);
@@ -119,14 +125,22 @@ export function CommunityView({
     if (!token) return;
     const key = `community:me:${token}`;
     if (isFresh(readCache(key), DEFAULT_TTL)) return;
+    // Applied only while THIS token is still the one signed in. The request has
+    // no epoch, so on a shared device with a hung network it can resolve after
+    // this account signed out and another signed in — and setUser would then
+    // read the old profile as a rename of the new account, moving every scoped
+    // store under the wrong name. See sessionRace.ts.
+    const stillMine = () => isForCurrentSession(token, useCommunityAuth.getState().token);
     community
       .me(token)
       .then((p) => {
+        if (!stillMine()) return;
         writeCache(key, true); // stamp the validation time (the profile lives in the auth store)
         clearAuthStrikes(); // a good response clears any prior strike
         setUser(p);
       })
       .catch((e: unknown) => {
+        if (!stillMine()) return; // a dead token's rejection is not a strike against the next
         // A network/unreachable error is inconclusive — never sign out on it, and
         // it carries no status, so isSessionRejected leaves it alone. A single
         // auth rejection is no longer enough either: a lone 401 from a server
@@ -280,11 +294,13 @@ function AuthPanel({ onSignIn }: { onSignIn: () => void }) {
           <strong>Join the community</strong>
         </div>
         <p className="hint">
+          {/* Two whole strings, not a shared tail: the translator matches a text
+              node as a whole, and what it says has to be true — signing in backs
+              the practice history up to the account and puts practice time on the
+              class and friends boards, which the old line denied. */}
           {feedOn
-            ? "Join your teacher's class, follow other players, and share what you're practicing. " +
-              "Your practice history stays on this device unless you share a run."
-            : "Join your teacher's class, add friends by @handle, and see how everyone's practice " +
-              "week is going. Your practice history stays on this device."}
+            ? "Join your teacher's class, follow other players, and share what you're practicing. Signing in backs up your practice history to your account and shows your practice time to your class and friends."
+            : "Join your teacher's class, add friends by @handle, and see how everyone's practice week is going. Signing in backs up your practice history to your account and shows your practice time to your class and friends."}
         </p>
         <button className="primary" onClick={onSignIn}>
           Sign in

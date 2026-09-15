@@ -303,3 +303,45 @@ def test_the_partial_device_token_index_is_replaced_on_a_database_that_has_one(p
     db_pg.reset_init_cache()  # forget "already initialised" so connect() runs init_db again
     _build_schema_like_boot()
     assert _unindexed_user_fks(pg_db) == []
+
+
+def test_the_first_login_stamp_is_backfilled_from_what_sign_out_cannot_erase(pg_db, monkeypatch):
+    """0016 has to stamp the accounts that were in use BEFORE the stamp existed.
+
+    The reclaim guard reads `first_login_at`, which /login writes once. A database
+    that predates the column holds it NULL for every row, including the unverified
+    teacher who signed in, built a class and signed out last month: her session row is
+    gone, her stamp was never taken, and until she happens to sign in again anyone who
+    knows her handle can register it over her. The class she owns is evidence sign-out
+    cannot delete, so the migration reads that. A sign-up that never signed in has no
+    such row anywhere and must stay reclaimable — that is the flow the reclaim is for.
+    """
+    monkeypatch.setenv("DATABASE_URL", pg_db)
+    _build_schema_like_boot()
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        # The shape production is in: every migration but 0016 applied, no stamp column.
+        c.execute("ALTER TABLE users DROP COLUMN first_login_at")
+        c.execute(
+            "INSERT INTO users (id, username, display_name, pass_salt, pass_hash,"
+            " created_at) VALUES"
+            " (1, 'mrs.kim', 'Mrs Kim', ''::bytea, ''::bytea, '2026-08-01T09:00:00Z'),"
+            " (2, 'typo', 'Typo', ''::bytea, ''::bytea, '2026-08-02T09:00:00Z'),"
+            " (3, 'min', 'Min', ''::bytea, ''::bytea, '2026-08-03T09:00:00Z')"
+        )
+        c.execute(
+            "INSERT INTO classrooms (id, owner_id, name, code, created_at, updated_at)"
+            " VALUES (1, 1, 'Violin 2', 'ABC123', '2026-08-01', '2026-08-01')"
+        )
+        c.execute(
+            "INSERT INTO classroom_members (classroom_id, user_id, status, joined_at)"
+            " VALUES (1, 3, 'pending', '2026-08-03')"
+        )
+    migrate.main(["stamp", *(f"{name}.sql" for name in _expected() if name < "0016")])
+
+    migrate.main(["up"])
+
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        rows = dict(c.execute("SELECT username, first_login_at FROM users").fetchall())
+    assert rows["mrs.kim"] == "2026-08-01T09:00:00Z"  # owns a class: used
+    assert rows["min"] == "2026-08-03T09:00:00Z"  # asked to join one: used
+    assert rows["typo"] is None  # never did anything a token is needed for

@@ -74,6 +74,67 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Push only to consented accounts — IMAGE (branch `community`).** `send_to_user`
+      joins users and requires `consent_status = 'granted'`, so a device token stored
+      before the register-side gate never rings a pending child's phone. No migration:
+      rows stay, they are simply never selected. **Verify:** `SELECT COUNT(*) FROM
+      device_tokens d JOIN users u ON u.id = d.user_id WHERE u.consent_status <> 'granted'
+      AND d.enabled = 1` — any such row is now inert.
+- [ ] **`/username-available` is braked per source (120/h) — IMAGE (branch `community`).**
+      Anonymous callers share an address budget; a signed-in caller (the profile
+      editor's live check) spends its own account's, so a class renaming handles behind
+      one school NAT is not locked out. The live check keeps working; a walk of the
+      handle space 429s. **Verify:** 125 anonymous `GET
+      /v1/community/username-available?username=x…` from one address → the tail
+      answers 429, and the same request with a bearer token from that address → 200.
+- [ ] **Account erase ends every session first — IMAGE (branch `community`).** `DELETE
+      /community/me` deletes and commits the account's sessions before the side-store
+      erase, so an analytics flush landing mid-erase is anonymous rather than
+      re-attributed to the deleted id. **Verify:** after a deletion, the same bearer
+      token on `GET /v1/community/me` → 401.
+- [ ] **Content filter on handles, instrument and piece titles; reports notify once —
+      IMAGE (branch `community`).** /register, /oauth/firebase and /username run the
+      handle through the blocklist; PATCH /me filters `instrument`; posts filter
+      `piece_title` and bound greens/yellows/reds (422, not 500); a replayed report no
+      longer re-rings the teacher; the mail-failure log masks the address.
+      **Verify:** `PATCH /v1/community/me {"instrument": "shit"}` → 400.
+- [ ] **Brakes refund on a 429 and resend is keyed per source — IMAGE (branch `community`).**
+      login / verify-email / class-join reserve all their keys or none (a capped pupil no
+      longer drains the school NAT's budget); /resend-verification is per (account, IP)
+      with a 60/h account backstop; the community limiter's sweep expires each key
+      against its own window. **Verify:** 9 wrong class codes from one account, then a
+      correct code from another account on the same IP → 200.
+- [ ] **Practice days on the viewer's clock — IMAGE (branch `community`).** The boards
+      accept a local Monday one day ahead of UTC (east-of-UTC Monday mornings summed
+      last week), `/me/practice-minutes` skips keys that are not calendar days or lie
+      beyond UTC+1 day, every sum of the table stops at that ceiling (both windows of
+      the global board, the class board, profile hours, the sync read-back and the
+      roster), and the roster takes `?today=`. **Verify:** `PUT
+      /v1/community/me/practice-minutes` with `{"minutes": {"2099-12-31": 60}}` leaves
+      `total_minutes` unchanged, and `SELECT COUNT(*) FROM practice_minutes WHERE day >
+      to_char(now() + interval '1 day', 'YYYY-MM-DD')` rows no longer show in
+      `GET /v1/community/me` `total_minutes`.
+- [ ] **Profile visibility follows consent and blocks — IMAGE (branch `community`).**
+      `GET /community/users/{u}` (and repertoire, follow lists, unfollow, block) 404s a
+      pending under-13 to anyone outside their classes, and a blocker to whom they
+      blocked; search, the global board, the comment thread and the studio wall drop
+      the other side of a block; the studio doors (`POST /studios/{u}/join|heartbeat|
+      comments`) answer the same 404 for a hidden owner, `/leave` is always `{ok:true}`,
+      and `/studios/live` lists only consented owners. **Verify:** signed in as a
+      stranger, `GET /v1/community/users/<pending child>` → 404 `no user '…'`, and
+      `POST /v1/community/studios/<pending child>/join` → the same body.
+- [ ] **`users.first_login_at` — MIGRATION `0016_users_first_login_at.sql` + IMAGE (branch `community`).**
+      /login stamps the account's first sign-in once; /register refuses to reclaim an
+      unverified username while the stamp is set, so Sign out no longer makes a used
+      account reclaimable. The migration also backfills the stamp onto every existing
+      row that owns or joined a class, posted, mirrored practice, holds a repertoire
+      entry, a studio, a push token, a follow, a run or a session — the accounts that
+      signed out before the stamp existed. **Verify:** `python -m app.migrate status`
+      lists 0016 as `[x]`; `SELECT COUNT(*) FROM users u WHERE first_login_at IS NULL
+      AND EXISTS (SELECT 1 FROM classrooms c WHERE c.owner_id = u.id)` → 0; and
+      `GET /v1/health` reports a `sha` at or after this commit.
+      account reclaimable. **Verify:** `python -m app.migrate status` lists 0016 as
+      `[x]`, and `GET /v1/health` reports a `sha` at or after this commit.
 - [x] **Bow-harness README states the Node >= 22.18 floor — NO DEPLOY NEEDED (branch `tuner`).**
       `recording_protocol/bow/README.md` is `.dockerignore`d and never in the image; it now says
       both bow harnesses import the app's TypeScript and so need Node 22.18. **Verify:** nothing to run.
@@ -102,6 +163,11 @@ it can actually decide:
       line; while 0012 is still unapplied, delete a test account and `psql "$MASTER_DSN"
       -Atc "select count(*) from event_firsts where actor='u:<id>'"` → 0.
 - [ ] **Student-model hardening (branch `student-model`) — IMAGE.** Goal/event/note bodies capped (16 KB, 1000 rows per account, ingress ceilings), session `source` bounded, rebuild braked and serialised with ingest (and the recommendation status refresh with both), a rebuild keeps session fields this build does not declare, rebuild errors no longer echo the exception, and the streak, the behaviour hypotheses and the one-a-day progress snapshot all count the device's `local_day` (new optional session field; the app sends it, stats gain `last_session_day`, snapshots gain `day`). No migration. **Verify:** `curl -s -X POST $API/v1/student/goals -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"title":"t","target":{"p":"'$(head -c 20000 /dev/zero | tr '\0' x)'"}}'` answers 422 "too large" (was 201).
+- [ ] **Account erasure clears the funnel snapshot — IMAGE (branch `community`).** `DELETE
+      /community/me` now refreshes `event_firsts` after deleting the account's events, so
+      its `u:<id>` first-seen rows go with them. **Verify:** delete a test account, then
+      `psql "$MASTER_DSN" -Atc "select count(*) from event_firsts where actor='u:<id>'"` →
+      0.
 - [x] **Feed-gate note — NO DEPLOY NEEDED, but it does touch a shipped file (branch
       `community`).** A comment on `FEED_ENABLED` in `app/community/posts.py` recording
       that the client sends no Idempotency-Key and must before the feed turns on (audit

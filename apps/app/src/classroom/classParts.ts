@@ -79,12 +79,32 @@ export function matchingImport(
   return entry.id || null;
 }
 
-/** The import for this assignment's CURRENT part, adopting a legacy entry on the
- *  way so the next replacement is noticed. */
-export function savedImport(assignmentId: number, attachment: PartAttachment): string | null {
+/**
+ * The import for this assignment's CURRENT part, adopting a legacy entry on the
+ * way so the next replacement is noticed.
+ *
+ * `stillHeld` asks the library whether the import is actually there. The part is
+ * an ordinary import the student can delete from Library — to free space, most
+ * likely — and nothing told this map when they did, so the card went on offering
+ * "Open the part" for an id whose bytes were gone: the reader answered "This
+ * score isn't saved on this device" and there was no way back to a download
+ * short of signing out, because the entry matched the server's file by name and
+ * size for as long as the teacher left it alone. A remembered import the library
+ * no longer holds is forgotten here, so the next open downloads again.
+ */
+export function savedImport(
+  assignmentId: number,
+  attachment: PartAttachment,
+  stillHeld: (id: string) => boolean = () => true,
+): string | null {
   const all = readAll();
   const entry = all[String(assignmentId)];
   const id = matchingImport(entry, attachment);
+  if (id && !stillHeld(id)) {
+    delete all[String(assignmentId)];
+    writeAll(all);
+    return null;
+  }
   if (id && typeof entry === "string") rememberImport(assignmentId, id, attachment);
   return id;
 }

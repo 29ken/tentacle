@@ -25,7 +25,7 @@ from test_community import GOOD_PW, client, register  # noqa: F401 - fixtures
 
 def _today() -> _dt.date:
     """Today in UTC — the clock the SERVER dates practice days by (see
-    community.classroom._today_iso). Local dates make this chain fail for the whole
+    community.db.local_today, absent a `today` param). Local dates make this chain fail for the whole
     window where the two disagree (00:00-09:00 on a UTC+9 runner): the roster reports
     days_since = -1 for minutes logged "today"."""
     return _dt.datetime.now(_dt.timezone.utc).date()

@@ -13,7 +13,9 @@ import {
   type CommunityUser,
   type PendingRequest,
 } from "../api/community.ts";
+import { useTf } from "../i18n.ts";
 import { dropCacheDeep, useCachedResource } from "../state/resourceCache.ts";
+import { dayKey } from "../state/studioTime.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { ClassAvatar, classKey, classStudentsKey } from "./shared.tsx";
 import { StudentDetail } from "./StudentDetail.tsx";
@@ -51,7 +53,7 @@ export function PeopleTab({
   // the last time this loaded.
   const stats = useCachedResource<ClassStudents>(
     classStudentsKey(cls.id),
-    () => community.classStudents(token, cls.id),
+    () => community.classStudents(token, cls.id, dayKey()),
     { persist: true, enabled: isTeacher },
   );
   const practice: Record<string, ClassStudent> = stats.data
@@ -65,6 +67,7 @@ export function PeopleTab({
   // "Show just them": narrow the roster to the students the summary counts. At
   // orchestra size (60 rows) the count alone still leaves the teacher hunting.
   const [onlyStalled, setOnlyStalled] = useState(false);
+  const tf = useTf();
 
   const withPractice = students
     .map((m) => practice[m.user.username])
@@ -141,7 +144,7 @@ export function PeopleTab({
                   aria-pressed={filtering}
                   onClick={() => setOnlyStalled((v) => !v)}
                 >
-                  {filtering ? `Show all ${students.length}` : "Show just them"}
+                  {filtering ? tf("Show all {n}", { n: students.length }) : "Show just them"}
                 </button>
               </>
             )}
@@ -232,6 +235,7 @@ function PersonRow({
   // The handle is only useful to a classmate looking someone up. A teacher wants
   // to know whether they're playing, so that line takes the slot instead.
   const state = practice ? attention(practice) : null;
+  const tf = useTf();
   return (
     <div className="row" style={{ gap: 8, alignItems: "center" }}>
       <button
@@ -241,7 +245,9 @@ function PersonRow({
       >
         <ClassAvatar name={user.display_name} size={32} url={user.avatar} />
         <span className="post-names" style={{ flex: 1, textAlign: "left" }}>
-          <span className="post-display">{user.display_name}</span>
+          <span className="post-display" translate="no">
+            {user.display_name}
+          </span>
           {practice ? (
             <span
               className="post-handle"
@@ -250,10 +256,17 @@ function PersonRow({
               }}
             >
               {lastPractisedLabel(practice.days_since)}
-              {practice.minutes_7d > 0 ? ` · ${formatMinutes(practice.minutes_7d)} this week` : ""}
+              {practice.minutes_7d > 0 && (
+                <>
+                  {" · "}
+                  {tf("{time} this week", { time: formatMinutes(practice.minutes_7d) })}
+                </>
+              )}
             </span>
           ) : (
-            <span className="post-handle mono">@{user.username}</span>
+            <span className="post-handle mono" translate="no">
+              @{user.username}
+            </span>
           )}
         </span>
       </button>
@@ -409,8 +422,12 @@ function JoinRequests({
           >
             <ClassAvatar name={p.user.display_name} size={32} url={p.user.avatar} />
             <span className="post-names" style={{ flex: 1, minWidth: 0 }}>
-              <span className="post-display">{p.user.display_name}</span>
-              <span className="post-handle mono">@{p.user.username}</span>
+              <span className="post-display" translate="no">
+                {p.user.display_name}
+              </span>
+              <span className="post-handle mono" translate="no">
+                @{p.user.username}
+              </span>
             </span>
             <button
               className="text-btn danger"

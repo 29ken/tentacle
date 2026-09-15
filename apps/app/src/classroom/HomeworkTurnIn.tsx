@@ -12,6 +12,7 @@
  * hand, so the live view can mount it unconditionally.
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useTf } from "../i18n.ts";
 import {
   lastTakeSubmitted,
   pendingTurnIn,
@@ -29,6 +30,7 @@ export default function HomeworkTurnIn({ recordingUrl }: { recordingUrl: string 
   const submitted = useSyncExternalStore(subscribeTurnIn, lastTakeSubmitted, () => false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const tf = useTf();
 
   // A new take clears the last one's error, so a failed attempt doesn't shadow
   // the run that follows it.
@@ -60,11 +62,11 @@ export default function HomeworkTurnIn({ recordingUrl }: { recordingUrl: string 
     <div style={{ marginTop: 8 }}>
       <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
         <button className="primary" onClick={() => void send()} disabled={busy || !recordingUrl}>
-          {busy ? "Sending…" : `Turn in this take · ${Math.round(take.score)}`}
+          {busy ? "Sending…" : tf("Turn in this take · {score}", { score: Math.round(take.score) })}
         </button>
         <span className="hint" style={{ flex: 1, minWidth: 180, margin: 0 }}>
           {recordingUrl
-            ? `Sends this recording and its score to ${take.assignmentTitle}.`
+            ? tf("Sends this recording and its score to {title}.", { title: take.assignmentTitle })
             : "No recording was captured for this take, so there's nothing to turn in."}
         </span>
       </div>

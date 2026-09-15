@@ -174,8 +174,15 @@ def send_to_user(
     if not is_configured():
         return
     try:
+        # The send side checks what the register side requires. Registering a token
+        # needs the strict consent gate — a device token is a persistent identifier,
+        # which COPPA treats as personal information — but a row registered before
+        # that gate existed, or by an account whose consent later changed, kept
+        # ringing: every class announcement pushed to it. The join makes a stored
+        # token worthless the moment the account behind it is not consented.
         rows = conn.execute(
-            "SELECT token FROM device_tokens WHERE user_id = ? AND enabled = 1",
+            "SELECT d.token FROM device_tokens d JOIN users u ON u.id = d.user_id "
+            "WHERE d.user_id = ? AND d.enabled = 1 AND u.consent_status = 'granted'",
             (user_id,),
         ).fetchall()
         tokens = [r["token"] for r in rows]

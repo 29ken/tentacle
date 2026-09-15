@@ -19,6 +19,7 @@ import { community, type AssignmentComment } from "../api/community.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { timeAgo } from "../community/timeago.ts";
+import { UserText } from "../community/UserText.tsx";
 import { ClassAvatar, assignmentCommentsKey } from "./shared.tsx";
 
 export function FeedbackThread({
@@ -131,7 +132,7 @@ export function FeedbackThread({
               <ClassAvatar name={c.author.display_name} size={24} url={c.author.avatar} />
               <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
                 <span className="hint" style={{ margin: 0 }}>
-                  {c.author.display_name} · {timeAgo(c.created_at)}
+                  <UserText>{c.author.display_name}</UserText> · {timeAgo(c.created_at)}
                 </span>
                 <span style={{ wordBreak: "break-word" }}>{c.body}</span>
               </span>
