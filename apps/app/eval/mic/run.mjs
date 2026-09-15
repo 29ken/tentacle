@@ -30,6 +30,11 @@ const { outputFiles } = await build({
   platform: "browser",
   target: "es2022",
   jsx: "automatic",
+  // The hooks under test reach, through the practice sync and the account scope, into
+  // the skin state that imports Inky's sprite files. Vite serves those as URLs; esbuild
+  // needs telling. Nothing in the probe ever draws one, so an empty module is the
+  // honest stand-in — a data URL would embed a megabyte of pixels nobody looks at.
+  loader: { ".webp": "empty", ".png": "empty", ".svg": "empty", ".jpg": "empty", ".woff2": "empty" },
   define: {
     "process.env.NODE_ENV": '"production"',
     // Vite's env object, which useLiveScore's API client reads at module load. Nothing
