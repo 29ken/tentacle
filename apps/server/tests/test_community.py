@@ -2142,9 +2142,13 @@ def test_the_boards_stop_counting_a_day_already_written_ahead(client):
     assert week[0]["minutes"] == 12
     allt = client.get("/community/leaderboard?window=all", headers=auth).json()["entries"]
     assert allt[0]["minutes"] == 12
-    # The profile's hours, by both the list path and the single-user path…
+    # The profile's hours, by the single-user path and by the list path — search
+    # and the follow lists carry the sum as a column of the SELECT, computed by a
+    # different query from the one a single profile runs.
     assert client.get("/community/me", headers=auth).json()["total_minutes"] == 12
     assert client.get("/community/users/anna", headers=auth).json()["total_minutes"] == 12
+    listed = client.get("/community/users?q=anna", headers=auth).json()["users"]
+    assert [(u["username"], u["total_minutes"]) for u in listed] == [("anna", 12)]
     # …and the buckets a fresh device restores from.
     back = client.get("/community/me/practice-minutes", headers=auth).json()
     assert back["total_minutes"] == 12
