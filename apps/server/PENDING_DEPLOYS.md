@@ -74,6 +74,15 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Funnel survives a view it does not own — IMAGE (branch `analytics`).** `REFRESH
+      MATERIALIZED VIEW` refused for want of ownership (42501) now logs the repair (re-run
+      `ops/app_role.sql`) and answers from the snapshot instead of 500ing;
+      `analytics_db.erase_user` is the erase path, and its recompute of `event_firsts`
+      is committed on the index-less (pre-0012) fallback too, not rolled back with the
+      connection. **Verify:** after the roll, `GET /v1/analytics/funnels/onboarding`
+      (owner token) is 200 and the task log has no `must be owner of materialized view`
+      line; while 0012 is still unapplied, delete a test account and `psql "$MASTER_DSN"
+      -Atc "select count(*) from event_firsts where actor='u:<id>'"` → 0.
 - [ ] **Student-model hardening (branch `student-model`) — IMAGE.** Goal/event/note bodies capped (16 KB, 1000 rows per account, ingress ceilings), session `source` bounded, rebuild braked and serialised with ingest (and the recommendation status refresh with both), a rebuild keeps session fields this build does not declare, rebuild errors no longer echo the exception, and the streak, the behaviour hypotheses and the one-a-day progress snapshot all count the device's `local_day` (new optional session field; the app sends it, stats gain `last_session_day`, snapshots gain `day`). No migration. **Verify:** `curl -s -X POST $API/v1/student/goals -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"title":"t","target":{"p":"'$(head -c 20000 /dev/zero | tr '\0' x)'"}}'` answers 422 "too large" (was 201).
 - [x] **Feed-gate note — NO DEPLOY NEEDED, but it does touch a shipped file (branch
       `community`).** A comment on `FEED_ENABLED` in `app/community/posts.py` recording

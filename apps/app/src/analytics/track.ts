@@ -195,32 +195,40 @@ export function flushAnalytics(): Promise<void> {
 }
 
 async function drainQueue(): Promise<void> {
-  if (!useAnalyticsPrefs.getState().enabled) {
-    // Opted out after queuing — drop anything pending.
-    if (queue.length) {
-      queue = [];
-      saveQueue(queue);
-    }
-    return;
-  }
-  // Consent is re-checked HERE, not only at enqueue: a queue built while consent
-  // stood can still be sitting there once the account's verdict is no longer
-  // "granted" — a re-prompt, a fresh under-13 account on this device, or an
-  // anonymous queue whose device has since signed into a never-age-gated account.
-  // Hold rather than drop — the events are legitimately queued and consent may yet
-  // be granted; a real account change clears the queue outright (see below).
-  if (!mayAttribute()) return;
-  if (!queue.length) return;
-  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-  if (isCleartextBase()) return; // wait for an HTTPS (or local) base
-
+  // Every gate, and the bearer token, is evaluated PER BATCH rather than once per
+  // drain. A batch can sit on the wire for eight seconds, and the module state it
+  // was read from does not hold still for that long: a sign-in replaces the queue
+  // (clearAnalyticsQueue, via accountScope) and then tracks its `signup`; a 401
+  // strike signs one account out and a one-tap signs another in inside the same
+  // window. Headers read once at the top would send the second account's first
+  // events under the first account's token, and an opt-out mid-drain would keep
+  // uploading until the queue ran dry.
   try {
-    const token = useCommunityAuth.getState().token;
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
+    for (;;) {
+      if (!useAnalyticsPrefs.getState().enabled) {
+        // Opted out after queuing — drop anything pending.
+        if (queue.length) {
+          queue = [];
+          saveQueue(queue);
+        }
+        return;
+      }
+      // Consent is re-checked HERE, not only at enqueue: a queue built while
+      // consent stood can still be sitting there once the account's verdict is no
+      // longer "granted" — a re-prompt, a fresh under-13 account on this device,
+      // or an anonymous queue whose device has since signed into a never-age-gated
+      // account. Hold rather than drop — the events are legitimately queued and
+      // consent may yet be granted; a real account change clears the queue
+      // outright (see below).
+      if (!mayAttribute()) return;
+      if (!queue.length) return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      if (isCleartextBase()) return; // wait for an HTTPS (or local) base
 
-    // Drain in batches; stop on the first failure so we don't lose events.
-    while (queue.length) {
+      const token = useCommunityAuth.getState().token;
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
       const batch = queue.slice(0, MAX_BATCH);
       const abort = new AbortController();
       const deadline = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
@@ -235,8 +243,15 @@ async function drainQueue(): Promise<void> {
       } finally {
         clearTimeout(deadline);
       }
-      if (!res.ok) break;
-      queue = queue.slice(batch.length);
+      // Stop on the first failure so we don't lose events.
+      if (!res.ok) return;
+      // Remove what was sent by IDENTITY, not by count. `queue` may no longer be
+      // the array the batch was cut from — a clear during the request swapped in
+      // an empty one, and whatever was tracked since sits at its head. Slicing
+      // `batch.length` entries off THAT would discard never-sent events (a
+      // sign-in's `signup` among them) as though they had gone out.
+      const sent = new Set(batch);
+      queue = queue.filter((e) => !sent.has(e));
       saveQueue(queue);
     }
   } catch {

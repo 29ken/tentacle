@@ -126,14 +126,37 @@ def refresh_event_firsts(conn: db_pg.Conn) -> None:
 
     CONCURRENTLY also cannot run inside a transaction block, hence the commit hop. If
     the unique index is missing the statement is rejected outright (SQLSTATE 55000),
-    and answering slowly beats not answering, so that one case falls back.
+    and answering slowly beats not answering, so that one case falls back — and then
+    commits, so that either way the recompute is on disk when this returns. The plain
+    form runs inside whatever transaction the connection is in, and db_pg's close()
+    rolls an open one back: a caller that refreshes as its last act before closing
+    (the account erasure) would otherwise have its recompute silently discarded on
+    exactly the databases the index-less path exists for.
+
+    The other refusal it survives is not owning the view at all (SQLSTATE 42501). On
+    PostgreSQL 16 REFRESH is owner-only in either form, and the API's restricted role
+    owns only what it created itself or was handed at the cut-over — a view a migration
+    re-created as the master afterwards is one it can read but not refresh. The funnel
+    then answers from the snapshot it has rather than failing every request, and the
+    log names the repair (re-run ops/app_role.sql, whose ownership sweep is idempotent),
+    because nothing else — not `migrate status`, not the health probe — would point at
+    it. Ownership is not something this process can grant itself.
     """
     try:
         conn.commit_and_execute_outside_transaction(
             "REFRESH MATERIALIZED VIEW CONCURRENTLY event_firsts"
         )
     except db_pg.Error as exc:
-        if getattr(exc, "sqlstate", None) != "55000":  # object_not_in_prerequisite_state
+        state = getattr(exc, "sqlstate", None)
+        if state == "42501":  # insufficient_privilege
+            logging.getLogger("tentacle").warning(
+                "analytics: this role does not own event_firsts, so the funnel is "
+                "answering from a stale snapshot (%s); re-run ops/app_role.sql as the "
+                "master to hand the view to tentacle_app",
+                exc,
+            )
+            return
+        if state != "55000":  # object_not_in_prerequisite_state
             raise
         logging.getLogger("tentacle").warning(
             "analytics: event_firsts has no unique index, so its refresh is blocking "
@@ -141,3 +164,27 @@ def refresh_event_firsts(conn: db_pg.Conn) -> None:
             exc,
         )
         conn.execute("REFRESH MATERIALIZED VIEW event_firsts")
+        conn.commit()
+
+
+def erase_user(conn: db_pg.Conn, uid: int) -> None:
+    """Remove every trace of an account from this store, the read-model included.
+
+    Deleting the rows is not the whole erasure. event_firsts is a materialized view —
+    a stored snapshot that only changes on REFRESH — and the only thing that refreshed
+    it was the owner's funnel request, which production never makes (the admin token
+    is not set there). So `DELETE FROM events` left the account's `u:<uid>` rows —
+    the first time it signed up, finished onboarding, completed a practice — sitting in
+    the view indefinitely, keyed to the id of a person who had just been told their
+    data was gone. A view cannot be DELETEd from; recomputing it is the only way out.
+
+    The commit is deliberate rather than left to the refresh's own hop: the delete is
+    the erasure and must be durable whatever the recompute does next — a refresh this
+    role is refused (a view it does not own) is logged and lived with, and db_pg's
+    close() would otherwise roll the delete back with it. The recompute itself is
+    durable on every path refresh_event_firsts returns from: the concurrent form runs
+    in autocommit, and the index-less fallback commits before returning.
+    """
+    conn.execute("DELETE FROM events WHERE user_id = ?", (uid,))
+    conn.commit()
+    refresh_event_firsts(conn)
