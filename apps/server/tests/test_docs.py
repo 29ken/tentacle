@@ -306,6 +306,23 @@ def test_every_documented_cap_sync_reapplies_what_the_sync_drops():
                 assert script in block, (
                     f"{rel} has a cap-sync recipe that never re-applies {script}:\n{block}"
                 )
+    # The same recipe also lives in source comments — the Capacitor config's header, the
+    # Google sign-in setup steps — and in the device-deploy script itself, none of which
+    # a Markdown scan reads. A line that *starts* with `npx cap sync` (after a comment
+    # leader) is a step someone is meant to type, not prose about the sync, and the
+    # file it sits in has to carry the rest of the recipe.
+    step = re.compile(r"^\s*(?:#|\*|//)?\s*npx cap sync\b", re.M)
+    sources = [
+        rel for rel in _tracked()
+        if rel.endswith((".ts", ".tsx", ".mjs", ".sh", ".swift")) and step.search(read(rel))
+    ]
+    assert "apps/app/scripts/deploy-device.sh" in sources, sources
+    for rel in sources:
+        text = read(rel)
+        if "npm run sync" in text or "npm run ios" in text:
+            continue
+        for script in ("ios-alternate-icons", "ios-localized-plist"):
+            assert script in text, f"{rel} has a cap-sync recipe that never re-applies {script}"
     scripts = read("apps/app/package.json")
     for name in ("\"sync\":", "\"ios\":"):
         line = next(l for l in scripts.splitlines() if l.strip().startswith(name))

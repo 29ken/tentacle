@@ -89,6 +89,11 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **The cap-sync recipes in source comments run the two post-sync patches — NO
+      DEPLOY NEEDED.** Docs/tooling: `capacitor.config.ts`'s header and the Google
+      sign-in setup steps still said a bare `npx cap sync`, which drops the alternate
+      icon and the translated permission prompts and builds anyway; the docs test now
+      reads source-comment recipes as well as Markdown. **Verify:** nothing to run.
 - [x] **The npm advisory gate says when npm wrote no report, and keeps npm's own line —
       NO DEPLOY NEEDED.** CI plumbing, the npm half of the pip change below: `audit.sh`
       sent npm's stderr to /dev/null and `npm_audit_gate.py` opened the report with a
