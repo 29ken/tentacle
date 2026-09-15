@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { scaleTakeRecord, shouldLogTake, takeContext, type TakeSnapshot } from "./scaleTake.ts";
 import { buildExercise, exerciseLabel, exerciseSpecKey, type ExerciseParams } from "./exercises.ts";
@@ -121,5 +122,41 @@ describe("takeContext", () => {
     const atPlay = snapshot("A", 60);
     const now = snapshot("D", 100);
     expect(takeContext(atPlay, now, "idle")).toBe(now);
+  });
+
+  // Nothing here renders, so what the screen does with the context is checked in
+  // its source: the two readers that once took the controls instead. The report,
+  // the annotated sheet and the history row already read the frozen take; the
+  // heading over them and the name "Hear your take" exports had not, so tapping
+  // the next routine chip before reading the result put the score under the new
+  // scale's name and saved the recording under it too.
+  const SCREEN = readFileSync(new URL("./ScalePractice.tsx", import.meta.url), "utf8");
+
+  /** The opening tags of every `<Name` element, props included. */
+  function elements(name: string): string[] {
+    const out: string[] = [];
+    for (const m of SCREEN.matchAll(new RegExp(`<${name}\\s`, "g"))) {
+      const at = m.index;
+      let depth = 0;
+      for (let i = at; i < SCREEN.length; i++) {
+        if (SCREEN[i] === "{") depth++;
+        else if (SCREEN[i] === "}") depth--;
+        else if (SCREEN[i] === ">" && depth === 0) {
+          out.push(SCREEN.slice(at, i));
+          break;
+        }
+      }
+    }
+    expect(out, `${name} is gone`).not.toHaveLength(0);
+    return out;
+  }
+
+  it("heads the live panel for the take it shows", () => {
+    expect(elements("LivePlayView")[0]).toMatch(/\btitle=\{take\.label\}/);
+  });
+
+  it("names the take's recording by the take", () => {
+    const player = elements("RecordingPlayer").find((el) => el.includes('label="Hear your take"'));
+    expect(player).toMatch(/\bexportName=\{take\.label\}/);
   });
 });

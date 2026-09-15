@@ -18,7 +18,10 @@
  * where opening the app puts them. So the question is asked on the way in, and
  * never lands in the middle of a scale — the way it did while the offer was
  * still measured at today, so grading a take could conjure one mid-session
- * (see history.brokenStreak).
+ * (see history.brokenStreak). And arriving in an account is the moment its
+ * backup lands: there is no offer before that (useStreakRestoreOffer), because
+ * until then the wallet on this device is not the account's, and a freeze spent
+ * from it would be taken by the pull as the account's balance.
  *
  * Once it opens it LATCHES until it is answered, so nothing behind it can pull
  * it back off screen mid-decision; answering clears the offer, which unlatches
