@@ -12,10 +12,14 @@ from pydantic import ValidationError
 
 from app.student.api import (
     MAX_ANALYSES,
+    MAX_DOCUMENT_BYTES,
     MAX_PROFILE_BYTES,
     MAX_SESSION_BYTES,
     AnalysisIn,
+    EventIn,
+    GoalIn,
     LearningProfileIn,
+    NoteIn,
     SessionIn,
     bounded_body,
 )
@@ -62,6 +66,16 @@ def test_analyses_under_a_per_field_limit_cannot_add_up():
 def test_the_other_free_form_dicts_count_too(field):
     with pytest.raises(ValidationError):
         SessionIn(**{field: _blob(MAX_SESSION_BYTES + 1)})
+
+
+def test_the_source_tag_is_bounded_on_its_own():
+    # The whole-body cap does not bound `source` in effect: the fold keys the
+    # per-account stats row on it verbatim, so a unique multi-MB tag per session
+    # (each body under the cap) grew that one row by as much per ingest — and
+    # every /student/* read parses it.
+    assert SessionIn(source="karaoke").source == "karaoke"
+    with pytest.raises(ValidationError):
+        SessionIn(source="s" * 41)
 
 
 def test_content_length_is_refused_before_the_body_is_parsed():
@@ -116,3 +130,42 @@ def test_the_free_text_and_list_fields_are_bounded_too():
     with pytest.raises(ValidationError) as e:
         LearningProfileIn(interests=["i" * (MAX_PROFILE_BYTES // 10)] * 50)
     assert "too large" in str(e.value)     # short list, unbounded items
+
+
+# --- goals, events, notes ------------------------------------------------------
+# The profile's shape multiplied by row count: each carries an open `target` dict
+# or `tags` list beside its bounded text, each is stored whole in its own row, and
+# goals and events are read and parsed on every model load. A POST is a new row,
+# so per-field limits on the text left the one open field — and the number of
+# rows — as the whole exposure.
+
+
+def test_ordinary_documents_are_accepted():
+    g = GoalIn(title="Focus: shifting", kind="skill", target={"skill_id": "shifting"})
+    assert g.target == {"skill_id": "shifting"}
+    e = EventIn(kind="commitment", title="Lesson", starts_on="2026-09-14", weekday=0,
+                target={"teacher": "Ms. Park"})
+    assert e.weekday == 0
+    n = NoteIn(text="Watch the bow arm.", tags=["bowing", "posture"], pinned=True)
+    assert n.tags == ["bowing", "posture"]
+
+
+@pytest.mark.parametrize("make", [
+    lambda: GoalIn(title="t", target=_blob(MAX_DOCUMENT_BYTES + 1)),
+    lambda: EventIn(title="t", starts_on="2026-09-14", target=_blob(MAX_DOCUMENT_BYTES + 1)),
+    lambda: NoteIn(text="t", tags=["x" * (MAX_DOCUMENT_BYTES + 1)]),
+])
+def test_the_open_field_on_each_document_is_bounded(make):
+    with pytest.raises(ValidationError) as e:
+        make()
+    assert "too large" in str(e.value)
+
+
+def test_a_note_cannot_carry_unbounded_tags():
+    # The list is short AND the whole body is capped, so neither many tags nor a
+    # few enormous ones get through.
+    with pytest.raises(ValidationError):
+        NoteIn(text="t", tags=["x"] * 21)
+    with pytest.raises(ValidationError) as e:
+        NoteIn(text="t", tags=["y" * (MAX_DOCUMENT_BYTES // 10)] * 20)
+    assert "too large" in str(e.value)

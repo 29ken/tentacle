@@ -193,6 +193,13 @@ class PracticeSession:
     started_at: str
     ended_at: str | None = None
     duration_minutes: float | None = None
+    # The calendar day on the DEVICE's clock when the session started, as
+    # YYYY-MM-DD, or "" when the client did not say (older clients, older rows).
+    # ``started_at`` is normalised to UTC at the boundary, so on its own it puts a
+    # Monday-morning session in Seoul on Sunday and splits one Los Angeles evening
+    # across two days; everything that counts days — the streak, the cadence
+    # hypotheses — needs the day the student would name. See ``day_key``.
+    local_day: str = ""
     source: str = "practice"             # "karaoke" | "practice" | "scales" | "tuner" | …
     piece: dict = field(default_factory=dict)     # {"title","composer","score_id"…}
     metadata: dict = field(default_factory=dict)  # client-supplied context (tempo, device…)
@@ -200,6 +207,16 @@ class PracticeSession:
     summary: dict = field(default_factory=dict)   # service-derived headline numbers
     recommendation_ids: list[str] = field(default_factory=list)  # recs minted at ingest
     schema_version: int = SCHEMA_VERSION
+
+    def day_key(self) -> str:
+        """The calendar day this session counts toward, as YYYY-MM-DD.
+
+        The device's local day when the client sent one, else the UTC day of the
+        stamp — the only day an older client or an older row can offer. Callers
+        that do date arithmetic run it through their ``_day`` validator first, as
+        they did with the stamp: this is where the day comes from, not a promise
+        that it parses."""
+        return self.local_day or (self.started_at or "")[:10]
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -382,6 +399,13 @@ class ProgressSnapshot:
 
     id: str
     taken_at: str
+    # The ``day_key`` of the session that took it — the calendar day this
+    # snapshot stands for, which "one per day" is measured on. ``taken_at`` is
+    # the session's UTC stamp, and its day is not the student's (see
+    # PracticeSession.local_day): one Los Angeles evening took two snapshots
+    # and a Seoul morning could re-take yesterday's. "" on rows written before
+    # sessions carried a day; readers fall back to the stamp's day then.
+    day: str = ""
     skills: dict = field(default_factory=dict)   # {skill_id: level|None}
     stats: dict = field(default_factory=dict)    # small totals snapshot
     note: str = ""
@@ -403,6 +427,11 @@ class PerformanceStatistics:
     total_minutes: float = 0.0
     current_streak_days: int = 0
     last_session_at: str | None = None
+    # The ``day_key`` of the session behind ``last_session_at`` — the day the
+    # streak is measured from. Kept beside the stamp because the stamp's UTC day
+    # is not it (see PracticeSession.local_day); "" on stats folded before the
+    # client sent days, and the fold falls back to the stamp's day then.
+    last_session_day: str = ""
     best_overall_score: float | None = None
     sources: dict = field(default_factory=dict)  # {"karaoke": 12, "scales": 4…}
     updated_at: str = ""

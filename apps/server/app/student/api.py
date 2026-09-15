@@ -15,8 +15,8 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from datetime import datetime, timedelta, timezone
-from typing import Iterator
+from datetime import date, datetime, timedelta, timezone
+from typing import ClassVar, Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -112,10 +112,23 @@ SESSION_MAX_PER_HOUR = int(os.environ.get("TENTACLE_STUDENT_SESSIONS_PER_HOUR", 
 REC_BURST_PER_MIN = int(os.environ.get("TENTACLE_STUDENT_REC_BURST_PER_MIN", "30"))
 REC_MAX_PER_HOUR = int(os.environ.get("TENTACLE_STUDENT_RECS_PER_HOUR", "300"))
 
+# The third door to the same recompute, and the heaviest: a rebuild clears the
+# projections and re-folds EVERY session in the log (~10 queries apiece, up to
+# MAX_SESSIONS_PER_USER of them) before running the same whole-log refresh, on a
+# pooled connection held for the whole replay. jobs.claim coalesces two that
+# overlap, but nothing stopped back-to-back ones — poll until done, post again —
+# and one account doing that keeps a connection and a core busy for as long as it
+# likes. The app never calls this route (it is an operator's tool for an engine
+# upgrade), so the windows can be tight: a second post within the minute is a
+# double-tap, and a handful an hour is more than any upgrade needs.
+REBUILD_BURST_PER_MIN = int(os.environ.get("TENTACLE_STUDENT_REBUILD_BURST_PER_MIN", "2"))
+REBUILD_MAX_PER_HOUR = int(os.environ.get("TENTACLE_STUDENT_REBUILDS_PER_HOUR", "6"))
+
 _BURST_WINDOW_S = 60.0
 _HOUR_WINDOW_S = 3600.0
 _INGEST_BUSY = "You're logging practice sessions faster than we can take them — try again shortly."
 _RECS_BUSY = "You're updating recommendations faster than we can keep up — try again shortly."
+_REBUILD_BUSY = "Your practice model was rebuilt very recently — try again later."
 
 
 def _spend(user_id: int, name: str, per_min: int, per_hour: int, detail: str) -> None:
@@ -153,6 +166,16 @@ def recommendation_budget(user=Depends(current_user)) -> None:
     """
     _spend(user["id"], "student-recs",
            REC_BURST_PER_MIN, REC_MAX_PER_HOUR, _RECS_BUSY)
+
+
+def rebuild_budget(user=Depends(current_user)) -> None:
+    """The brake on the heaviest door to the recompute (see REBUILD_BURST_PER_MIN).
+
+    In the route's ``dependencies`` like the other two, so a refused post costs
+    neither a job row nor a pooled connection.
+    """
+    _spend(user["id"], "student-rebuild",
+           REBUILD_BURST_PER_MIN, REBUILD_MAX_PER_HOUR, _REBUILD_BUSY)
 
 
 def bounded_body(request: Request) -> None:
@@ -236,12 +259,31 @@ def _iso_timestamp(value: str | None) -> str | None:
     return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+# How far a session's local day may sit from the UTC day of its stamp. Clocks
+# run from UTC-12 to UTC+14, so the student's day is never more than one day
+# either side of UTC's; further than that the two fields describe different
+# moments, and a streak folded on either would be a guess.
+_LOCAL_DAY_SLACK_DAYS = 1
+
+
 class SessionIn(BaseModel):
     started_at: str | None = None                 # ISO-8601 UTC; default = now
     ended_at: str | None = None
+    # The calendar day on the device's clock when the session started. The stamp
+    # above is normalised to UTC, which is the wrong day for the streak and the
+    # cadence maths for most of the world (see model.PracticeSession.local_day);
+    # this is the day the student would name. Optional so an older client's post
+    # still lands — the fold then falls back to the stamp's day, as it always did.
+    local_day: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
     duration_minutes: float | None = Field(default=None, ge=0, le=24 * 60)
-    source: str = "practice"
+    # A short tag the app fixes (practice | karaoke | scales | studio | tuner). It
+    # is the one field the whole-body cap below does NOT bound in effect: the fold
+    # keys stats.sources on it verbatim, and that dict is json.dumps'd into the
+    # single student_meta.stats row every /student/* read parses — so a unique
+    # multi-MB source per session grew that row by as much per ingest. The number
+    # matches the profile's `level`; the fold bounds the key set as well.
+    source: str = Field(default="practice", max_length=40)
     piece: dict = Field(default_factory=dict)
     metadata: dict = Field(default_factory=dict)
     # Bounded: an unbounded list of unbounded `payload` dicts (each one a whole /analyze
@@ -265,19 +307,56 @@ class SessionIn(BaseModel):
     def _timestamps_are_iso(cls, value: str | None) -> str | None:
         return _iso_timestamp(value)
 
+    @model_validator(mode="after")
+    def _local_day_is_the_stamps_day_somewhere(self) -> "SessionIn":
+        # Stored verbatim and read by every later fold, like the stamp — so it has
+        # to parse (the pattern lets "2026-13-45" through) and it has to be a day
+        # the stamp could fall on somewhere on Earth. A day further off than that
+        # is a client bug, and folding the streak on it would write the bug into
+        # the account's record; a 422 naming the field is fixable, that is not.
+        if self.local_day is None:
+            return self
+        try:
+            local = date.fromisoformat(self.local_day)
+        except ValueError:
+            raise ValueError("local_day must be a calendar day, e.g. 2026-08-25") from None
+        # started_at has been through _iso_timestamp by now: aware, UTC, "Z"-suffixed.
+        stamp = (datetime.fromisoformat(self.started_at.replace("Z", "+00:00"))
+                 if self.started_at else datetime.now(timezone.utc))
+        if abs((local - stamp.date()).days) > _LOCAL_DAY_SLACK_DAYS:
+            raise ValueError("local_day is not the day of started_at on any clock")
+        return self
+
 
 # The learning profile is a short questionnaire — an instrument, a level, a few
 # weekdays, a free-text note — but `extras` is an open extension point for future
-# engines, which is how this ended up the one write on the router with no ceiling
-# at all. It is not one oversized request: the whole thing is json.dumps'd into a
-# single `learning_profile` column and read back and parsed by store.get_meta on
-# the model-load path, so /student/model, /skills, /diagnosis, /plan and /progress
-# ALL re-pay it, on every request, for as long as the row stands, on a 2 GB task.
+# engines, so per-field limits leave it with no ceiling at all. It is not one
+# oversized request: the whole thing is json.dumps'd into a single
+# `learning_profile` column and read back and parsed by store.get_meta on the
+# model-load path, so /student/model, /skills, /diagnosis, /plan and /progress ALL
+# re-pay it, on every request, for as long as the row stands, on a 2 GB task.
 # (put_meta replaces the column wholesale, so a second, small PUT does clear one —
 # but nothing tells the student their model pages are slow, or that this is why.)
 # 64 KB is far more than the form can produce and still nothing next to a request
 # budget.
 MAX_PROFILE_BYTES = 64_000
+
+# Goals, events and notes have the same shape as the profile, multiplied by row
+# count. Each carries an open dict (`target`) or list (`tags`) beside its bounded
+# text, each is json.dumps'd whole into its own row, and store.list_goals /
+# list_events are on the model-load path too — read and parsed on every
+# /student/* read and twice per ingest. So one row's ceiling is only half of it:
+# these are POSTs, not PUTs, and a new row per request grows the set the model
+# load has to parse. Two bounds, then. The body: a goal is a title, a kind, a
+# short description and a target skill, an event a title and some dates, a note
+# a paragraph and a few tags — 16 KB is many times what any of them can hold.
+# The count: MAX_DOCUMENTS_PER_USER is a runaway/abuse backstop in the spirit of
+# MAX_SESSIONS_PER_USER, not a product limit (a thousand goals is nobody's plan),
+# and DELETE /student/data is the way back under it. The read side is clamped in
+# store as well, so the model load is bounded whatever the table holds.
+MAX_DOCUMENT_BYTES = 16_000
+MAX_DOCUMENTS_PER_USER = 1000
+_DOCUMENTS_FULL = "you have too many {kind} — erase your practice data to add more"
 
 
 class LearningProfileIn(BaseModel):
@@ -302,20 +381,41 @@ class LearningProfileIn(BaseModel):
         return self
 
 
-class GoalIn(BaseModel):
+class _BoundedDocument(BaseModel):
+    """A body that is stored whole and re-read on the model-load path, capped as
+    ONE thing (see MAX_DOCUMENT_BYTES): the open dict or list every subclass
+    carries is the part no per-field limit reaches."""
+
+    _what: ClassVar[str] = "document"
+
+    @model_validator(mode="after")
+    def _cap_total_size(self) -> "_BoundedDocument":
+        size = len(self.model_dump_json().encode("utf-8"))
+        if size > MAX_DOCUMENT_BYTES:
+            raise ValueError(
+                f"that {self._what} is too large ({size} bytes; max {MAX_DOCUMENT_BYTES})"
+            )
+        return self
+
+
+class GoalIn(_BoundedDocument):
+    _what: ClassVar[str] = "goal"
+
     title: str = Field(min_length=1, max_length=200)
-    kind: str = "piece"
+    kind: str = Field(default="piece", max_length=40)
     description: str = Field(default="", max_length=2000)
     target: dict = Field(default_factory=dict)
-    target_date: str | None = None
+    target_date: str | None = Field(default=None, max_length=40)
 
 
 class GoalStatusIn(BaseModel):
     status: str  # "active" | "done" | "abandoned"
 
 
-class EventIn(BaseModel):
+class EventIn(_BoundedDocument):
     """A dated fact that reshapes the plan. See model.StudentEvent."""
+
+    _what: ClassVar[str] = "event"
 
     kind: str = "commitment"                       # commitment | milestone | blackout
     title: str = Field(min_length=1, max_length=200)
@@ -329,9 +429,12 @@ class EventStatusIn(BaseModel):
     status: str  # "active" | "done" | "abandoned"
 
 
-class NoteIn(BaseModel):
+class NoteIn(_BoundedDocument):
+    _what: ClassVar[str] = "note"
+
     text: str = Field(min_length=1, max_length=4000)
-    tags: list[str] = Field(default_factory=list)
+    # A handful of labels, each a word or two; the whole-body cap bounds the items.
+    tags: list[str] = Field(default_factory=list, max_length=20)
     pinned: bool = False
 
 
@@ -522,6 +625,7 @@ def post_session(
         started_at=body.started_at,
         ended_at=body.ended_at,
         duration_minutes=body.duration_minutes,
+        local_day=body.local_day,
         source=body.source,
         piece=body.piece,
         metadata=body.metadata,
@@ -546,12 +650,25 @@ def put_learning_profile(
     return profile.to_dict()
 
 
+def _refuse_when_full(conn: db_pg.Conn, user_id: int, table: str, kind: str) -> None:
+    """409 once an account holds MAX_DOCUMENTS_PER_USER rows of one document kind.
+
+    Checked here rather than as a route dependency because it needs the request's
+    own connection (the count and the insert should see the same table), and a
+    document POST is cheap enough that the pooled connection is not the resource
+    being defended — the table's size is.
+    """
+    if store.document_count(conn, table, user_id) >= MAX_DOCUMENTS_PER_USER:
+        raise HTTPException(status_code=409, detail=_DOCUMENTS_FULL.format(kind=kind))
+
+
 @router.post("/goals", status_code=201)
 def post_goal(
     body: GoalIn,
     user=Depends(classroom_user),
     svc: StudentModelService = Depends(get_service),
 ):
+    _refuse_when_full(svc.conn, user["id"], "student_goals", "goals")
     goal = Goal(id="", title=body.title, kind=body.kind, description=body.description,
                 target=body.target, target_date=body.target_date)
     return svc.add_goal(user["id"], goal).to_dict()
@@ -586,6 +703,7 @@ def post_event(
         raise HTTPException(status_code=422, detail=f"kind must be one of {_EVENT_KINDS}")
     if body.ends_on and body.ends_on < body.starts_on:
         raise HTTPException(status_code=422, detail="ends_on precedes starts_on")
+    _refuse_when_full(svc.conn, user["id"], "student_events", "events")
     event = StudentEvent(
         id="", kind=body.kind, title=body.title, starts_on=body.starts_on,
         ends_on=body.ends_on, weekday=body.weekday, target=body.target,
@@ -642,6 +760,7 @@ def post_note(
 ):
     """A note on the caller's own model (self-notes today; teachers post via a
     future classroom-permission path — author fields already carry identity)."""
+    _refuse_when_full(svc.conn, user["id"], "student_teacher_notes", "notes")
     note = TeacherNote(id="", author_id=user["id"], author_name=user["username"],
                        text=body.text, created_at="", tags=body.tags, pinned=body.pinned)
     return svc.add_teacher_note(user["id"], note).to_dict()
@@ -671,6 +790,9 @@ def post_exercise(
     spec = ExerciseSpec(target_skills=body.target_skills, difficulty=body.difficulty,
                         key=body.key, constraints=body.constraints)
     return svc.generate_exercise(user["id"], spec).to_dict()
+
+
+_REBUILD_FAILED = "the rebuild could not finish — please try again"
 
 
 def _run_rebuild(job_id: str, user_id: int) -> None:
@@ -709,9 +831,19 @@ def _run_rebuild(job_id: str, user_id: int) -> None:
                     "student rebuild %s could not release its connection", job_id
                 )
         jobs.update(job_id, status=jobs.DONE, result={"replayed_sessions": count})
-    except Exception as e:  # noqa: BLE001 - report failure to the poller, don't hang it
+    except Exception:  # noqa: BLE001 - report failure to the poller, don't hang it
+        # The exception's text is NOT safe to hand back: Job.public() returns
+        # `error` verbatim to whoever polls the job, and the likeliest thing to
+        # land here is a psycopg failure on the connect above while Aurora is
+        # paused or the pool is saturated — whose message names the database
+        # host, its private IP and its port. The cause goes to the log, where the
+        # operator who needs it is; the client gets a fixed sentence and the kind
+        # (the same split the lesson pipeline makes).
+        logging.getLogger("tentacle").exception(
+            "student rebuild %s for user %s failed", job_id, user_id
+        )
         try:
-            jobs.update(job_id, status=jobs.ERROR, error=str(e), error_kind="failed")
+            jobs.update(job_id, status=jobs.ERROR, error=_REBUILD_FAILED, error_kind="failed")
         except Exception:  # noqa: BLE001 - the database is what failed
             # Nowhere to record the failure, so the row stays queued or running. It
             # ages out of jobs.active_for on its own (jobs.STALE_AFTER_MINUTES)
@@ -723,7 +855,7 @@ def _run_rebuild(job_id: str, user_id: int) -> None:
             )
 
 
-@router.post("/rebuild", status_code=202)
+@router.post("/rebuild", status_code=202, dependencies=[Depends(rebuild_budget)])
 def post_rebuild(user=Depends(current_user)):
     """Kick off a replay of the caller's session log through the current engine
     set. Replaying is O(sessions) and can be slow for an active student, so it
@@ -731,15 +863,14 @@ def post_rebuild(user=Depends(current_user)):
     ``GET /student/rebuild/{job_id}`` for completion (and the replayed count).
     """
     # One rebuild per user at a time — a second would clear-and-replay the same
-    # rows underneath the first. Hand back the in-flight job instead.
-    existing = jobs.active_for(user["id"])
-    if existing is not None:
-        return existing.public()
-    job = jobs.create(user_id=user["id"])
-    threading.Thread(
-        target=_run_rebuild, args=(job.id, user["id"]),
-        name=f"student-rebuild-{job.id}", daemon=True,
-    ).start()
+    # rows underneath the first. jobs.claim hands back the in-flight job instead,
+    # and decides that under a lock so two posts cannot both be first.
+    job, created = jobs.claim(user["id"])
+    if created:
+        threading.Thread(
+            target=_run_rebuild, args=(job.id, user["id"]),
+            name=f"student-rebuild-{job.id}", daemon=True,
+        ).start()
     return job.public()
 
 

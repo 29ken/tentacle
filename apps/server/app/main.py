@@ -36,7 +36,12 @@ from .bodylimit import BodyLimitMiddleware
 from .idempotency import IdempotencyMiddleware
 from .community.api import router as community_router
 from .analytics.api import router as analytics_router
-from .student.api import MAX_PROFILE_BYTES, MAX_SESSION_BYTES, router as student_router
+from .student.api import (
+    MAX_DOCUMENT_BYTES,
+    MAX_PROFILE_BYTES,
+    MAX_SESSION_BYTES,
+    router as student_router,
+)
 from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
 from .lessons.api import router as lessons_router
@@ -253,6 +258,11 @@ def _body_limit_for(path: str) -> int:
         # /student/* request — so the ingress ceiling is what stops an oversized profile
         # being materialised at all.
         return _json_route_limit(MAX_PROFILE_BYTES)
+    elif route in ("/student/goals", "/student/events", "/student/notes"):
+        # The profile's siblings, and a row each per POST rather than one replaced
+        # column — see student.api.MAX_DOCUMENT_BYTES. Same reason the ceiling has
+        # to be here: the model-level cap runs after the parse.
+        return _json_route_limit(MAX_DOCUMENT_BYTES)
     elif route == "/community/me/state":
         # The practice backup. Worse than the others: put_state json.dumps the parsed
         # dict back out before measuring it, so a body that reached the handler cost
