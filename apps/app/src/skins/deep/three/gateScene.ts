@@ -62,6 +62,8 @@ export interface GateOpts {
   swatch?: string;
   /** This 5★'s own signature (HatcheryRun.SIGNATURE), if it has one. */
   sig?: string;
+  /** The context was lost mid-reveal — see StageOpts.onLost. */
+  onLost?: () => void;
 }
 
 export interface GateHandle {
@@ -320,6 +322,7 @@ export function createGate(host: HTMLElement, opts: GateOpts): GateHandle | null
     fps: 60,
     dpr: 3,
     post: true,
+    onLost: opts.onLost,
   });
   if (!stage) return null;
   // how big a deal this pull is: three=0, four=1, five=2 — the streak, the

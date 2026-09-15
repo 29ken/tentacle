@@ -58,7 +58,17 @@ export function Approach({
     warm!
       .then((m) => {
         if (dead || !host.current) return;
-        const o = m.createOrbs(host.current, { colors });
+        const o = m.createOrbs(host.current, {
+          colors,
+          // Lost mid-approach: the canvas is black from here on, so the CSS
+          // approach takes over (see Gate3D for the why).
+          onLost: () => {
+            if (dead) return;
+            orbs.current?.dispose();
+            orbs.current = null;
+            setOk(false);
+          },
+        });
         if (!o) {
           setOk(false);
           return;

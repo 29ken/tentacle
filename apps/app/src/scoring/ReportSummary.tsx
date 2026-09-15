@@ -3,6 +3,7 @@ import { practiceSummary } from "./summary.ts";
 import { crossingHints, crossingTrouble } from "./bowing.ts";
 import { useSkillLevel } from "../state/useSkillLevel.ts";
 import { useInstrument } from "../state/useInstrument.ts";
+import { useTf } from "../i18n.ts";
 
 function tendencyLabel(cents: number | null): string {
   if (cents == null) return "—";
@@ -25,6 +26,7 @@ function Metric({ label, value }: { label: string; value: string }) {
  * plain-language practice recommendations. Renders nothing if not enriched.
  */
 export function ReportSummary({ report }: { report: PerformanceReport }) {
+  const tf = useTf();
   const a: ReportAnalysis | null | undefined = report.analysis;
   // Beginner strictness doubles as a reading-level signal: the same player who
   // needs ±20/40¢ bands needs "a little sharp", not "9¢".
@@ -103,7 +105,10 @@ export function ReportSummary({ report }: { report: PerformanceReport }) {
 
         {bowing && bowing.crossings > 0 && (
           <div className="weak-notes">
-            Bowing: {bowing.crossings} string crossing{bowing.crossings === 1 ? "" : "s"}
+            {/* One phrase: a plural "s" spliced on as its own text node is untranslatable. */}
+            {bowing.crossings === 1
+              ? "Bowing: 1 string crossing"
+              : tf("Bowing: {n} string crossings", { n: bowing.crossings })}
             {bowing.hops > 0 && <> · {bowing.hops} skip a string</>}
             {crossingTrouble(bowing) && (
               <>

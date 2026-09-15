@@ -11,7 +11,10 @@
  * its context, too many live contexts, a locked-down WebView. So the CSS gate
  * stays in the tree and renders whenever the scene did not come up, which also
  * means the reveal keeps working with zero JS-driven animation under reduced
- * motion.
+ * motion. And a context that came up can still be taken away mid-reveal (iOS
+ * reclaims them under memory pressure); the scene reports that, and the CSS
+ * gate takes over from there — otherwise the tunnel, gate and prize would
+ * vanish to black with the DOM light still suppressed.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { GateHandle, GatePhase, GateOpts } from "./three/gateScene.ts";
@@ -58,7 +61,16 @@ export function Gate3D({
     warm!
       .then((m) => {
         if (dead || !host.current) return;
-        const g = m.createGate(host.current, opts);
+        const g = m.createGate(host.current, {
+          ...opts,
+          onLost: () => {
+            if (dead) return;
+            gate.current?.dispose();
+            gate.current = null;
+            setOk(false);
+            ready.current(false);
+          },
+        });
         if (!g) {
           setOk(false);
           ready.current(false);

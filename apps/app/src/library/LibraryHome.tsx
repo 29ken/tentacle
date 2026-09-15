@@ -1061,7 +1061,8 @@ function FolderTile({
           </button>
         )}
       </div>
-      <span className="lib-sub">{count} item{count === 1 ? "" : "s"}</span>
+      {/* One phrase: a plural "s" spliced on as its own text node is untranslatable. */}
+      <span className="lib-sub">{count === 1 ? "1 item" : tf("{n} items", { n: count })}</span>
 
       {menuOpen && (
         <div className="lib-menu" role="menu">

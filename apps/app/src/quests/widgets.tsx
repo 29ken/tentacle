@@ -11,7 +11,7 @@ import { levelFromXp, type Glyph } from "../state/quests.ts";
 import { TIER_GLIMMERS, type AchievementDef, type AchievementProgress } from "../state/achievements.ts";
 import { useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
-import { appLocale } from "../i18n.ts";
+import { appLocale, useTf } from "../i18n.ts";
 
 /* ----------------------------------------------------------- glyphs ------ */
 
@@ -411,6 +411,7 @@ export function StreakFlame({ streak, size }: { streak: number; size?: number })
 
 /** The hero streak widget: mascot + day count + week dots + nudge. */
 export function StreakWidget() {
+  const tf = useTf();
   const runs = useHistory((s) => s.runs);
   const bestStreak = useGamification((s) => s.bestStreak);
   const freezes = useGamification((s) => s.freezes);
@@ -425,8 +426,14 @@ export function StreakWidget() {
       <Mascot happy={practicedToday} interactive />
       <div className="streak-figures">
         <span className="streak-count">
+          {/* The number is the headline (2.3rem, in the streak hue) and the unit is the
+              small grey <em> beside it — so the count stays OUTSIDE the em. Folding "3
+              days" into one phrase inside the em once demoted the whole thing to unit
+              size and lost the hero its number. The unit is a whole word rather than
+              "day" + a spliced "s": the translator matches each text node exactly, and
+              "day" / "days" are entries in every dictionary while "s" is not. */}
           {streak}
-          <em>day{streak === 1 ? "" : "s"}</em>
+          <em>{streak === 1 ? "day" : "days"}</em>
         </span>
         <WeekDots runs={runs} frozen={frozen} />
         <span className="hint" style={{ margin: 0 }}>
@@ -441,7 +448,7 @@ export function StreakWidget() {
         </span>
         {freezes > 0 && (
           <span className="streak-chip" title="Auto-spent to protect your streak on a missed day">
-            ❄ {freezes} freeze{freezes === 1 ? "" : "s"} banked
+            ❄ {freezes === 1 ? "1 freeze banked" : tf("{n} freezes banked", { n: freezes })}
           </span>
         )}
       </div>

@@ -3030,6 +3030,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         // read/scroll, then finish the rest of the score in the background.
         const prog = renderProgressively(osmd, {
           viewportEl: wrapRef.current,
+          // Measured under the host, not the wrap: the instant-reopen snapshot above
+          // is a sibling of the host holding the previous visit's full page set, and a
+          // fill pass that counted it would stop at its first window.
+          hostEl: host,
           previewOnly,
           // The layout drives the rest of the bar, above the parse's slice. Harmless after
           // the cover lifts — the state just stops being rendered.

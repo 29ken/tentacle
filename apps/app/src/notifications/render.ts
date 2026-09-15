@@ -5,9 +5,27 @@
  * sentence, so this is where the inbox gets its language — one place to localize,
  * and one place that decides what tapping a row opens. Pure functions, no React,
  * so both are testable without a DOM.
+ *
+ * "Localize" has to happen HERE, through tf(), and not in the DOM translator that
+ * handles the rest of the app: every headline splices a name or a class into the
+ * sentence, and the translator matches a rendered text node by its exact English
+ * text, so "Anna K started following you" is never a key it can find. For a long
+ * time this file promised to be the one place to localize and then built ten
+ * English template literals — the whole inbox stayed English inside an otherwise
+ * Japanese or Korean app, while the local practice reminders next door (copy.ts)
+ * were translated. The templates below are the dictionary keys (i18nDict.test.ts
+ * demands an entry for each in all eight locales); tf() looks the template up and
+ * fills the holes, and the result is final text in the right language.
+ *
+ * The caller passes its own `tf` when it needs to re-render on a locale change —
+ * a component hands in useTf() — and the module-level tf() serves everything else.
  */
 
 import type { AppNotification } from "../api/community.ts";
+import { tf as tfNow } from "../i18n.ts";
+
+/** The shape of tf()/useTf(): a template looked up in the active locale, then filled. */
+export type Tf = (template: string, params: Record<string, string | number>) => string;
 
 /** Where a notification leads. `null` = nothing to open (the row is just news). */
 export type NotificationTarget =
@@ -25,8 +43,8 @@ export interface NotificationText {
   detail: string;
 }
 
-function actorName(n: AppNotification): string {
-  return n.actor?.display_name || n.actor?.username || "Someone";
+function actorName(n: AppNotification, tf: Tf): string {
+  return n.actor?.display_name || n.actor?.username || tf("Someone", {});
 }
 
 function str(meta: AppNotification["meta"], key: string): string {
@@ -34,51 +52,62 @@ function str(meta: AppNotification["meta"], key: string): string {
   return typeof v === "string" ? v : typeof v === "number" ? String(v) : "";
 }
 
-export function notificationText(n: AppNotification): NotificationText {
-  const who = actorName(n);
+export function notificationText(n: AppNotification, tf: Tf = tfNow): NotificationText {
+  const who = actorName(n, tf);
   switch (n.kind) {
     case "follow":
-      return { title: `${who} started following you`, detail: "" };
+      return { title: tf("{who} started following you", { who }), detail: "" };
     case "like": {
       const piece = str(n.meta, "piece");
-      return { title: `${who} liked your post`, detail: piece };
+      return { title: tf("{who} liked your post", { who }), detail: piece };
     }
     case "comment":
-      return { title: `${who} commented`, detail: str(n.meta, "text") };
+      return { title: tf("{who} commented", { who }), detail: str(n.meta, "text") };
     case "assignment": {
       const cls = str(n.meta, "class");
       return {
-        title: cls ? `New homework in ${cls}` : "New homework",
+        title: cls ? tf("New homework in {cls}", { cls }) : tf("New homework", {}),
         detail: str(n.meta, "title"),
       };
     }
     case "announcement": {
       const cls = str(n.meta, "class");
-      return { title: cls ? `${who} posted to ${cls}` : `${who} posted an announcement`,
-        detail: str(n.meta, "text") };
+      return {
+        title: cls ? tf("{who} posted to {cls}", { who, cls }) : tf("{who} posted an announcement", { who }),
+        detail: str(n.meta, "text"),
+      };
     }
     case "submission": {
       const score = str(n.meta, "score");
       return {
-        title: `${who} turned in homework`,
-        detail: [str(n.meta, "title"), score && `scored ${score}`].filter(Boolean).join(" · "),
+        title: tf("{who} turned in homework", { who }),
+        detail: [str(n.meta, "title"), score && tf("scored {score}", { score })]
+          .filter(Boolean)
+          .join(" · "),
       };
     }
     case "join_request": {
       const cls = str(n.meta, "class");
-      return { title: `${who} wants to join`, detail: cls };
+      return { title: tf("{who} wants to join", { who }), detail: cls };
     }
     case "join_approved": {
       const cls = str(n.meta, "class");
-      return { title: cls ? `You've joined ${cls}` : "Your join request was approved", detail: "" };
+      return {
+        title: cls ? tf("You've joined {cls}", { cls }) : tf("Your join request was approved", {}),
+        detail: "",
+      };
     }
     case "report": {
       // The actor is the REPORTED account, not whoever filed it — the teacher needs
       // to reach the former, and the child who reported stays unnamed.
       const target = str(n.meta, "target");
       const what =
-        target === "post" ? `${who}'s post` : target === "comment" ? `${who}'s comment` : who;
-      return { title: `${what} was reported`, detail: str(n.meta, "reason") };
+        target === "post"
+          ? tf("{who}'s post", { who })
+          : target === "comment"
+            ? tf("{who}'s comment", { who })
+            : who;
+      return { title: tf("{what} was reported", { what }), detail: str(n.meta, "reason") };
     }
     default:
       // A kind this build doesn't know (newer server). Rendering nothing is what

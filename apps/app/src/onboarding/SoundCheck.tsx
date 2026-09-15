@@ -17,6 +17,7 @@ import { useLatency } from "../live/useLatency.ts";
 import { A4_OPTIONS, loadA4, useA4 } from "../state/useA4.ts";
 import { canStore } from "../state/canStore.ts";
 import { track } from "../analytics/track.ts";
+import { announce } from "../ui/announcer.ts";
 
 const DONE_KEY = "tentacle.onboarded";
 
@@ -53,6 +54,20 @@ export const RMS_HOT = 0.6; // above: very loud, likely to distort
 
 export type MicLevel = "silent" | "quiet" | "good" | "hot";
 
+/** What to do about the level — the line under the meter, and what is spoken. */
+export function levelHint(level: MicLevel): string {
+  switch (level) {
+    case "silent":
+      return "Play or hum a note — nothing's coming through yet.";
+    case "quiet":
+      return "A bit quiet — move the phone closer, or play a little louder.";
+    case "hot":
+      return "That's very loud — ease off, or move the phone back so it doesn't distort.";
+    default:
+      return "Good, clear level — that's what a trustworthy grade needs.";
+  }
+}
+
 /** Classify a live RMS into a coaching band, so Sound Check can say *what* to fix
  *  instead of only "signal present". */
 export function micLevel(rms: number): MicLevel {
@@ -87,6 +102,16 @@ export function SoundCheck({ onDone }: { onDone: () => void }) {
   useEffect(() => {
     if (level === "good") setReachedGood(true);
   }, [level]);
+
+  // Spoken through the app's one permanent live region (ui/announcer.ts), not by
+  // aria-live on the hint itself: the paragraph mounts with its first line already
+  // inside, which a screen reader does not reliably announce, so the coaching a
+  // blind player needs first — "nothing's coming through yet" — was the one line
+  // never heard. Every band change after that is spoken the same way.
+  const hinting = mic.status === "running" && !mic.error;
+  useEffect(() => {
+    if (hinting) announce(levelHint(level));
+  }, [hinting, level]);
 
   // Stop the mic when leaving step 1.
   useEffect(() => {
@@ -153,19 +178,12 @@ export function SoundCheck({ onDone }: { onDone: () => void }) {
             </div>
           </div>
           {mic.error && <p className="status-bad mono">{mic.error}</p>}
-          {mic.status === "running" && !mic.error && (
+          {hinting && (
             <p
               className={level === "hot" ? "status-bad" : level === "good" ? "status-ok" : "hint"}
               style={{ marginTop: 10 }}
-              aria-live="polite"
             >
-              {level === "silent"
-                ? "Play or hum a note — nothing's coming through yet."
-                : level === "quiet"
-                  ? "A bit quiet — move the phone closer, or play a little louder."
-                  : level === "hot"
-                    ? "That's very loud — ease off, or move the phone back so it doesn't distort."
-                    : "Good, clear level — that's what a trustworthy grade needs."}
+              {levelHint(level)}
             </p>
           )}
           <div className="row" style={{ marginTop: 16, justifyContent: "flex-end" }}>

@@ -60,7 +60,10 @@ function thumbKey(src: number, crop: PageCrop | undefined, marks: boolean): stri
 const identityItems = (pageCount: number): Item[] =>
   Array.from({ length: pageCount }, (_, i) => ({ key: `p${i + 1}`, src: i + 1 }));
 
-const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+/** "1 page" / "{n} pages" through the caller's tf: a count assembled in a template is
+ * one text node no dictionary key equals, so the header read English in every locale. */
+const pages = (n: number, tf: (t: string, p: Record<string, number>) => string): string =>
+  n === 1 ? "1 page" : tf("{n} pages", { n });
 
 /**
  * The page organizer — where a scan's PAGES are arranged.
@@ -636,7 +639,7 @@ export function PageOrganizer({
               Done
             </button>
             <span style={headerTitleStyle}>Organize pages</span>
-            <span style={headerHintStyle}>{plural(items.length, "page")}</span>
+            <span style={headerHintStyle}>{pages(items.length, tf)}</span>
             <button style={ghostBtnStyle} onClick={startSelect} disabled={!!busy} aria-label="Select pages">
               Select
             </button>
@@ -746,7 +749,7 @@ export function PageOrganizer({
           <div style={sheetPanelStyle} role="dialog" aria-label="Save changes">
             <div style={sheetHeadStyle}>
               <span style={sheetTitleStyle}>Save changes?</span>
-              <span style={headerHintStyle}>{plural(items.length, "page")}</span>
+              <span style={headerHintStyle}>{pages(items.length, tf)}</span>
             </div>
             <p style={optionHintStyle}>
               This sheet will open with these pages from now on. The scan itself is not changed, and
@@ -777,11 +780,18 @@ export function PageOrganizer({
           <div style={scrimStyle} onClick={() => setDuplicating(false)} />
           <div style={sheetPanelStyle} role="dialog" aria-label="Duplicate pages">
             <div style={sheetHeadStyle}>
-              <span style={sheetTitleStyle}>Duplicate {plural(selCount, "page")}</span>
+              <span style={sheetTitleStyle}>
+                {selCount === 1 ? "Duplicate 1 page" : tf("Duplicate {n} pages", { n: selCount })}
+              </span>
             </div>
+            {/* One whole sentence per arm: the translator matches a text node exactly, and
+                a sentence spliced from "This page has" + "your annotations on" + "it" has no
+                word order a translation can follow. */}
             <p style={optionHintStyle}>
-              {selCount === 1 ? "This page has" : "These pages have"} your annotations on{" "}
-              {selCount === 1 ? "it" : "them"}. Keep them on the copy, or start the copy clean?
+              {selCount === 1
+                ? "This page has your annotations on it."
+                : "These pages have your annotations on them."}{" "}
+              Keep them on the copy, or start the copy clean?
             </p>
             <button style={sheetPrimaryStyle} onClick={() => duplicate(true)}>
               With annotations

@@ -12,9 +12,12 @@
      · the hero home (.sk-home) and the full-screen overlay shell
        (.sk-collection, worn by "Your Inky")
 
-   Imported AFTER styles.css (main.tsx), so equal-specificity overrides win by
-   source order. Everything colors through tokens; the --sk-* hooks used by the
-   hero art get safe fallbacks here so a skin can't render holes.
+   Loaded on demand (skins/deepStyles.ts) once the Deep is chosen, after
+   styles.css, so equal-specificity overrides win by source order. Because it
+   arrives only for the Deep, nothing the classic skin needs may live here — the
+   Settings picker that chooses a skin is in styles.css for exactly that reason.
+   Everything colors through tokens; the --sk-* hooks used by the hero art get
+   safe fallbacks here so a skin can't render holes.
    ========================================================================== */
 
 /* ---- 1. Re-registers: the new UI reads as a different app ---------------- */
@@ -1140,69 +1143,7 @@ button.sk-plan-seg {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- 7. Settings — UI-style picker ---------------------------------------
-   Used by SettingsView (settings branch). Unscoped on purpose: the picker must
-   render in EVERY skin including classic — it's how you walk between worlds.
-   Swatches carry their identity's colors literally, since the target skin's
-   tokens aren't active while you're choosing it. */
-
-.skin-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.skin-option {
-  display: grid;
-  grid-template-columns: 44px 1fr;
-  grid-template-areas: "swatch name" "swatch sub";
-  column-gap: 12px;
-  row-gap: 2px;
-  align-items: center;
-  padding: 12px 14px;
-  border: 1.5px solid var(--md-outline-variant);
-  border-radius: var(--shape-l);
-  background: var(--md-surface-container-low);
-  color: var(--md-on-surface);
-  text-align: left;
-  cursor: pointer;
-}
-.skin-option-active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent), 0 8px 24px -14px var(--glow-hero);
-}
-.skin-option:active {
-  transform: scale(0.99);
-}
-
-.skin-swatch {
-  grid-area: swatch;
-  width: 44px;
-  height: 44px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-}
-.skin-swatch[data-skin-swatch="classic"] {
-  background: linear-gradient(135deg, #e8dbc0 0%, #e8dbc0 49%, #100c0a 51%, #100c0a 100%);
-}
-.skin-swatch[data-skin-swatch="deep"] {
-  background: radial-gradient(circle at 32% 30%, #f6fffd 0%, #bfe8e2 18%, transparent 40%),
-    linear-gradient(160deg, #0b2233 0%, #04080f 60%, #123a3a 100%);
-}
-
-.skin-option-name {
-  grid-area: name;
-  font-weight: 600;
-  font-size: 0.9375rem;
-}
-.skin-option-sub {
-  grid-area: sub;
-  font-size: 0.78125rem;
-  color: var(--md-on-surface-variant);
-}
-
-/* ---- 8. Calm under reduced motion ---------------------------------------- */
+/* ---- 7. Calm under reduced motion ---------------------------------------- */
 
 @media (prefers-reduced-motion: reduce) {
   .sk-collection {

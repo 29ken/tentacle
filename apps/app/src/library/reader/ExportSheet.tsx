@@ -2,6 +2,7 @@ import { useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useBackButton } from "../../ui/hardwareBack.ts";
 import { useModalDialog } from "../../ui/useFocusTrap.ts";
+import { useTf } from "../../i18n.ts";
 
 /**
  * "Export PDF" — the one choice (annotations or not), then the button. A bottom sheet over
@@ -28,6 +29,7 @@ export function ExportSheet({
   onClose: () => void;
 }) {
   useBackButton(onClose); // Android Back closes the sheet
+  const tf = useTf();
   const [withMarks, setWithMarks] = useState(true);
   const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -65,7 +67,8 @@ export function ExportSheet({
       <div style={panelStyle}>
         <div style={headStyle}>
           <span style={titleStyle}>Export PDF</span>
-          <span style={hintStyle}>{pageCount} page{pageCount === 1 ? "" : "s"}</span>
+          {/* One phrase: a plural "s" spliced on as its own text node is untranslatable. */}
+          <span style={hintStyle}>{pageCount === 1 ? "1 page" : tf("{n} pages", { n: pageCount })}</span>
         </div>
         {offerMarks && (
           <div style={optionRowStyle}>

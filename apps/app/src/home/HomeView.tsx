@@ -386,6 +386,7 @@ function HomeSpotlight({
   // The feed is deferred (state/useFeedEnabled): while it's off the server 503s
   // this, so don't ask — an empty list hides the strip either way.
   const feedOn = useFeedEnabled((s) => s.enabled);
+  const tf = useTf();
   const [posts, setPosts] = useState<Post[] | null>(null);
   useEffect(() => {
     if (!feedOn) {
@@ -437,7 +438,9 @@ function HomeSpotlight({
             <span className="hb-spot-kicker">Continue</span>
             <span className="hb-spot-title">{top.title}</span>
             <span className="hb-spot-meta">
-              {top.totalRuns} run{top.totalRuns === 1 ? "" : "s"} · best {Math.round(top.best)}
+              {/* A plural "s" spliced on as its own text node is untranslatable — a
+                  template keeps the whole count as one phrase for every locale. */}
+              {top.totalRuns === 1 ? "1 run" : tf("{n} runs", { n: top.totalRuns })} · best {Math.round(top.best)}
             </span>
           </span>
           <span className="hb-spot-play" aria-hidden="true">

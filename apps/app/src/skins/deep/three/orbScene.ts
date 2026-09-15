@@ -62,6 +62,8 @@ import {
 export interface OrbOpts {
   /** One colour per draw, in the order they should arrive. Best LAST. */
   colors: string[];
+  /** The context was lost mid-approach — see StageOpts.onLost. */
+  onLost?: () => void;
 }
 
 export interface OrbHandle {
@@ -72,7 +74,16 @@ const NEUTRAL = new THREE.Color("#cfe3f5");
 const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
 
 export function createOrbs(host: HTMLElement, opts: OrbOpts): OrbHandle | null {
-  const stage = createStage(host, { unlit: true, snow: false, fogDensity: 0.03, fov: 60, fps: 60, dpr: 3, post: true });
+  const stage = createStage(host, {
+    unlit: true,
+    snow: false,
+    fogDensity: 0.03,
+    fov: 60,
+    fps: 60,
+    dpr: 3,
+    post: true,
+    onLost: opts.onLost,
+  });
   if (!stage) return null;
   const { scene, camera } = stage;
   const glow = glowTexture();
