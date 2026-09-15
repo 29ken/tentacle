@@ -14,6 +14,7 @@ import type { Profile } from "../api/community.ts";
 import { setApiBaseUrl } from "../api/client.ts";
 import { accountScope } from "./accountScope.ts";
 import { renamePersisted } from "./offlineCache.ts";
+import { flushHeld, type FlushResult } from "./syncFlush.ts";
 import { clearCache } from "./resourceCache.ts";
 import { canStore } from "./canStore.ts";
 import {
@@ -114,7 +115,28 @@ interface CommunityAuthState {
   /** Refresh the cached profile (e.g. after an edit) without touching the token. */
   setUser: (user: Profile) => void;
   /** Uploads what the server has not received first; resolves once the purge is done. */
-  signOut: () => Promise<void>;
+  signOut: (opts?: SignOutOptions) => Promise<void>;
+}
+
+export interface SignOutOptions {
+  /**
+   * Revoke the session on the server (POST /logout, taking the push registration
+   * with it). Passed in rather than called by the caller first, because the order
+   * matters: the flush below needs a live token, and a caller that revoked and THEN
+   * signed out made every unsynced run 401 on its way up — held on the device under
+   * a notice about the next sign-in, when it could simply have been uploaded. Errors
+   * are swallowed; the local session goes regardless.
+   */
+  revoke?: () => Promise<unknown>;
+  /**
+   * The account no longer exists (DELETE /me succeeded). There is nothing to upload
+   * to and nothing to hold FOR: the flush is skipped, any hold is released, and the
+   * device's copy is erased outright. Without this, deletion ran the ordinary flush
+   * against a session the cascade had just killed, the 401 set a hold, and the
+   * account the person had just permanently deleted stayed on the device — waiting,
+   * said the notice, to sync into it.
+   */
+  purge?: boolean;
 }
 
 /**
@@ -126,6 +148,35 @@ interface CommunityAuthState {
  * dead account. Same for a sign-in racing a slow hydrate: the fresh token wins.
  */
 let authEpoch = 0;
+
+/**
+ * The one line the player is told when their practice stayed on the device. It has to
+ * be TRUE for the account in question: "it will sync the next time you sign in" is so
+ * for a dead network or a revoked token, and a promise nobody can keep for an under-13
+ * whose every upload the server refuses until a parent (or a birth year) settles the
+ * account — that copy waits for the approval, not for the sign-in. Fixed English
+ * strings on purpose: the DOM translator matches exact source text, so each has a
+ * dictionary entry in every locale.
+ */
+export function heldNotice(
+  held: { practice: FlushResult | null; library: FlushResult | null },
+  consent: Profile["consent_status"],
+): string | null {
+  // Practice first when both are held: it is the one the player watched accrue.
+  if (held.practice) {
+    if (held.practice !== "blocked") return "Your practice hasn't uploaded yet — it will sync the next time you sign in.";
+    return consent === "pending"
+      ? "Your practice stays on this device until a parent approves your account."
+      : "Tell us your birth year in Settings to back up your practice.";
+  }
+  if (held.library) {
+    if (held.library !== "blocked") return "Your library hasn't uploaded yet — it will sync the next time you sign in.";
+    return consent === "pending"
+      ? "Your library stays on this device until a parent approves your account."
+      : "Tell us your birth year in Settings to back up your library.";
+  }
+  return null;
+}
 
 export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
   // Seed the token synchronously from localStorage on every platform (native now
@@ -201,6 +252,10 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // Show this account's on-device practice data (absorbing anything played
     // signed out) BEFORE effects see the token, so the account-backup sync
     // merges the right local state (see accountScope.ts / usePracticeSync).
+    // …but not if what is waiting under this name was held for a different
+    // registration of it (see PRACTICE_HOLD_KEY): that is the previous holder's
+    // practice, and adopting it would upload theirs as this account's.
+    accountScope.settleHold(user.username, user.created_at);
     accountScope.switchTo(user.username);
     set({ token, user, hydrated: true });
   },
@@ -219,24 +274,61 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     saveUser(user);
     set({ user });
   },
-  signOut: async () => {
+  signOut: async (opts = {}) => {
     // The epoch bump is synchronous and first: a hydrate() racing this sign-out must
     // see it before the first await below, or it re-saves the dead session.
-    authEpoch++;
-    const username = get().user?.username ?? null;
+    const epoch = ++authEpoch;
+    const user = get().user;
+    const username = user?.username ?? null;
     // Sync FIRST, while the token and the scope are still this account's. What the
-    // server has not received is uploaded now; what cannot be uploaded (offline, a
-    // token already dead, a restore that never finished) is HELD: clearAccount below
-    // leaves the practice buckets under this account's own scope, where only this
+    // server has not received is uploaded now — the practice backup and the library
+    // shelf, side by side, each under its own deadline; what cannot be uploaded
+    // (offline, a token already dead, a restore that never finished, a server that
+    // refuses the account's writes until a parent consents) is HELD: clearAccount
+    // below leaves those buckets under this account's own scope, where only this
     // account signing back in can reach them, and the sync then merges and uploads
-    // them. Nothing is ever attached to whoever signs in next (audit b3#48).
-    let held = false;
-    if (username && get().token) {
-      const { flushPracticeSync } = await import("./usePracticeSync.ts");
-      if ((await flushPracticeSync()) === "failed") {
-        accountScope.holdPractice(username);
-        held = true;
+    // them. Nothing is ever attached to whoever signs in next (audit b3#48). The
+    // shelf module is imported lazily like the purge is, so auth does not pull the
+    // library into its module graph.
+    const held: { practice: FlushResult | null; library: FlushResult | null } = { practice: null, library: null };
+    if (username && get().token && !opts.purge) {
+      const [{ flushPracticeSync }, { flushShelfSync }] = await Promise.all([
+        import("./usePracticeSync.ts"),
+        import("../library/shelf/shelfSync.ts"),
+      ]);
+      const [practice, library] = await Promise.all([flushPracticeSync(), flushShelfSync()]);
+      if (flushHeld(practice)) held.practice = practice;
+      if (flushHeld(library)) held.library = library;
+    }
+    if (opts.revoke) await opts.revoke().catch(() => undefined);
+    // Signed in (or out again) while the uploads were out: that call owns the store
+    // now — the token and scope here are someone else's, and tearing them down would
+    // sign THAT session out and purge under the wrong name.
+    if (authEpoch !== epoch) return;
+    if (username && user) {
+      if (held.practice) accountScope.holdPractice(username, user.created_at);
+      else if (opts.purge) accountScope.releasePractice(username);
+      // The shelf keys are held by clearAccount; the scans' BYTES are not keys, and
+      // the shelf flush says nothing about them: the document records what the
+      // account HAS, while the pages travel on the sweep's own clock. A scan imported
+      // inside that sweep's debounce, one still on the wire, one over the auto-upload
+      // size (never sent unasked), or one whose upload failed while the tiny shelf
+      // PUT landed is on this device alone with the shelf "synced". So whatever the
+      // flush answered, every scan the account is not known to hold is set aside
+      // under this account's name now, while the scope and token are still its own,
+      // and the library is held while anything waits — clearAccount keeps the parked
+      // rows only under the hold. The next sign-in as this account lists and sends
+      // them (library/shelf). Quietly, when only scans are waiting: they are kept, not
+      // lost, and an oversize scan would otherwise announce itself at every sign-out.
+      // A deleted account has nothing coming back to it, so nothing is parked for it.
+      let parked = false;
+      if (!opts.purge) {
+        const { parkUnsentScans } = await import("../library/shelf/scanSync.ts");
+        if (authEpoch !== epoch) return;
+        parked = parkUnsentScans();
       }
+      if (held.library || parked) accountScope.holdLibrary(username, user.created_at);
+      else if (opts.purge) accountScope.releaseLibrary(username);
     }
     void clearToken();
     saveUser(null);
@@ -269,12 +361,10 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // a product call about shared devices, not something to change quietly here.
     accountScope.switchTo(null);
     accountScope.clearAccount(username);
-    if (held) {
+    const notice = heldNotice(held, user?.consent_status);
+    if (notice) {
       const { notify } = await import("../ui/notices.ts");
-      notify({
-        text: "Your practice hasn't uploaded yet — it will sync the next time you sign in.",
-        key: "practice-held",
-      });
+      notify({ text: notice, key: "practice-held" });
     }
     // The in-memory resource cache is NOT account-scoped ("community:classrooms",
     // "community:leaderboard:friends", …), and useCachedResource paints from it before

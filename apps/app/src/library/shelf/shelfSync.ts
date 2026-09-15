@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { askAgeGate } from "../../api/community.ts";
 import { ShelfConflict, fetchShelf, pushShelf } from "../../api/shelf.ts";
 import { accountScope } from "../../state/accountScope.ts";
+import { boundedFlush, type Flusher, type FlushResult } from "../../state/syncFlush.ts";
 import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
 import { useDocTitles } from "../../state/useDocTitles.ts";
 import { useDownloads } from "../../state/useDownloads.ts";
@@ -13,7 +14,8 @@ import { parseShelf, pruneShelf, serializeShelf, type ShelfDoc } from "./shelfDo
 import { applyShelf, localShelf } from "./shelfLocal.ts";
 import { mergeShelf, shelfSignature } from "./shelfMerge.ts";
 import { backfillDone, markBackfilled, notePiece, setShelfRev, shelfRev } from "./shelfPieces.ts";
-import { sweepScans } from "./scanSync.ts";
+import { sweepDue, sweepScans } from "./scanSync.ts";
+import { libraryHold } from "../syncHold.ts";
 
 /**
  * When the account's copy of the library shelf is read and written.
@@ -33,7 +35,11 @@ import { sweepScans } from "./scanSync.ts";
  * write per drop, and a player tidying up makes a dozen in half a minute; each one would
  * otherwise be a round trip carrying the whole document. The local write is immediate
  * either way — the network is allowed to lag behind by a few seconds, and every exit path
- * flushes.
+ * flushes — INCLUDING SIGN-OUT, which is the one exit that used to cancel the push instead:
+ * clearing the token tears the push effect down and its cleanup cleared the timer, and the
+ * purge that followed deleted the only copy of whatever the debounce still held. signOut now
+ * calls `flushShelfSync` first, and holds the shelf keys when that cannot land (see
+ * state/accountScope LIBRARY_HOLD_KEY).
  */
 const PUSH_DEBOUNCE_MS = 4000;
 const RESTORE_RETRY_MS = 8000;
@@ -147,6 +153,7 @@ export async function uploadShelf(doc: ShelfDoc): Promise<boolean> {
   try {
     if (!(await pushShelf(serializeShelf(next), next.rev))) return false;
     setShelfRev(next.rev);
+    taken();
     return true;
   } catch (e) {
     if (!(e instanceof ShelfConflict)) return false; // soft failure — the next push retries
@@ -166,6 +173,7 @@ export async function uploadShelf(doc: ShelfDoc): Promise<boolean> {
     try {
       if (!(await pushShelf(serializeShelf(retry), retry.rev))) return false;
       setShelfRev(retry.rev);
+      taken();
       return true;
     } catch {
       /* still contended — the merge is on disk; the next change reconciles it */
@@ -190,12 +198,117 @@ export async function answerAgeHold(): Promise<boolean> {
   return uploadShelf(localShelf());
 }
 
-export function useShelfSync(): void {
-  const token = useCommunityAuth((s) => s.token);
+/** The server took a document: the account's shelf is on the server, so the hold, if
+ *  any, is over and the next sign-out may purge (state/accountScope). The hold also
+ *  stands for scans still waiting under the account's name, and releasing it here does
+ *  not lose them: the sign-out asks what waits and holds again for it (scanSync). */
+function taken(): void {
+  accountScope.releaseLibrary(useCommunityAuth.getState().user?.username ?? null);
+}
+
+/** Why an upload that resolved false did not land, in the flush's terms: a consent
+ *  refusal is recorded by the push helpers (syncHold) and is the one failure the next
+ *  sign-in cannot fix on its own. */
+const refused = (): FlushResult => (libraryHold() !== null ? "blocked" : "failed");
+
+/**
+ * The hook's bookkeeping, as plain refs — the same shape as the practice sync's
+ * (state/usePracticeSync SyncRefs), and for the same reason: the transport is written
+ * against these rather than against React state so the flusher the hook installs can
+ * be driven without mounting anything, and a regression in its "restored yet?" gate or
+ * its purge answer is something a test can see.
+ */
+export interface ShelfSyncRefs {
   /** The token whose pull has landed. Pushing is gated on this so an empty device never
    *  overwrites the account's library before hearing what is in it. */
-  const restoredFor = useRef<string | null>(null);
-  const lastSig = useRef<string | null>(null);
+  restoredFor: { current: string | null };
+  /** The signature of the last document a push STARTED with (see `inflight`). */
+  lastSig: { current: string | null };
+  /** The upload on the wire right now, if any. `lastSig` is recorded when a push STARTS,
+   *  so on its own it says an upload was begun, not that it landed — and the sign-out's
+   *  flush must not read "signature matches" as "the server has it" while the request is
+   *  still out. It waits on this instead. */
+  inflight: { current: Promise<boolean> | null };
+}
+
+export const newShelfRefs = (): ShelfSyncRefs => ({
+  restoredFor: { current: null },
+  lastSig: { current: null },
+  inflight: { current: null },
+});
+
+/** Start an upload and remember it until it settles. Never rejects. */
+export function sendShelf(doc: ShelfDoc, refs: ShelfSyncRefs): Promise<boolean> {
+  const p: Promise<boolean> = uploadShelf(doc)
+    .catch(() => false)
+    .finally(() => {
+      if (refs.inflight.current === p) refs.inflight.current = null;
+    });
+  refs.inflight.current = p;
+  return p;
+}
+
+/**
+ * Push the shelf if it has changed since the last push began. Resolves with whether the
+ * server took it, or null when there was nothing to send — including before the restore
+ * for this token, when there is nothing it would be safe to send.
+ */
+export async function pushIfChanged(token: string, refs: ShelfSyncRefs): Promise<boolean | null> {
+  if (refs.restoredFor.current !== token) return null;
+  const doc = localShelf();
+  const sig = shelfSignature(doc);
+  if (sig === refs.lastSig.current) return null;
+  // Record the LOCAL signature, not the uploaded document's. Uploading prunes expired
+  // graves and orphaned stamps, so the two differ whenever there is anything to
+  // prune — and remembering the pruned one would leave local state looking changed
+  // forever, pushing twice for every edit the player makes.
+  refs.lastSig.current = sig;
+  // Forget the signature again if the upload did not land, so the next change re-pushes.
+  // `uploadShelf` RESOLVES false for a soft failure rather than throwing (only an
+  // unexpected error rejects), so this used to be dead for the one case it was written
+  // for: an edit made just before the phone lost its network was recorded as pushed and
+  // then never retried until the player happened to organise something else, or relaunched.
+  const ok = await sendShelf({ ...doc, rev: Math.max(doc.rev, shelfRev()) }, refs);
+  if (!ok) refs.lastSig.current = null;
+  return ok;
+}
+
+/**
+ * The sign-out's flush: the same push, now, outside the debounce — after waiting for one
+ * already on the wire, whose outcome is the answer for everything it carried. Before the
+ * restore for this token the device may be BEHIND the account, and a push would tell it
+ * it has no library; "failed" keeps the local copy instead. `cancelDebounce` drops a push
+ * that is scheduled but not yet started: this one supersedes it.
+ */
+export function makeShelfFlusher(token: string, refs: ShelfSyncRefs, cancelDebounce: () => void): Flusher {
+  return async () => {
+    if (refs.restoredFor.current !== token) return "failed";
+    cancelDebounce();
+    const pending = refs.inflight.current;
+    if (pending && !(await pending)) return refused();
+    const ok = await pushIfChanged(token, refs);
+    if (ok === null) return "nothing";
+    return ok ? "synced" : refused();
+  };
+}
+
+/** Registered by the mounted hook while it is signed in and restored. */
+let flusher: Flusher | null = null;
+
+/** Test seam. */
+export function _setShelfFlusherForTests(f: Flusher | null): void {
+  flusher = f;
+}
+
+/** Upload whatever the account has not taken, now, and say whether it landed — the
+ *  sign-out's call (see state/syncFlush for the contract and the deadline). */
+export const flushShelfSync = (timeoutMs = 5000): Promise<FlushResult> => boundedFlush(flusher, timeoutMs);
+
+export function useShelfSync(): void {
+  const token = useCommunityAuth((s) => s.token);
+  const refs = useRef(newShelfRefs()).current;
+  const { restoredFor, lastSig } = refs;
+  const send = (doc: ShelfDoc): Promise<boolean> => sendShelf(doc, refs);
 
   useEffect(() => {
     if (!token) {
@@ -224,7 +337,7 @@ export function useShelfSync(): void {
         // only the first should stop us retrying, and they are indistinguishable here.
         // So: seed the account from local state now, and let the next change re-push if
         // that upload failed too.
-        const seeded = await uploadShelf(localShelf());
+        const seeded = await send(localShelf());
         if (cancelled) return;
         restoredFor.current = token;
         // Only claim the account has this if it took it — see `flush` for why a signature
@@ -246,7 +359,7 @@ export function useShelfSync(): void {
       // Fire-and-forget, because nothing in the library waits on it — a scan that hasn't
       // arrived yet is a tile that says so.
       if (mine) void sweepScans();
-      const pushed = await uploadShelf(agreed);
+      const pushed = await send(agreed);
       // Read local state back rather than trusting `agreed`: the merge was applied to the
       // stores, and the player may have organised something while the push was in flight.
       // …and only when the server took it, for the same reason as the seed above.
@@ -266,60 +379,59 @@ export function useShelfSync(): void {
       unsubClaim();
       if (retry !== undefined) window.clearTimeout(retry);
     };
-  }, [token]);
+  }, [token, refs]);
 
   // Push: any organisation change uploads a fresh document (debounced, de-duplicated by
   // signature), but only after the restore for this token.
   useEffect(() => {
     if (!token) return;
     let timer: number | undefined;
-    const flush = (): void => {
-      if (restoredFor.current !== token) return;
-      const doc = localShelf();
-      const sig = shelfSignature(doc);
-      if (sig === lastSig.current) return;
-      // Record the LOCAL signature, not the uploaded document's. Uploading prunes expired
-      // graves and orphaned stamps, so the two differ whenever there is anything to
-      // prune — and remembering the pruned one would leave local state looking changed
-      // forever, pushing twice for every edit the player makes.
-      lastSig.current = sig;
-      // Forget the signature again if the upload did not land, so the next change re-pushes.
-      // `uploadShelf` RESOLVES false for a soft failure rather than throwing (only an
-      // unexpected error rejects), so this used to be dead for the one case it was written
-      // for: an edit made just before the phone lost its network was recorded as pushed and
-      // then never retried until the player happened to organise something else, or relaunched.
-      void uploadShelf({ ...doc, rev: Math.max(doc.rev, shelfRev()) })
-        .catch(() => false)
-        .then((ok) => {
-          if (!ok) lastSig.current = null;
-        });
+    let sweep: number | undefined;
+    const cancelDebounce = (): void => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
     };
+    const flush = (): Promise<boolean | null> => pushIfChanged(token, refs);
     const schedule = (): void => {
       if (restoredFor.current !== token) return;
-      if (timer !== undefined) window.clearTimeout(timer);
-      timer = window.setTimeout(flush, PUSH_DEBOUNCE_MS);
+      cancelDebounce();
+      timer = window.setTimeout(() => void flush(), PUSH_DEBOUNCE_MS);
     };
+    flusher = makeShelfFlusher(token, refs, cancelDebounce);
     const unsubFolders = useLibraryFolders.subscribe(schedule);
     const unsubTitles = useDocTitles.subscribe(schedule);
     const unsubSheets = useGeneratedSheets.subscribe(schedule);
     // Importing a scan or pinning a piece writes the manifest, which is not a zustand
     // store — so those two announce themselves on the window instead of being polled.
-    window.addEventListener("tentacle:shelf-piece", schedule);
+    // A scan arriving is also the moment to send its bytes: the sweep used to run once
+    // per restore only, so a scan imported after launch lived on this device alone until
+    // the next launch — and a sign-out in between destroyed the only copy. Still a sweep
+    // (it asks the account what it lacks), just prompted by the import as well; gated on
+    // `sweepDue` so the sweep's own announcement of a landed upload does not start another.
+    const onPiece = (): void => {
+      schedule();
+      if (restoredFor.current !== token || accountScope.pendingClaim() !== null || !sweepDue()) return;
+      if (sweep !== undefined) window.clearTimeout(sweep);
+      sweep = window.setTimeout(() => void sweepScans(), PUSH_DEBOUNCE_MS);
+    };
+    window.addEventListener("tentacle:shelf-piece", onPiece);
     // Leaving the app must not strand a pending debounce: iOS may never run that timer.
     const onHide = (): void => {
       if (document.visibilityState === "hidden") {
-        if (timer !== undefined) window.clearTimeout(timer);
-        flush();
+        cancelDebounce();
+        void flush();
       }
     };
     document.addEventListener("visibilitychange", onHide);
     return () => {
-      if (timer !== undefined) window.clearTimeout(timer);
+      flusher = null;
+      cancelDebounce();
+      if (sweep !== undefined) window.clearTimeout(sweep);
       unsubFolders();
       unsubTitles();
       unsubSheets();
-      window.removeEventListener("tentacle:shelf-piece", schedule);
+      window.removeEventListener("tentacle:shelf-piece", onPiece);
       document.removeEventListener("visibilitychange", onHide);
     };
-  }, [token]);
+  }, [token, refs]);
 }

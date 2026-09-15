@@ -14,12 +14,18 @@
  * are genuinely gone — which is the point: on a shared device they must not
  * outlive the person who made them.
  *
- * THE ONE EXCEPTION is a mark document the account never acknowledged: "what the
- * account backs up returns on the next sign-in" is the justification for all of
- * this, and it is simply untrue of a push that never landed (offline, a captive
- * portal, a mark drawn inside the upload debounce). Those are left alone — they
- * are addressed to their own owner, so nobody else can read them, and they go up
- * on the next open once there is a network. See annot/markPending.ts.
+ * THE EXCEPTIONS are what the account never acknowledged: "what the account backs
+ * up returns on the next sign-in" is the justification for all of this, and it is
+ * simply untrue of a push that never landed (offline, a captive portal, a mark
+ * drawn inside the upload debounce, a server refusing every write until a parent
+ * consents). A mark document like that is left alone — it is addressed to its own
+ * owner, so nobody else can read it, and it goes up on the next open once there is
+ * a network (annot/markPending.ts). A SCAN like that is the same problem with a
+ * bigger file: the account has its manifest entry, not its pages, and this sweep
+ * used to be the thing that destroyed the only copy — a scan imported since the
+ * last launch's sweep, one over the auto-upload size, or every scan of an under-13
+ * whose uploads are all refused. Sign-out now sets those rows aside under the
+ * account's own name (state/useImports `park`), and the purge spares their bytes.
  *
  * Called from useCommunityAuth.signOut() (lazily, so auth doesn't pull the
  * library into its module graph). Everything is best-effort: a storage tier
@@ -36,7 +42,7 @@ import { clearAllRecordingAudio } from "./recordingAudio.ts";
 import { DIAG_DIR, READER_SESSION_KEY } from "./readerForensics.ts";
 import { recordingsKey, useRecordings } from "./recordings.ts";
 import { useDownloads } from "../state/useDownloads.ts";
-import { useImports } from "../state/useImports.ts";
+import { allParkedScanIds, purgePinnedExcept, useImports } from "../state/useImports.ts";
 import { purgeSharedInbox } from "../state/useSharedImport.ts";
 
 /** The library's localStorage footprint: the per-document stores (key-builder
@@ -137,7 +143,13 @@ export async function purgeLocalLibrary(): Promise<void> {
   // drop-box and Documents/Inbox. Not keyed by anything — they simply sit there until
   // the next launch drains them, which would have been into the next person's library.
   await purgeSharedInbox();
-  await rmdir("tentacle-imports", Directory.Data); // pinned PDFs (useImports FS_FOLDER)
+  // Pinned PDFs (useImports FS_FOLDER / CACHE). The folder goes wholesale unless an
+  // account left scans behind that only this device holds — any account's, not just
+  // the one signing out, since the folder is shared — in which case everything BUT
+  // those goes. See the header.
+  const spared = allParkedScanIds();
+  if (spared.size) await purgePinnedExcept(spared);
+  else await rmdir("tentacle-imports", Directory.Data);
   await rmdir("tentacle-downloads", Directory.Data); // pinned MusicXML (useDownloads FS_FOLDER)
   // Annotation FS tier (markDoc FS_FOLDER). Not an rmdir of the tree: a document the
   // account never acknowledged has no backup to come back from, so it is swept per owner
@@ -150,7 +162,11 @@ export async function purgeLocalLibrary(): Promise<void> {
   // person using the device — after that it is a record of what the last student read.
   await rmdir(DIAG_DIR, Directory.Data);
   try {
-    for (const bucket of PURGE_CACHES) await caches.delete(bucket);
+    for (const bucket of PURGE_CACHES) {
+      // The web tier's pinned PDFs: already swept above, key by key, around the spared ones.
+      if (spared.size && bucket === "tentacle-imports-v1") continue;
+      await caches.delete(bucket);
+    }
   } catch {
     /* no Cache Storage here */
   }

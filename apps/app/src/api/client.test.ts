@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
   apiBaseUrl,
+  apiErrorMessage,
   authToken,
   defaultApiBaseUrl,
   guardCleartext,
@@ -210,5 +211,39 @@ describe("defaultApiBaseUrl", () => {
     await expect(freshDefault("https://server.example.test/v1/")).resolves.toBe(
       "https://server.example.test/v1",
     );
+  });
+});
+
+describe("apiErrorMessage — what a failed request is reported as", () => {
+  it("uses a raised HTTPException's detail as it stands", () => {
+    expect(apiErrorMessage(404, "Not Found", JSON.stringify({ detail: "no such piece" }))).toBe(
+      "API 404 Not Found: no such piece",
+    );
+  });
+
+  it("spells out FastAPI's validation errors per field instead of [object Object]", () => {
+    // A 422's detail is an array of {loc, msg}; read as a string it stringified to
+    // "[object Object]" and named nothing the player could correct.
+    const body = JSON.stringify({
+      detail: [
+        { loc: ["body", "click_bpm"], msg: "Input should be less than or equal to 400", type: "less_than_equal" },
+        { loc: ["query", "tuning_a"], msg: "Input should be greater than or equal to 415" },
+      ],
+    });
+    expect(apiErrorMessage(422, "Unprocessable Entity", body)).toBe(
+      "API 422 Unprocessable Entity: click_bpm: Input should be less than or equal to 400; tuning_a: Input should be greater than or equal to 415",
+    );
+    expect(apiErrorMessage(422, "Unprocessable Entity", body)).not.toContain("[object Object]");
+  });
+
+  it("falls back to the raw body for any other shape, and never runs long", () => {
+    expect(apiErrorMessage(500, "Internal Server Error", "")).toBe("API 500 Internal Server Error");
+    expect(apiErrorMessage(502, "Bad Gateway", "<html>upstream</html>")).toBe("API 502 Bad Gateway: <html>upstream</html>");
+    expect(apiErrorMessage(422, "Unprocessable Entity", JSON.stringify({ detail: { odd: true } }))).toBe(
+      'API 422 Unprocessable Entity: {"detail":{"odd":true}}',
+    );
+    const long = apiErrorMessage(500, "Internal Server Error", "x".repeat(1000));
+    expect(long.length).toBeLessThan(340);
+    expect(long.endsWith("…")).toBe(true);
   });
 });

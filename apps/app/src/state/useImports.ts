@@ -8,7 +8,7 @@ import { dropDocPages } from "../library/pageStore.ts";
 import { deleteRecordingAudio } from "../library/recordingAudio.ts";
 import { parseRecordings, recordingsKey } from "../library/recordings.ts";
 import { notePiece } from "../library/shelf/shelfPieces.ts";
-import { accountScope } from "./accountScope.ts";
+import { accountScope, scopeSuffix } from "./accountScope.ts";
 
 /**
  * Imported score files a player pulled into the app — Stage 1 is PDF scans brought
@@ -28,6 +28,17 @@ import { accountScope } from "./accountScope.ts";
  * pipeline and become real gradeable pieces (see library/importCapture.ts).
  */
 const LIST_KEY = "tentacle.imports";
+/**
+ * Rows a sign-out set aside because the account had not taken their bytes. Unlike the
+ * list, this key is ACCOUNT-SCOPED (state/accountScope LIBRARY_BASES): the list is the
+ * device's, and a scan left in it would be the next person's tile, so a scan that only
+ * this device holds is moved out of the list and under the account's own name instead,
+ * where clearAccount leaves it while the library hold stands. The bytes stay where they
+ * are (the purge spares them by id — `purgePinnedExcept`), and the rows go back in the
+ * list the next time that account's scope is active AND the anonymous claim, if one is
+ * asked, has been answered (see the scope registration at the end of this file).
+ */
+const HELD_KEY = "tentacle.imports.held";
 const FS_FOLDER = "tentacle-imports";
 const CACHE = "tentacle-imports-v1";
 const native = Capacitor.isNativePlatform();
@@ -98,7 +109,99 @@ function saveList(list: SavedImport[]): void {
   }
 }
 
+/** The rows set aside under `key` (see HELD_KEY), or none. */
+function loadHeld(key: string): SavedImport[] {
+  try {
+    const rows = JSON.parse(localStorage.getItem(key) || "[]") as unknown;
+    return Array.isArray(rows) ? (rows as SavedImport[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The rows a sign-out set aside for `username`. */
+export function parkedScans(username: string): SavedImport[] {
+  return loadHeld(HELD_KEY + scopeSuffix(username));
+}
+
+/**
+ * Every scan set aside on this device, whoever it waits for — what the purge must
+ * spare. EVERY account's, not the one signing out: the folder is shared, and a purge
+ * on behalf of one account (or of the anonymous claim answered "no") that removed it
+ * wholesale would take the only copy of a scan still waiting for another.
+ */
+export function allParkedScanIds(): Set<string> {
+  const ids = new Set<string>();
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key === null || (key !== HELD_KEY && !key.startsWith(HELD_KEY + "::"))) continue;
+      for (const row of loadHeld(key)) ids.add(row.id);
+    }
+  } catch {
+    /* storage unavailable — nothing is set aside */
+  }
+  return ids;
+}
+
+/**
+ * Split the list into the rows to set aside and the rows to keep — pure, so the rule
+ * is testable: a row is parked when it is in `ids`, and parked rows come back in the
+ * order they were listed.
+ */
+export function splitParked(
+  list: readonly SavedImport[],
+  ids: ReadonlySet<string>,
+): { parked: SavedImport[]; rest: SavedImport[] } {
+  return { parked: list.filter((d) => ids.has(d.id)), rest: list.filter((d) => !ids.has(d.id)) };
+}
+
+/** Put set-aside rows back at the front of the list, without duplicating one that has
+ *  been re-imported in the meantime (the id is the content hash, so that is the same
+ *  scan and the live row wins). */
+export function unparkInto(list: readonly SavedImport[], parked: readonly SavedImport[]): SavedImport[] {
+  const present = new Set(list.map((d) => d.id));
+  return [...parked.filter((d) => !present.has(d.id)), ...list];
+}
+
 const fileFor = (id: string): string => `${FS_FOLDER}/${id}.pdf`;
+
+/** The pinned files to delete when `keep` must survive — pure, so the rule that spares a
+ *  parked scan's bytes is testable without a filesystem. Entries are the folder's file
+ *  names (`<id>.pdf`) on native and the cache bucket's keys (`<id>`) on the web. */
+export function pinnedToPurge(names: readonly string[], keep: ReadonlySet<string>): string[] {
+  return names.filter((n) => !keep.has(n.endsWith(".pdf") ? n.slice(0, -4) : n));
+}
+
+/**
+ * Erase every pinned file except the scans in `keep` — the sign-out purge's lane when a
+ * library hold stands. With nothing to keep the caller removes the folder outright; this
+ * exists because a folder that holds the only copy of a held scan cannot be rmdir'd, and
+ * the file names are the only index of what is in it.
+ */
+export async function purgePinnedExcept(keep: ReadonlySet<string>): Promise<void> {
+  if (native) {
+    let names: string[] = [];
+    try {
+      const dir = await Filesystem.readdir({ path: FS_FOLDER, directory: Directory.Data });
+      names = dir.files.map((f) => f.name);
+    } catch {
+      return; // never created, or FS unavailable — nothing pinned to leak
+    }
+    for (const name of pinnedToPurge(names, keep)) {
+      await deleteFileAt(`${FS_FOLDER}/${name}`, Directory.Data);
+    }
+    return;
+  }
+  const store = await bucket();
+  if (!store) return;
+  try {
+    const keys = (await store.keys()).map((r) => r.url.split("/").pop() ?? "");
+    for (const key of pinnedToPurge(keys, keep)) await store.delete(key);
+  } catch {
+    /* no Cache Storage here */
+  }
+}
 
 async function bucket(): Promise<Cache | null> {
   try {
@@ -278,6 +381,13 @@ interface ImportsState {
    */
   setPageCount: (id: string, pageCount: number) => void;
   remove: (id: string) => Promise<void>;
+  /**
+   * Set aside the scans in `ids` for the signed-in account (see HELD_KEY): out of the
+   * device's list, under the account's own scope, bytes left in place. The sign-out's
+   * move for a scan the account has not taken — called while the scope is still that
+   * account's, BEFORE it switches back to anonymous, or the rows land under the wrong name.
+   */
+  park: (ids: ReadonlySet<string>) => void;
   /** The imported file's bytes as base64 for a reader (pdf.js), or null if missing. */
   readBase64: (id: string) => Promise<string | null>;
   /** The imported file's raw bytes, or null if missing. Cheaper than `readBase64` by two
@@ -398,6 +508,21 @@ export const useImports = create<ImportsState>((set, get) => {
       set({ list });
     },
 
+    park: (ids) => {
+      const { parked, rest } = splitParked(get().list, ids);
+      if (!parked.length) return;
+      const key = accountScope.scopedKey(HELD_KEY);
+      try {
+        // Rows an earlier sign-out parked and this session never unparked (a scope that was
+        // never switched back to) are kept, not overwritten.
+        localStorage.setItem(key, JSON.stringify(unparkInto(loadHeld(key), parked)));
+      } catch {
+        return; // storage full or gone — there is nowhere to set them aside
+      }
+      saveList(rest);
+      set({ list: rest });
+    },
+
     readBase64: (id) => readBytesBase64(id),
     readBytes: (id) => readBytesRaw(id),
   };
@@ -418,9 +543,62 @@ export const useImports = create<ImportsState>((set, get) => {
  * Imported lazily on that one path, like useCommunityAuth's sign-out purge, so auth and
  * this store don't pull the whole library into their module graph.
  */
+/**
+ * The scope the store last reloaded for — what lets `reload` tell a switch between two
+ * accounts from a sign-in over the anonymous device. Starts as whatever scope the app
+ * booted into; the manager reloads nothing at boot.
+ */
+let reloadedFor: string | null = accountScope.owner();
+
+/**
+ * Put the rows a sign-out set aside for the active account back in the list, and spend
+ * the held copy. The shelf sync is told the way an import tells it (the same window
+ * event), so a sweep sends the bytes without waiting for the next launch. Nothing waits
+ * under the anonymous scope — parking runs signed in — so there the call is a no-op.
+ */
+function unpark(): void {
+  if (accountScope.owner() === null) return;
+  const key = accountScope.scopedKey(HELD_KEY);
+  const parked = loadHeld(key);
+  if (!parked.length) return;
+  const list = unparkInto(loadList(), parked);
+  saveList(list);
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    /* the rows are listed; a stale held copy is deduplicated on the next unpark */
+  }
+  useImports.setState({ list });
+  try {
+    window.dispatchEvent(new Event("tentacle:shelf-piece"));
+  } catch {
+    /* no window (tests) */
+  }
+}
+
 accountScope.register({
-  reload: () => {}, // device-global: the same list whoever is signed in
-  absorbAnon: () => {}, // …so there is nothing to move when it is claimed
+  // Device-global: the same list whoever is signed in — except for the rows a sign-out
+  // set aside for the account that is now signing back in (HELD_KEY). Those return to
+  // the list, so the scans the account never uploaded are its tiles again, and the
+  // restore's sweep (library/shelf/scanSync) finally sends them.
+  //
+  // WHEN they return is the whole point. The manager reloads every store and THEN asks
+  // whether the anonymous pile is this account's — a count that includes what this
+  // store lists (`anonClaim` below). Unparked here, on a sign-in over the anonymous
+  // device, the account's own scans were offered to it as somebody else's, and "no"
+  // ran the purge over them: the held copy already spent, nothing spared them. So on
+  // that path the rows wait for the answer — `absorbAnon` when the pile is kept (or
+  // there was nothing to ask), `discardAnon` when it is not — and the held copy stays
+  // until then, which also keeps them safe across a relaunch with the question still
+  // up. A switch straight from another account asks no question, so they return now.
+  reload: () => {
+    const prev = reloadedFor;
+    const owner = accountScope.owner();
+    reloadedFor = owner;
+    if (owner === null || prev === null) return;
+    unpark();
+  },
+  absorbAnon: () => unpark(), // the anonymous rows are already listed; only the parked ones move
   anonClaim: () => {
     const scans = loadList().length;
     return scans ? { scans } : null;
@@ -431,6 +609,15 @@ accountScope.register({
     // these scans still sitting here to file into the account that just disowned them.
     saveList([]);
     useImports.setState({ list: [] });
-    void import("../library/purgeLibrary.ts").then((m) => m.purgeLocalLibrary());
+    // The account's own parked rows are not part of the pile: still held, so the purge
+    // spares their bytes, and listed again once it has run — for the account that was
+    // asked, if it is still the one signed in.
+    const owner = accountScope.owner();
+    void import("../library/purgeLibrary.ts")
+      .then((m) => m.purgeLocalLibrary())
+      .catch(() => undefined)
+      .then(() => {
+        if (accountScope.owner() === owner) unpark();
+      });
   },
 });

@@ -59,14 +59,35 @@ const AUTH_USER_KEY = "tentacle.community.v1";
 
 /**
  * Set (per account) when a sign-out could not upload the practice the server had not
- * received — offline, or a token already dead. While it is set, clearAccount() leaves
- * the PRACTICE_BASES and the durable practice stores in place under that account's own
- * scope, where nothing but that account signing back in can read them; the sync then
- * merges and uploads them and releases the hold. The alternative was what used to
- * happen: an offline session purged before it was ever uploaded (audit b3#48; Ken:
- * sync first, keep it if that fails, never attach it to another account).
+ * received — offline, a token already dead, or a server refusing it until a parent
+ * consents. While it is set, clearAccount() leaves the PRACTICE_BASES and the durable
+ * practice stores in place under that account's own scope, where nothing but that
+ * account signing back in can read them; the sync then merges and uploads them and
+ * releases the hold. The alternative was what used to happen: an offline session
+ * purged before it was ever uploaded (audit b3#48; Ken: sync first, keep it if that
+ * fails, never attach it to another account).
+ *
+ * The VALUE is the holder's registration stamp (the profile's created_at), not a flag.
+ * Scopes are keyed by username and usernames are recyclable: the child who deleted
+ * her account at the end of term, or whose sign-out could never upload, leaves buckets
+ * under ::u:<name>, and a new student registering the same handle on that iPad would
+ * otherwise sign straight into them and upload her history as his. settleHold()
+ * compares the stamp on sign-in and purges a hold that belongs to someone else. "1"
+ * is what a build before the stamp wrote — an unknown holder, kept on the benefit of
+ * the doubt.
  */
 export const PRACTICE_HOLD_KEY = "tentacle.practice.hold.v1";
+
+/**
+ * The same, for the library shelf (library/shelf/shelfSync): folders, filing, order,
+ * names, generated sheets and the manifest of what this device holds. Its push has the
+ * same shape as the practice one — a debounce inside an effect keyed on the token — and
+ * the same failure: an edit made inside the debounce, offline, or while the server
+ * refuses the account's writes until a parent consents, existed on this device only,
+ * and sign-out erased it and restored the older server shelf next time. Held under
+ * the account's own scope for the same reasons and with the same owner stamp.
+ */
+export const LIBRARY_HOLD_KEY = "tentacle.library.hold.v1";
 
 /** The buckets a sign-out keeps while a practice hold is set: everything the practice
  *  snapshot uploads (usePracticeSync), plus the studio clock's day buckets, which have
@@ -75,6 +96,9 @@ export const PRACTICE_BASES = new Set([
   "tentacle.history.v1",
   "tentacle.history.sheets.v1",
   "tentacle.gamify.v1",
+  // A claimed signed-out bucket the account's backup has not been added to yet (see
+  // useGamification.absorbAnonGamify) — practice the server never received, by definition.
+  "tentacle.gamify.pending.v1",
   "tentacle.studio.v1",
   "tentacle.dailyprogress.v1",
   "tentacle.deep.v1",
@@ -86,6 +110,19 @@ export const PRACTICE_BASES = new Set([
   "tentacle.deep.look.v1",
 ]);
 
+/** The buckets a sign-out keeps while a library hold is set: everything the shelf
+ *  document carries (library/shelf/shelfLocal), the sync's own bookkeeping, and the
+ *  scans set aside because the account never took their bytes (state/useImports). */
+export const LIBRARY_BASES = new Set([
+  "tentacle.library.folders",
+  "tentacle.library.titles",
+  "tentacle.generatedSheets",
+  "tentacle.generatedSheets.graves",
+  "tentacle.generatedSheets.seeded",
+  "tentacle.library.shelf.v1",
+  "tentacle.imports.held",
+]);
+
 /** Every localStorage key that holds account-personal data. A store that adds
  *  a personal bucket must list its key here (adoption, absorption, and the
  *  anon clear-out iterate this list) AND register a ScopedStore adapter. */
@@ -93,6 +130,10 @@ export const SCOPED_BASES = [
   "tentacle.history.v1",
   "tentacle.history.sheets.v1",
   "tentacle.gamify.v1",
+  // A signed-out bucket claimed into this account before its backup had landed, waiting
+  // to be added to it. Only ever written under an account's scope; listed so a sign-out
+  // purges it with the rest (or holds it with the practice) and a rename moves it.
+  "tentacle.gamify.pending.v1",
   "tentacle.studio.v1",
   "tentacle.dailyprogress.v1",
   "tentacle.practiceset.v2",
@@ -155,8 +196,10 @@ export const SCOPED_BASES = [
   // they dragged each shelf into, and the names they typed over the catalogue's. These
   // were bare global keys while they never left the device; now that the shelf sync
   // uploads them (library/shelf/), a shared device must not hand one player's library
-  // to the next. Everything here is in the account's shelf document, so the sign-out
-  // purge loses nothing — the next sign-in restores it.
+  // to the next. Everything here is in the account's shelf document — once the server
+  // has taken it. Sign-out uploads first, and what it could not upload is held
+  // (LIBRARY_HOLD_KEY) rather than purged, because until then this device holds the
+  // only copy.
   "tentacle.library.folders",
   "tentacle.library.titles",
   // Generated fundamentals sheets: the specs, the graves for deleted ones, and the
@@ -168,6 +211,10 @@ export const SCOPED_BASES = [
   // The shelf sync's own bookkeeping: the rev it last agreed with the server, and the
   // manifest of pieces this account holds that the server does not already know about.
   "tentacle.library.shelf.v1",
+  // Scans a sign-out set aside because the account had not taken their bytes
+  // (state/useImports HELD_KEY). The import list itself is device-global; these rows
+  // wait under the account's name and rejoin the list when it signs back in.
+  "tentacle.imports.held",
   // Where a beginner is on the foundation ladder (practice/useFoundation.ts), and
   // the scale set-ups they starred plus the last one they used (scales/setups.ts).
   // These were bare global keys, so on a shared iPad a first-week beginner's rung
@@ -305,11 +352,22 @@ export interface ScopeManager {
    *  did not land stay, under that account's own scope. */
   clearAccount(username: string | null): void;
   /** The sign-out could not upload this account's practice: keep it for the next
-   *  sign-in as this account. */
-  holdPractice(username: string): void;
+   *  sign-in as this account. `owner` is the registration the hold is for (see
+   *  PRACTICE_HOLD_KEY). */
+  holdPractice(username: string, owner: string): void;
   /** The practice has reached the server; the next sign-out may purge. */
   releasePractice(username: string | null): void;
   practiceHeld(username: string | null): boolean;
+  /** The sign-out could not upload this account's library shelf: keep it for the next
+   *  sign-in as this account. */
+  holdLibrary(username: string, owner: string): void;
+  /** The shelf has reached the server; the next sign-out may purge. */
+  releaseLibrary(username: string | null): void;
+  libraryHeld(username: string | null): boolean;
+  /** About to sign in as `username`, registered at `owner`: buckets held under this
+   *  name for a DIFFERENT registration are a stranger's, and are purged before the
+   *  scope switches rather than adopted. Call before switchTo(). */
+  settleHold(username: string, owner: string): void;
 }
 
 /** The suffix that turns a base key into one account's key. Exported for the stores
@@ -354,6 +412,13 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
     const v = get(from);
     if (v !== null && get(to) === null) set(to, v);
     if (v !== null) del(from);
+  };
+  /** Who a hold under `username` is for, or null when nothing is held (see PRACTICE_HOLD_KEY). */
+  const heldBy = (key: string, username: string): string | null => get(key + suffixFor(username)) || null;
+  /** A hold for anyone but `owner` — a previous registration of the name. */
+  const heldByAnother = (key: string, username: string, owner: string): boolean => {
+    const holder = heldBy(key, username);
+    return holder !== null && holder !== "1" && holder !== owner;
   };
 
   const peekUsername = (): string | null => {
@@ -469,6 +534,10 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
     rename: (from, to) => {
       if (!from || !to || from === to) return;
       for (const base of SCOPED_BASES) move(base + suffixFor(from), base + suffixFor(to));
+      // The holds go with the buckets they protect; stranded under the old name they
+      // would let the very next sign-out purge what they were set to keep.
+      move(PRACTICE_HOLD_KEY + suffixFor(from), PRACTICE_HOLD_KEY + suffixFor(to));
+      move(LIBRARY_HOLD_KEY + suffixFor(from), LIBRARY_HOLD_KEY + suffixFor(to));
       // Durable stores key their rows by the owner NAME, not by a localStorage key,
       // so moving the keys above is only half the move. A store that skips this
       // strands its rows under the old name: the practice archive past the display
@@ -482,9 +551,11 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
     },
     clearAccount: (username) => {
       if (!username) return;
-      const keep = get(PRACTICE_HOLD_KEY + suffixFor(username)) === "1";
+      const keep = heldBy(PRACTICE_HOLD_KEY, username) !== null;
+      const keepShelf = heldBy(LIBRARY_HOLD_KEY, username) !== null;
       for (const base of SCOPED_BASES) {
         if (keep && PRACTICE_BASES.has(base)) continue;
+        if (keepShelf && LIBRARY_BASES.has(base)) continue;
         del(base + suffixFor(username));
       }
       // …and the copies that outlive localStorage. The point of the purge is that a
@@ -494,21 +565,46 @@ export function createScopeManager(storage: ScopedStorage | null): ScopeManager 
       // the point: the takes wait, under this name only, for this name to return.
       for (const s of stores) s.clearAccount?.(username, keep);
     },
-    holdPractice: (username) => {
-      if (username) set(PRACTICE_HOLD_KEY + suffixFor(username), "1");
+    holdPractice: (username, owner) => {
+      if (username) set(PRACTICE_HOLD_KEY + suffixFor(username), owner || "1");
     },
     releasePractice: (username) => {
       if (username) del(PRACTICE_HOLD_KEY + suffixFor(username));
     },
-    practiceHeld: (username) => !!username && get(PRACTICE_HOLD_KEY + suffixFor(username)) === "1",
+    practiceHeld: (username) => !!username && heldBy(PRACTICE_HOLD_KEY, username) !== null,
+    holdLibrary: (username, owner) => {
+      if (username) set(LIBRARY_HOLD_KEY + suffixFor(username), owner || "1");
+    },
+    releaseLibrary: (username) => {
+      if (username) del(LIBRARY_HOLD_KEY + suffixFor(username));
+    },
+    libraryHeld: (username) => !!username && heldBy(LIBRARY_HOLD_KEY, username) !== null,
+    settleHold: (username, owner) => {
+      const practice = heldByAnother(PRACTICE_HOLD_KEY, username, owner);
+      const library = heldByAnother(LIBRARY_HOLD_KEY, username, owner);
+      if (!practice && !library) return;
+      // Either hold names another registration, and the buckets are one account's:
+      // whatever is under this name is theirs, held or not, and none of it is adopted.
+      del(PRACTICE_HOLD_KEY + suffixFor(username));
+      del(LIBRARY_HOLD_KEY + suffixFor(username));
+      for (const base of SCOPED_BASES) del(base + suffixFor(username));
+      for (const s of stores) s.clearAccount?.(username, false);
+    },
     pendingClaim: () => claim,
     refreshClaim: () => {
       if (!unresolved) return;
       unresolved = false;
       claim = readClaim();
       // The bucket emptied out under us (a store cleared it for its own reasons):
-      // there is nothing left to claim, so retire the marker rather than re-ask.
-      if (claim === null) del(CLAIM_KEY);
+      // there is nothing left to claim, so retire the marker rather than re-ask — and
+      // settle the sign-in the way switchTo does when there is nothing to ask, by
+      // absorbing. A store that holds something back until the question is answered
+      // (the imports store keeps the account's own parked scans out of the pile) is
+      // waiting on this call; skipped, it would keep them until the next sign-in.
+      if (claim === null) {
+        del(CLAIM_KEY);
+        absorbNow();
+      }
       notify();
     },
     resolveClaim: (keep) => {

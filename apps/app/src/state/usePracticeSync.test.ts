@@ -13,6 +13,7 @@ vi.mock("../api/community.ts", async (importOriginal) => {
 });
 
 import { community } from "../api/community.ts";
+import { useCommunityAuth } from "./useCommunityAuth.ts";
 import { useHistory } from "./useHistory.ts";
 import { emptyDeepBackup, type DeepBackup } from "../skins/deep/deepBackup.ts";
 import { runId, type PracticeRun } from "./history.ts";
@@ -171,6 +172,7 @@ describe("pushSnapshot on a 409", () => {
     // its XP never paid, and absent from the next upload.
     const inFlight = run({ date: "2026-06-20T10:00:00.000Z" });
     useHistory.getState().hydrate([], {});
+    useCommunityAuth.setState({ token: "tok" }); // still this account's session throughout
     const stale = snap();
 
     vi.mocked(community.putState)

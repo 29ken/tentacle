@@ -41,20 +41,36 @@ vi.mock("./firebaseAuth.ts", () => ({ firebaseSignOut: vi.fn() }));
 vi.mock("../library/purgeLibrary.ts", () => ({ purgeLocalLibrary: vi.fn() }));
 const notices = vi.hoisted(() => ({ notify: vi.fn() }));
 vi.mock("../ui/notices.ts", () => notices);
+// The shelf's flush is stood in for the same way the practice one is; the scans' parking
+// is a spy, since what it moves lives in a store this test has no reason to load.
+const shelf = vi.hoisted(() => ({
+  flushShelfSync: vi.fn(async (): Promise<"synced" | "nothing" | "failed" | "blocked"> => "nothing"),
+}));
+vi.mock("../library/shelf/shelfSync.ts", () => shelf);
+const scans = vi.hoisted(() => ({ parkUnsentScans: vi.fn((): boolean => false) }));
+vi.mock("../library/shelf/scanSync.ts", () => scans);
 
 import { accountScope, scopeSuffix } from "./accountScope.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
 import { _setFlusherForTests, flushPracticeSync } from "./usePracticeSync.ts";
 
 const HISTORY = "tentacle.history.v1" + scopeSuffix("ken");
+const FOLDERS = "tentacle.library.folders" + scopeSuffix("ken");
+
+const KEN_PROFILE = { username: "ken", created_at: "2026-01-01T00:00:00Z", consent_status: "granted" as const };
+const KEN = KEN_PROFILE as never;
 
 beforeEach(() => {
   storage.clear();
   vi.clearAllMocks();
-  useCommunityAuth.setState({ token: "t", user: { id: 1, username: "ken" } as never });
+  useCommunityAuth.setState({ token: "t", user: KEN });
   accountScope.switchTo("ken");
   storage.setItem(HISTORY, "[1]");
+  storage.setItem(FOLDERS, "[]");
   accountScope.releasePractice("ken");
+  accountScope.releaseLibrary("ken");
+  shelf.flushShelfSync.mockResolvedValue("nothing");
+  scans.parkUnsentScans.mockReturnValue(false);
 });
 
 afterEach(() => {
@@ -92,5 +108,168 @@ describe("signOut", () => {
     );
     // The next person is anonymous and sees none of it: the active scope moved on.
     expect(storage.getItem("tentacle.history.v1")).toBeNull();
+  });
+
+  it("tells a blocked account the truth: the copy waits for the approval, not the sign-in", async () => {
+    useCommunityAuth.setState({ user: { ...KEN_PROFILE, consent_status: "pending" } as never });
+    _setFlusherForTests(async () => "blocked");
+    await useCommunityAuth.getState().signOut();
+    expect(accountScope.practiceHeld("ken")).toBe(true);
+    expect(storage.dump()[HISTORY]).toBe("[1]");
+    expect(notices.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: expect.stringContaining("until a parent approves") }),
+    );
+  });
+
+  it("uploads BEFORE the caller's revoke runs, so the session is alive for it", async () => {
+    const order: string[] = [];
+    _setFlusherForTests(async () => {
+      order.push("flush");
+      return "synced";
+    });
+    await useCommunityAuth.getState().signOut({
+      revoke: async () => {
+        order.push("revoke");
+        throw new Error("offline"); // swallowed: the local session goes regardless
+      },
+    });
+    expect(order).toEqual(["flush", "revoke"]);
+    expect(useCommunityAuth.getState().token).toBeNull();
+    expect(storage.dump()[HISTORY]).toBeUndefined();
+  });
+
+  it("purges outright for a deleted account, hold or no hold", async () => {
+    accountScope.holdPractice("ken", "2026-01-01T00:00:00Z"); // an earlier sign-out could not upload
+    const flusher = vi.fn(async (): Promise<"failed"> => "failed");
+    _setFlusherForTests(flusher);
+    await useCommunityAuth.getState().signOut({ purge: true });
+    expect(flusher).not.toHaveBeenCalled(); // nothing to upload to
+    expect(accountScope.practiceHeld("ken")).toBe(false);
+    expect(storage.dump()[HISTORY]).toBeUndefined();
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it("uploads the library shelf beside the practice, and purges it when that lands", async () => {
+    _setFlusherForTests(async () => "synced");
+    shelf.flushShelfSync.mockResolvedValue("synced");
+    await useCommunityAuth.getState().signOut();
+    expect(shelf.flushShelfSync).toHaveBeenCalledTimes(1);
+    expect(accountScope.libraryHeld("ken")).toBe(false);
+    expect(storage.dump()[FOLDERS]).toBeUndefined();
+    // The scans are asked about whatever the shelf answered — the document landing says
+    // nothing about the bytes — and with none waiting the library goes as before.
+    expect(scans.parkUnsentScans).toHaveBeenCalledTimes(1);
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it("holds the library for a scan the account has not taken, even when the shelf landed", async () => {
+    // The shelf PUT is tiny and lands; the scan imported four seconds ago, or the one over
+    // the auto-upload size, is on this device alone. clearAccount keeps the parked rows
+    // only under the hold, so a purge without one would have taken them with the folder.
+    _setFlusherForTests(async () => "synced");
+    shelf.flushShelfSync.mockResolvedValue("synced");
+    scans.parkUnsentScans.mockReturnValue(true);
+    await useCommunityAuth.getState().signOut();
+    expect(accountScope.libraryHeld("ken")).toBe(true);
+    expect(storage.dump()[FOLDERS]).toBe("[]");
+    expect(storage.dump()[HISTORY]).toBeUndefined();
+    // …quietly: the bytes are kept and sent on the next sign-in, and an oversize scan
+    // would otherwise announce itself at every sign-out for as long as it is kept.
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it("parks while the scope and token are still the account's", async () => {
+    _setFlusherForTests(async () => "synced");
+    shelf.flushShelfSync.mockResolvedValue("synced");
+    scans.parkUnsentScans.mockImplementation(() => {
+      expect(accountScope.owner()).toBe("ken");
+      expect(useCommunityAuth.getState().token).toBe("t");
+      return true;
+    });
+    await useCommunityAuth.getState().signOut();
+    expect(scans.parkUnsentScans).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not park for a deleted account: nothing is coming back for them", async () => {
+    await useCommunityAuth.getState().signOut({ purge: true });
+    expect(scans.parkUnsentScans).not.toHaveBeenCalled();
+    expect(accountScope.libraryHeld("ken")).toBe(false);
+  });
+
+  it("holds the shelf and sets the unsent scans aside when the library cannot upload", async () => {
+    _setFlusherForTests(async () => "synced");
+    shelf.flushShelfSync.mockResolvedValue("failed");
+    await useCommunityAuth.getState().signOut();
+    expect(accountScope.libraryHeld("ken")).toBe(true);
+    expect(storage.dump()[FOLDERS]).toBe("[]"); // still there, under ::u:ken
+    expect(storage.dump()[HISTORY]).toBeUndefined(); // the practice landed, so it went
+    // The scans were parked while the scope was still ken's, so their rows land under his name.
+    expect(scans.parkUnsentScans).toHaveBeenCalledTimes(1);
+    expect(notices.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: expect.stringContaining("Your library hasn't uploaded yet") }),
+    );
+  });
+
+  it("tells a blocked account the truth about its library too", async () => {
+    useCommunityAuth.setState({ user: { ...KEN_PROFILE, consent_status: "pending" } as never });
+    _setFlusherForTests(async () => "synced");
+    shelf.flushShelfSync.mockResolvedValue("blocked");
+    await useCommunityAuth.getState().signOut();
+    expect(accountScope.libraryHeld("ken")).toBe(true);
+    expect(notices.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Your library stays on this device until a parent approves your account." }),
+    );
+  });
+
+  it("says one thing when both are held, and it is about the practice", async () => {
+    _setFlusherForTests(async () => "failed");
+    shelf.flushShelfSync.mockResolvedValue("failed");
+    await useCommunityAuth.getState().signOut();
+    expect(accountScope.practiceHeld("ken")).toBe(true);
+    expect(accountScope.libraryHeld("ken")).toBe(true);
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+    expect(notices.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: expect.stringContaining("Your practice hasn't uploaded yet") }),
+    );
+  });
+
+  it("stands down when a sign-in lands while its upload is out", async () => {
+    let release!: () => void;
+    const flushing = new Promise<void>((started) => {
+      _setFlusherForTests(() => {
+        started();
+        return new Promise((resolve) => (release = () => resolve("synced")));
+      });
+    });
+    const out = useCommunityAuth.getState().signOut();
+    await flushing;
+    useCommunityAuth.getState().signIn("t2", { username: "gus", created_at: "2026-02-02T00:00:00Z" } as never);
+    release();
+    await out;
+    // gus's session is intact: the stale sign-out did not clear the token or purge under his name.
+    expect(useCommunityAuth.getState().token).toBe("t2");
+    expect(accountScope.owner()).toBe("gus");
+  });
+});
+
+describe("signIn", () => {
+  it("does not adopt practice held for a previous registration of the same name", async () => {
+    // The first ken could not upload at sign-out; the buckets wait under ::u:ken.
+    _setFlusherForTests(async () => "failed");
+    await useCommunityAuth.getState().signOut();
+    expect(storage.dump()[HISTORY]).toBe("[1]");
+    // Someone else registers "ken" later on the same device.
+    useCommunityAuth.getState().signIn("t2", { username: "ken", created_at: "2026-09-01T00:00:00Z" } as never);
+    expect(storage.dump()[HISTORY]).toBeUndefined();
+    expect(accountScope.practiceHeld("ken")).toBe(false);
+    expect(accountScope.owner()).toBe("ken");
+  });
+
+  it("hands the same account its held practice back", async () => {
+    _setFlusherForTests(async () => "failed");
+    await useCommunityAuth.getState().signOut();
+    useCommunityAuth.getState().signIn("t2", KEN);
+    expect(storage.dump()[HISTORY]).toBe("[1]");
+    expect(accountScope.practiceHeld("ken")).toBe(true);
   });
 });

@@ -12,25 +12,42 @@ import { MANAGED_IDS, type PlannedNotification } from "./schedule.ts";
 
 type Plugin = typeof import("@capacitor/local-notifications").LocalNotifications;
 
-/** The plugin on a native platform, null elsewhere (undefined = not yet looked up). */
-let cached: Plugin | null | undefined;
+/**
+ * The plugin is held in a BOX, and the box is what the promise resolves to —
+ * never the plugin itself. Capacitor's `registerPlugin` returns a Proxy that
+ * answers every property with a method wrapper (it special-cases only
+ * `$$typeof`, `toJSON`, `addListener` and `removeListener`), so the plugin has
+ * a `then` and is a thenable. Returning it from an async function makes the
+ * promise machinery try to assimilate it: it calls `plugin.then(resolve,
+ * reject)`, the wrapper sends a "then" call to the native side and never
+ * invokes either callback, and the await never settles. Every caller here is
+ * fire-and-forget, so that hang was invisible: on a device no reminder was
+ * ever scheduled or cancelled and the permission prompt never appeared, while
+ * the web build (where the plugin is null) passed every test. Same box as
+ * studio/appShield.ts and state/secureToken.ts.
+ */
+interface Boxed {
+  plugin: Plugin | null;
+}
 
-async function plugin(): Promise<Plugin | null> {
+/** The box on a native platform, holding null elsewhere (undefined = not yet looked up). */
+let cached: Promise<Boxed> | undefined;
+
+function plugin(): Promise<Boxed> {
   if (cached === undefined) {
-    try {
-      cached = Capacitor.isNativePlatform()
-        ? (await import("@capacitor/local-notifications")).LocalNotifications
-        : null;
-    } catch {
-      cached = null;
-    }
+    cached = Capacitor.isNativePlatform()
+      ? import("@capacitor/local-notifications").then(
+          (m) => ({ plugin: m.LocalNotifications }),
+          () => ({ plugin: null }),
+        )
+      : Promise.resolve({ plugin: null });
   }
   return cached;
 }
 
 /** Ask once for permission; true only when we may actually post notifications. */
 export async function ensurePermission(): Promise<boolean> {
-  const p = await plugin();
+  const p = (await plugin()).plugin;
   if (!p) return false;
   try {
     const have = await p.checkPermissions();
@@ -50,7 +67,7 @@ export async function ensurePermission(): Promise<boolean> {
  * reminder off never triggers an OS prompt.
  */
 export async function applyPlan(planned: PlannedNotification[]): Promise<void> {
-  const p = await plugin();
+  const p = (await plugin()).plugin;
   if (!p) return;
   try {
     await p.cancel({ notifications: MANAGED_IDS.map((id) => ({ id })) });

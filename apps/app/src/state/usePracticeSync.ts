@@ -16,7 +16,7 @@
  * offline before signing in keeps those runs too.
  */
 import { useEffect, useRef } from "react";
-import { community } from "../api/community.ts";
+import { ApiError, community } from "../api/community.ts";
 import { useDeepAwards } from "../skins/deep/awards.ts";
 import { useGacha } from "../skins/deep/gacha.ts";
 import { useGlimmers } from "../skins/deep/glimmers.ts";
@@ -27,8 +27,9 @@ import {
 } from "../skins/deep/deepBackup.ts";
 import { useDeepState } from "../skins/deep/deepState.ts";
 import { lookSnapshot, useInkyLook } from "../skins/deep/useInkyLook.ts";
-import { registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
-import { useCommunityAuth } from "./useCommunityAuth.ts";
+import { boundedFlush, type Flusher, type FlushResult } from "./syncFlush.ts";
+import { PRACTICE_CHANNEL, registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
+import { MAX_AUTH_STRIKES, clearAuthStrikes, noteAuthStrike, useCommunityAuth } from "./useCommunityAuth.ts";
 import {
   mergeRuns,
   mergeSheets,
@@ -40,10 +41,13 @@ import {
   gamifySnapshot,
   mergePersisted,
   normalizePersisted,
+  settlePendingAbsorb,
   useGamification,
   type Persisted,
 } from "./useGamification.ts";
 import { accountScope } from "./accountScope.ts";
+
+export type { FlushResult } from "./syncFlush.ts";
 
 // v3 added Inky's look to the deep backup. Nothing reads this number — every
 // field is normalized defensively — it's here to date a blob when debugging.
@@ -52,7 +56,7 @@ const SNAPSHOT_VERSION = 5;
 /** This module's restore channel — anything gated on "the account has landed"
  *  waits for it (see syncStatus). Registered at module load, so a reader that
  *  asks before the first pull even starts still waits. */
-const CHANNEL = "practice";
+const CHANNEL = PRACTICE_CHANNEL;
 registerRestoreChannel(CHANNEL);
 const PUSH_DEBOUNCE_MS = 2500; // coalesce a burst of changes into one upload
 const RESTORE_RETRY_MS = 8000; // re-attempt the pull when the server is unreachable
@@ -70,7 +74,7 @@ export interface PracticeSnapshot {
 }
 
 /** The current on-device state, as a snapshot. */
-function localSnapshot(): PracticeSnapshot {
+export function localSnapshot(): PracticeSnapshot {
   const h = useHistory.getState();
   const d = useDeepState.getState();
   const a = useDeepAwards.getState();
@@ -186,6 +190,15 @@ export async function pushSnapshot(
   } catch (e) {
     if ((e as { status?: number }).status !== 409) throw e;
     const pulled = await community.getState(token);
+    // Still this account's session? The stores are re-pointed the moment a sign-out (or
+    // a sign-in as someone else) goes through, and a put that was on the wire when it
+    // did resumes HERE, in a process whose history, gamification and Deep state now
+    // belong to the anonymous device or to the next account. Merging the pulled
+    // backup into those and applying it would write this account's whole practice
+    // life into somebody else's buckets — and then upload the union under a token the
+    // server has not been told to refuse. Nothing here is worth that: the local copy
+    // is either already on the server or held under its own name (see signOut).
+    if (useCommunityAuth.getState().token !== token) throw new Error("signed out mid-push");
     const server = normalizeSnapshot(pulled.data);
     // The DEVICE as it is now, not `snap` as it was before the two awaits: a run
     // graded while the put and the re-pull were in flight is not in `snap`, and
@@ -201,37 +214,46 @@ export async function pushSnapshot(
   }
 }
 
-/** What a sign-out's flush found. "nothing": the server already has everything.
- *  "synced": it did not, and does now. "failed": it did not, and still does not —
- *  offline, a dead token, no restore yet, or a push that timed out. */
-export type FlushResult = "synced" | "nothing" | "failed";
 
-/** Registered by the mounted hook, which owns the version/signature refs. */
-let flusher: (() => Promise<FlushResult>) | null = null;
-
-/** Test seam. */
-export function _setFlusherForTests(f: (() => Promise<FlushResult>) | null): void {
-  flusher = f;
+/** Why a push did not land, in the flush's terms. A consent 403 is the one refusal
+ *  that is not going to clear itself: every other failure (offline, a 5xx, a token
+ *  revoked by a password change) is something the next sign-in as this account
+ *  recovers from. */
+export function pushFailure(e: unknown): "failed" | "blocked" {
+  return e instanceof ApiError && e.status === 403 && e.consentRequired !== null ? "blocked" : "failed";
 }
 
 /**
- * Upload whatever the server has not received, now, and say whether it landed.
- * Bounded: a sign-out on dead Wi-Fi must not hang on a request with no timeout of
- * its own. With no hook mounted (a test, a signed-out app) there is nothing to
- * flush and the answer is "nothing".
+ * The hook's bookkeeping, as plain refs. The transport below is written against these
+ * rather than against React state so it can be driven without mounting anything —
+ * the sign-out flusher in particular used to run in no test at all, only a stand-in
+ * for it, so nothing could notice if its "restored yet?" gate or its purge answer
+ * regressed.
  */
-export async function flushPracticeSync(timeoutMs = 5000): Promise<FlushResult> {
-  if (!flusher) return "nothing";
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<FlushResult>((resolve) => {
-    timer = setTimeout(() => resolve("failed"), timeoutMs);
-  });
-  try {
-    return await Promise.race([flusher().catch((): FlushResult => "failed"), timeout]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
+export interface SyncRefs {
+  /** The token we've finished restoring for; pushing is gated on this so we never
+   *  overwrite the account's backup with stale-empty local state before the pull. */
+  restoredFor: { current: string | null };
+  /** The signature of the last snapshot a push STARTED with (see `inflight`). */
+  lastSig: { current: string | null };
+  /** The version the server was at when we last read/wrote it, echoed on each write
+   *  for optimistic concurrency (0 = never synced this session). */
+  version: { current: number };
+  /** The push on the wire right now, if any — the restore's seed or a debounced
+   *  upload. `lastSig` is set the moment a push starts (so a burst of edits coalesces
+   *  into one request), which means "the signature matches" says only that an upload
+   *  was BEGUN, not that it landed. The sign-out flush used to read that as "nothing
+   *  to do" and let the purge run while the request was still out — a run that then
+   *  failed to upload was gone from both ends. It waits on this instead. */
+  inflight: { current: Promise<FlushResult> | null };
 }
+
+export const newSyncRefs = (): SyncRefs => ({
+  restoredFor: { current: null },
+  lastSig: { current: null },
+  version: { current: 0 },
+  inflight: { current: null },
+});
 
 /** A push landed: the account's practice is on the server, so the hold, if any, is
  *  over and the next sign-out may purge. */
@@ -239,105 +261,197 @@ function landed(): void {
   accountScope.releasePractice(useCommunityAuth.getState().user?.username ?? null);
 }
 
+/** Start a push and remember it until it settles. Resolves with what the flush would
+ *  report for it; never rejects. */
+export function startUpload(token: string, snap: PracticeSnapshot, refs: SyncRefs): Promise<FlushResult> {
+  const p: Promise<FlushResult> = pushSnapshot(token, snap, refs.version, refs.lastSig)
+    .then((): FlushResult => {
+      landed();
+      return "synced";
+    })
+    .catch((e: unknown): FlushResult => {
+      refs.lastSig.current = null; // upload failed — retry on the next change
+      return pushFailure(e);
+    })
+    .finally(() => {
+      if (refs.inflight.current === p) refs.inflight.current = null;
+    });
+  refs.inflight.current = p;
+  return p;
+}
+
+/** How one restore attempt ended. "retry": the server could not be reached, try again
+ *  later. "rejected": it could, and it refused the token — this session may be dead.
+ *  "stale": the sign-in this was for is over. */
+export type RestoreOutcome = "restored" | "retry" | "rejected" | "stale";
+
+/** The longest the pull waits between attempts once it has been failing a while. */
+const RESTORE_RETRY_MAX_MS = 2 * 60 * 1000;
+
+/**
+ * What to do after a restore attempt that did not land: wait this many ms and try
+ * again, "signOut" because the server has now rejected the token often enough, or
+ * null because there is nothing to do.
+ *
+ * Two kinds of failure, treated differently on purpose. An unreachable server is
+ * retried with a doubling wait (the fixed eight seconds meant a phone left open on
+ * a dead network polled forever at that rate). A 401 is not a network blip: the
+ * server answered, and said the token is dead — a password changed on the other
+ * device, a session past its TTL — and retrying it every eight seconds for as long
+ * as the app was open was a few hundred rejected requests an hour that never
+ * restored or pushed anything, with the app still saying "signed in". It used to
+ * be retired only when the Community tab mounted and counted its own strikes. The
+ * same strike counter is used here (a lone 401 must still not sign anyone out —
+ * see MAX_AUTH_STRIKES), and the same sign-out follows once it is reached.
+ */
+export function nextRestoreStep(
+  outcome: RestoreOutcome,
+  attempt: number,
+  strikes: () => number = noteAuthStrike,
+): number | "signOut" | null {
+  if (outcome === "retry") return Math.min(RESTORE_RETRY_MS * 2 ** attempt, RESTORE_RETRY_MAX_MS);
+  if (outcome === "rejected") return strikes() >= MAX_AUTH_STRIKES ? "signOut" : RESTORE_RETRY_MS;
+  return null;
+}
+
+/**
+ * One attempt at the restore: pull the account's backup, merge it with the device,
+ * apply the union, and seed the server with it. Pushes for this token may flow only
+ * once this has returned "restored".
+ */
+export async function restoreOnce(
+  token: string,
+  refs: SyncRefs,
+  isCancelled: () => boolean,
+): Promise<RestoreOutcome> {
+  let res: { data: unknown; version: number };
+  try {
+    res = await community.getState(token);
+  } catch (e) {
+    return e instanceof ApiError && e.status === 401 ? "rejected" : "retry";
+  }
+  // The server took the token, so the strikes are over — they count CONSECUTIVE
+  // rejections, and a pull that lands is what ends a run of them. Left standing, one
+  // transient 401 (a cold start, a replica without the session yet) followed by weeks
+  // of good pulls would still be one strike from signing the player out.
+  clearAuthStrikes();
+  if (isCancelled() || useCommunityAuth.getState().token !== token) return "stale";
+  // Read the device AFTER the pull. There is no request timeout on getState, so
+  // on school Wi-Fi this can be many seconds — long enough to finish a run — and
+  // applySnapshot replaces history and gamification wholesale, so a snapshot
+  // taken before the await silently threw that run and its XP away.
+  const local = localSnapshot();
+  const server = normalizeSnapshot(res.data);
+  const union = server ? mergeSnapshots(local, server) : local;
+  // A signed-out bucket claimed before this pull landed is waiting to be ADDED
+  // to the account's numbers, which are only now in hand: added any earlier it
+  // sat on the purged-empty local copy and the merge above threw it away
+  // (see useGamification.absorbAnonGamify). Folded in here so it rides this
+  // same apply and push.
+  const merged = { ...union, gamify: settlePendingAbsorb(union.gamify) };
+  applySnapshot(merged);
+  refs.version.current = res.version;
+  refs.lastSig.current = snapshotSignature(merged);
+  refs.restoredFor.current = token; // pushes may flow now
+  // …and anything waiting on the account's whole story can act (see
+  // syncStatus): The Deep's adoption reads the stats exactly once.
+  useSyncStatus.getState().markRestored(CHANNEL, token);
+  await startUpload(token, merged, refs); // seeding; a failure clears lastSig so the next change retries
+  return "restored";
+}
+
+/**
+ * The sign-out's flush: the same push, now, outside the debounce. Only after the
+ * restore for this token — before it, the device may be BEHIND the server and a
+ * push would overwrite the account's backup with stale-empty local state, which
+ * is the one thing this hook exists to prevent; "failed" then keeps the local
+ * copy, which is the right answer for an unknown. `cancelDebounce` drops a push
+ * that is scheduled but not yet started: this one supersedes it.
+ */
+export function makeFlusher(token: string, refs: SyncRefs, cancelDebounce: () => void): Flusher {
+  return async () => {
+    if (refs.restoredFor.current !== token) return "failed";
+    cancelDebounce();
+    // A push already out: its outcome is the answer for everything it carried. Only
+    // once it lands does the signature it set mean "the server has this" — and if
+    // the device changed again meanwhile, the comparison below catches that.
+    const pending = refs.inflight.current;
+    if (pending) {
+      const outcome = await pending;
+      if (outcome !== "synced") return outcome;
+    }
+    const snap = localSnapshot();
+    const sig = snapshotSignature(snap);
+    if (sig === refs.lastSig.current) return "nothing";
+    refs.lastSig.current = sig;
+    return startUpload(token, snap, refs);
+  };
+}
+
+/** Registered by the mounted hook, which owns the refs. */
+let flusher: Flusher | null = null;
+
+/** Test seam. */
+export function _setFlusherForTests(f: Flusher | null): void {
+  flusher = f;
+}
+
+/** Upload whatever the server has not received, now, and say whether it landed
+ *  (see state/syncFlush for the contract and the deadline). */
+export const flushPracticeSync = (timeoutMs = 5000): Promise<FlushResult> => boundedFlush(flusher, timeoutMs);
+
 export function usePracticeSync(): void {
   const token = useCommunityAuth((s) => s.token);
-  // The token we've finished restoring for; pushing is gated on this so we never
-  // overwrite the account's backup with stale-empty local state before the pull.
-  const restoredFor = useRef<string | null>(null);
-  const lastSig = useRef<string | null>(null);
-  // The version the server was at when we last read/wrote it, echoed on each write
-  // for optimistic concurrency (0 = never synced this session).
-  const versionRef = useRef<number>(0);
+  const refs = useRef(newSyncRefs()).current;
 
   // Restore: pull + merge + push, once per signed-in token (retrying the pull
   // while the server is unreachable rather than enabling pushes prematurely).
   useEffect(() => {
     if (!token) {
-      restoredFor.current = null;
-      lastSig.current = null;
+      refs.restoredFor.current = null;
+      refs.lastSig.current = null;
       useSyncStatus.getState().markRestored(CHANNEL, null);
       return;
     }
-    if (restoredFor.current === token) return;
+    if (refs.restoredFor.current === token) return;
     let cancelled = false;
     let retry: number | undefined;
+    let attempts = 0;
     const attempt = async (): Promise<void> => {
-      let res: { data: unknown; version: number };
-      try {
-        res = await community.getState(token);
-      } catch {
-        if (!cancelled) retry = window.setTimeout(() => void attempt(), RESTORE_RETRY_MS);
-        return;
-      }
-      if (cancelled || useCommunityAuth.getState().token !== token) return;
-      // Read the device AFTER the pull. There is no request timeout on getState, so
-      // on school Wi-Fi this can be many seconds — long enough to finish a run — and
-      // applySnapshot replaces history and gamification wholesale, so a snapshot
-      // taken before the await silently threw that run and its XP away.
-      const local = localSnapshot();
-      const server = normalizeSnapshot(res.data);
-      const merged = server ? mergeSnapshots(local, server) : local;
-      applySnapshot(merged);
-      versionRef.current = res.version;
-      lastSig.current = snapshotSignature(merged);
-      restoredFor.current = token; // pushes may flow now
-      // …and anything waiting on the account's whole story can act (see
-      // syncStatus): The Deep's adoption reads the stats exactly once.
-      useSyncStatus.getState().markRestored(CHANNEL, token);
-      try {
-        await pushSnapshot(token, merged, versionRef, lastSig);
-        landed();
-      } catch {
-        lastSig.current = null; // seeding failed — let the next change retry
-      }
+      const outcome = await restoreOnce(token, refs, () => cancelled);
+      if (cancelled) return;
+      const next = nextRestoreStep(outcome, attempts++);
+      if (next === "signOut") void useCommunityAuth.getState().signOut();
+      else if (next !== null) retry = window.setTimeout(() => void attempt(), next);
     };
     void attempt();
     return () => {
       cancelled = true;
       if (retry !== undefined) window.clearTimeout(retry);
     };
-  }, [token]);
+  }, [token, refs]);
 
   // Push: any history/gamification change uploads a fresh snapshot (debounced,
   // de-duplicated by signature), but only after the restore for this token.
   useEffect(() => {
     if (!token) return;
     let timer: number | undefined;
-    const schedule = () => {
-      if (restoredFor.current !== token) return;
+    const cancelDebounce = (): void => {
       if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
+    };
+    const schedule = () => {
+      if (refs.restoredFor.current !== token) return;
+      cancelDebounce();
       timer = window.setTimeout(() => {
         const snap = localSnapshot();
         const sig = snapshotSignature(snap);
-        if (sig === lastSig.current) return;
-        lastSig.current = sig;
-        pushSnapshot(token, snap, versionRef, lastSig)
-          .then(landed)
-          .catch(() => {
-            lastSig.current = null; // upload failed — retry on the next change
-          });
+        if (sig === refs.lastSig.current) return;
+        refs.lastSig.current = sig;
+        void startUpload(token, snap, refs);
       }, PUSH_DEBOUNCE_MS);
     };
-    // The sign-out's flush: the same push, now, outside the debounce. Only after the
-    // restore for this token — before it, the device may be BEHIND the server and a
-    // push would overwrite the account's backup with stale-empty local state, which
-    // is the one thing this hook exists to prevent; "failed" then keeps the local
-    // copy, which is the right answer for an unknown.
-    flusher = async () => {
-      if (restoredFor.current !== token) return "failed";
-      const snap = localSnapshot();
-      const sig = snapshotSignature(snap);
-      if (sig === lastSig.current) return "nothing";
-      if (timer !== undefined) window.clearTimeout(timer);
-      try {
-        await pushSnapshot(token, snap, versionRef, lastSig);
-        landed();
-        return "synced";
-      } catch {
-        lastSig.current = null;
-        return "failed";
-      }
-    };
+    flusher = makeFlusher(token, refs, cancelDebounce);
     const unsubHistory = useHistory.subscribe(schedule);
     const unsubGamify = useGamification.subscribe(schedule);
     // A retrieval played or an honor observed is progress the other device must
@@ -353,7 +467,7 @@ export function usePracticeSync(): void {
     const unsubLook = useInkyLook.subscribe(schedule);
     return () => {
       flusher = null;
-      if (timer !== undefined) window.clearTimeout(timer);
+      cancelDebounce();
       unsubHistory();
       unsubGamify();
       unsubDeep();
@@ -362,5 +476,5 @@ export function usePracticeSync(): void {
       unsubDrawn();
       unsubLook();
     };
-  }, [token]);
+  }, [token, refs]);
 }
