@@ -33,6 +33,11 @@ const SCHEDULE_AHEAD = 0.12; // seconds of audio scheduled in advance
 // scheduler horizon is wider than the clicks' to never clamp that early start.
 const COUNT_SCHEDULE_AHEAD = 0.25;
 const LOOKAHEAD_MS = 25; // scheduler poll interval
+// How late a tick may run and still be played rather than skipped — see catchUp. A
+// click 80ms behind still marks its beat; a missing one does not. This is longer than
+// a click's own envelope (~50ms), which is why playTick re-anchors a late click on
+// the clock rather than on its booked time.
+const LATE_TOLERANCE_S = 0.08;
 
 const PEND_ANGLE = 24; // pendulum swing, degrees each side
 // The arm winds up to its start side over the half-beat before the first click —
@@ -243,6 +248,15 @@ export function tickHz(
  */
 export function playTick(ctx: AudioContext, when: number, sound: SoundId, level: Level | "sub"): void {
   if (level === 0) return;
+  // A tick the scheduler lets through slightly late (see catchUp) has a `when` that
+  // is already behind the clock. `start(when)` alone would be fine — Web Audio starts
+  // a past time immediately — but the synths anchor their whole envelope on `when`
+  // too: the gain ramps down over the next 50ms and `stop()` is booked 45–60ms after
+  // it. Every one of those is clamped to `currentTime` when it is already past, so a
+  // click 50ms or more behind started and stopped in the same instant and made no
+  // sound at all, while one 20–40ms behind played only the tail of its decay. Anchor
+  // the envelope on now instead, so a late click plays whole, merely late.
+  when = Math.max(when, ctx.currentTime);
   const gain = level === "sub" ? LEVEL_GAIN.sub : LEVEL_GAIN[level];
   const tier = level === "sub" ? "sub" : level === 2 ? "accent" : "normal";
   // Read the reference per tick rather than per mount, so changing A4 mid-session
@@ -283,6 +297,18 @@ export interface Metronome {
  * clicks. Advancing in whole periods (rather than snapping to `now`) keeps the
  * sub/beat phase, so beat 1 is still beat 1 after the gap.
  *
+ * A tick that is only slightly behind is NOT missed. The scheduler keeps `nextTick`
+ * SCHEDULE_AHEAD (~120ms) in front of the clock, so a main-thread stall of 150–200ms
+ * — a GC pause, a React commit while the bow-check pitch pipeline is running — leaves
+ * it a few tens of ms behind. Scheduling that tick anyway lands it a hair late but
+ * still on its beat (playTick re-anchors the click's envelope on the clock, since a
+ * `stop()` booked in the past would otherwise cut it off before it sounded), and
+ * everything after it is back inside the horizon. Skipping it
+ * instead punched a hole in the count-in exactly when the player was timing their
+ * entry, and dropped its beat light with it (the scheduler flushes the queue behind
+ * `now` whenever this returns an anchor). The tolerance shrinks to half a period for
+ * fine subdivisions, where the next sub-tick is closer than the late one would be.
+ *
  * Returns null when nothing was missed — the ordinary case, every scheduler tick.
  */
 export function catchUp(
@@ -293,7 +319,8 @@ export function catchUp(
   beat: number,
   subdivision: number,
 ): { nextTick: number; sub: number; beat: number } | null {
-  if (!(period > 0) || subdivision < 1 || nextTick >= now) return null;
+  if (!(period > 0) || subdivision < 1) return null;
+  if (nextTick >= now - Math.min(LATE_TOLERANCE_S, period / 2)) return null;
   const missed = Math.ceil((now - nextTick) / period);
   const subs = sub + missed;
   return {
@@ -368,6 +395,44 @@ export async function rearmAfterInterruption(
   return leadIn(ctx.currentTime, bpm, sound);
 }
 
+/** The one recovery in flight, shared by every arrival signal — see {@link rearmOnce}. */
+export interface RearmLatch {
+  current: Promise<TickAnchor | null> | null;
+}
+
+/**
+ * Run one recovery at a time, however many arrival signals fire.
+ *
+ * Coming back to the foreground on device is two events — the webview turning
+ * "visible" and Capacitor's appStateChange (didBecomeActive) — that can land within
+ * the same few tens of ms. Each calls rearmAfterInterruption, whose "already running"
+ * exit is checked BEFORE its `await ctx.resume()`; while the first resume is still
+ * pending the context still reads suspended, so the second passes too, and both then
+ * re-arm. Re-arming cancels the timer and rAF chains, but cannot recall the nodes the
+ * first pass had already `start()`ed on the AudioContext — with the count voice the
+ * opening word is queued straight away, so the player heard "one" twice a few ms
+ * apart and the bar restarting under it.
+ *
+ * A second arrival therefore waits on the first instead of racing it. If the first
+ * comes back with an anchor the second yields null — the transport is already
+ * re-armed. If the first came back empty (the visible-first resume is often refused
+ * on device, before iOS hands the audio session back) the second tries for itself:
+ * by the time didBecomeActive fires there is a session to resume into, and that
+ * retry is the recovery the second signal was registered for.
+ */
+export function rearmOnce(
+  latch: RearmLatch,
+  run: () => Promise<TickAnchor | null>,
+): Promise<TickAnchor | null> {
+  const pending = latch.current;
+  if (pending) return pending.then((anchor) => (anchor ? null : rearmOnce(latch, run)));
+  const attempt = run().finally(() => {
+    if (latch.current === attempt) latch.current = null;
+  });
+  latch.current = attempt;
+  return attempt;
+}
+
 export function useMetronome(settings: MetronomeSettings): Metronome {
   const [running, setRunning] = useState(false);
   const [beat, setBeat] = useState(-1);
@@ -404,6 +469,8 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
   const pendSideRef = useRef(-1); // side the arm starts the current beat's swing from
   const pendFirstBeatRef = useRef(0); // audio time of the first beat (end of the wind-up)
   const pendWindupRef = useRef(0); // wind-up duration (half a beat), set at start
+  // The return-to-foreground recovery in flight, if any — see rearmOnce.
+  const rearmRef = useRef<RearmLatch>({ current: null });
   // Decoded count words + syllables, keyed by name; null until the voice is used.
   const countSamplesRef = useRef<CountBank | null>(null);
   const countLoadingRef = useRef<Promise<void> | null>(null);
@@ -633,10 +700,10 @@ export function useMetronome(settings: MetronomeSettings): Metronome {
       // A stop or restart while the resume is in flight owns the transport now — the
       // same generation guard start() uses across its own async warm-up.
       const gen = startGenRef.current;
-      void rearmAfterInterruption(
-        ctx,
-        settingsRef.current.bpm,
-        settingsRef.current.sound,
+      // Both signals below fire on device, often within the same resume — only one
+      // of them may re-arm (rearmOnce).
+      void rearmOnce(rearmRef.current, () =>
+        rearmAfterInterruption(ctx, settingsRef.current.bpm, settingsRef.current.sound),
       ).then((anchor) => {
         if (!anchor || !runningRef.current || startGenRef.current !== gen) return;
         armFrom(anchor);

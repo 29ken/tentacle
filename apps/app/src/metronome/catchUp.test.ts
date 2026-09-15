@@ -37,6 +37,31 @@ describe("catchUp", () => {
     expect(out!.beat).toBe(101);
   });
 
+  it("plays a tick that is only slightly late instead of skipping it", () => {
+    // A ~150ms main-thread stall leaves the next tick ~30ms behind the clock. Web
+    // Audio plays it a hair late; skipping it would punch a hole in the count-in.
+    expect(catchUp(10.0, 10.03, PERIOD, 2, 7, 4)).toBeNull();
+    // Right up to the tolerance itself, at a quarter-note period.
+    expect(catchUp(10.0, 10.079, 0.5, 0, 7, 1)).toBeNull();
+  });
+
+  it("still skips once the tick is further behind than a click could sensibly land", () => {
+    const out = catchUp(10.0, 10.2, 0.5, 0, 7, 1);
+    expect(out).not.toBeNull();
+    expect(out!.nextTick).toBeCloseTo(10.5, 6);
+    expect(out!.beat).toBe(8);
+  });
+
+  it("shrinks the tolerance for fine subdivisions where the next sub-tick is closer", () => {
+    // 300 bpm sixteenths: 50ms per tick. 30ms late is past half a period, so the
+    // late sub-tick is dropped in favour of the one that is about to be due.
+    const fine = 60 / 300 / 4;
+    const out = catchUp(10.0, 10.03, fine, 1, 7, 4);
+    expect(out).not.toBeNull();
+    expect(out!.nextTick).toBeCloseTo(10.0 + fine, 6);
+    expect(out!.sub).toBe(2);
+  });
+
   it("is inert on a nonsense period rather than looping or dividing by zero", () => {
     expect(catchUp(10.0, 20.0, 0, 0, 1, 4)).toBeNull();
     expect(catchUp(10.0, 20.0, PERIOD, 0, 1, 0)).toBeNull();
