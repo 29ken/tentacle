@@ -21,8 +21,22 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 const app = path.resolve(dir, "..", "..");
 const pub = path.join(app, "public");
 
+// Vite lets a module import an asset's URL, or its text, with a query on the specifier
+// (`pdf.worker.min.mjs?url` in library/pdfjs.ts). esbuild has no idea what that means.
+// The probe never touches a worker or an asset — the hooks under test reach these
+// modules through the account scope's sign-out flush, not to use them — so each such
+// import becomes an empty string, the same stand-in the sprite loaders above give.
+const viteQueryImports = {
+  name: "vite-query-imports",
+  setup(b) {
+    b.onResolve({ filter: /\?(url|raw|inline|worker)$/ }, (args) => ({ path: args.path, namespace: "vite-query" }));
+    b.onLoad({ filter: /.*/, namespace: "vite-query" }, () => ({ contents: 'export default "";', loader: "js" }));
+  },
+};
+
 const { outputFiles } = await build({
   entryPoints: [path.join(dir, "probe.tsx")],
+  plugins: [viteQueryImports],
   bundle: true,
   write: false,
   format: "iife",
