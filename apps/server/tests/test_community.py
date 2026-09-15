@@ -196,6 +196,52 @@ def test_content_filter_covers_the_profile_too(client):
     ).status_code == 400
 
 
+def test_content_filter_covers_the_handle_and_the_instrument(client):
+    """The handle is public everywhere the display name is, and it BECOMES the
+    display name when none is sent — so a handle that skipped the filter was the
+    display name filter's bypass. The instrument sits in the same byline on every
+    roster and board, and the app's picker is client-side only."""
+    signup = {
+        "email": "x@example.com", "password": GOOD_PW, "birth_year": 1995, "accepted_terms": True,
+    }
+    r = client.post("/community/register", json={**signup, "username": "shit.head"})
+    assert r.status_code == 400, r.text
+    assert "username" in r.json()["detail"]
+    auth, _ = register(client, "anna")
+    assert client.patch("/community/me", json={"instrument": "shit"}, headers=auth).status_code == 400
+    assert client.patch("/community/me", json={"instrument": "viola"}, headers=auth).status_code == 200
+    r = client.post("/community/username", json={"username": "shit.head"}, headers=auth)
+    assert r.status_code == 400, r.text
+    assert client.get("/community/me", headers=auth).json()["username"] == "anna"
+
+
+def test_content_filter_covers_the_piece_title(client, monkeypatch):
+    """The piece title is the player's own text — on the feed card, in the like
+    notification a stranger receives, in the moderation queue — and it was stored
+    unfiltered next to a caption that was."""
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
+    auth, _ = register(client, "anna")
+    r = client.post(
+        "/community/posts", json={"caption": "a take", "piece_title": "shit sonata"}, headers=auth
+    )
+    assert r.status_code == 400, r.text
+    assert "piece" in r.json()["detail"]
+
+
+def test_a_post_with_an_impossible_note_count_is_refused_not_a_500(client, monkeypatch):
+    """The note counts land in INTEGER columns and had no ceiling, so a value past
+    2^31 was a NumericValueOutOfRange from Postgres — not an IntegrityError, so
+    the idempotency fallback did not catch it — and the request 500'd instead of
+    the API naming the field."""
+    monkeypatch.setattr(posts_api, "FEED_ENABLED", True)
+    auth, _ = register(client, "anna")
+    r = client.post(
+        "/community/posts", json={"caption": "x", "greens": 9_999_999_999}, headers=auth
+    )
+    assert r.status_code == 422, r.text
+    assert "greens" in r.text
+
+
 def test_block_hides_posts_both_ways_and_prevents_follow(client):
     a, _ = register(client, "anna")
     b, _ = register(client, "bob")
@@ -2028,6 +2074,115 @@ def test_leaderboard_honours_the_viewers_local_week_start(client):
     assert week("not-a-day") == week("")  # malformed → same fallback
 
 
+def test_leaderboard_honours_a_local_monday_the_server_has_not_reached(client):
+    """Monday 08:30 in Seoul is Sunday 23:30 UTC. The viewer's local Monday is a
+    day AHEAD of the server's date, and refusing it as "in the future" fell back
+    to the UTC Monday of the week containing UTC-Sunday — the PREVIOUS Monday —
+    so for the first nine hours of every week the board summed all of last week
+    while the app's own "This week" showed the morning's minutes."""
+    auth, _ = register(client, "anna")
+    tomorrow = _days_ago(-1)
+    client.put("/community/me/practice-minutes", json={"minutes": {_days_ago(3): 25}}, headers=auth)
+    client.put("/community/me/practice-minutes", json={"minutes": {tomorrow: 7}}, headers=auth)
+
+    r = client.get(f"/community/leaderboard?window=week&start={tomorrow}", headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["entries"][0]["minutes"] == 7  # the viewer's week opens on THEIR Monday
+    # Two days ahead is no real clock: the server's Monday.
+    r = client.get(f"/community/leaderboard?window=week&start={_days_ago(-2)}", headers=auth)
+    assert r.json()["entries"][0]["minutes"] == client.get(
+        "/community/leaderboard?window=week", headers=auth
+    ).json()["entries"][0]["minutes"]
+
+
+def test_practice_minutes_refuses_days_no_device_can_be_on(client):
+    """The regex let "2026-13-45" and "2099-12-31" through, and a row dated ahead
+    sat inside EVERY week's window until its date passed: an iPad set a year
+    ahead for an afternoon topped the class board for a year, and the MAX-merge
+    meant nothing the device sent later could lower it. A day ahead is allowed —
+    a device east of UTC is on tomorrow for part of every day."""
+    auth, _ = register(client, "anna")
+    r = client.put(
+        "/community/me/practice-minutes",
+        json={"minutes": {
+            "2026-13-45": 10,  # not a calendar day
+            "2099-12-31": 1440,  # a clock a lifetime ahead
+            _days_ago(-2): 30,  # two days ahead: further than any real clock
+            "1999-12-31": 30,  # before the app existed
+            _days_ago(-1): 5,  # tomorrow east of UTC: honest
+            _today(): 12,
+        }},
+        headers=auth,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["total_minutes"] == 17
+
+
+def test_the_boards_stop_counting_a_day_already_written_ahead(client):
+    """Rows written before the write path refused future days are still there,
+    and the boards used to carry one in every week's total until its date
+    passed. Every sum of the table now stops at the latest day a device can
+    honestly hold — the weekly and lifetime boards, the class board, the
+    profile's hours, the sync read-back and the teacher's roster — because a key
+    the write path would refuse today is not practice on any day, and "lifetime"
+    that quietly included it ranked a skewed clock above a year of real work."""
+    from app.community import db as cdb
+
+    auth, _ = register(client, "anna", birth_year=1990, role="teacher")
+    client.put("/community/me/practice-minutes", json={"minutes": {_today(): 12}}, headers=auth)
+    conn = cdb.connect()  # forge a row written before the write path refused it
+    conn.execute(
+        "INSERT INTO practice_minutes (user_id, day, minutes, updated_at) "
+        "SELECT id, ?, 600, ? FROM users WHERE username = ?",
+        ("2099-12-31", cdb.utcnow_iso(), "anna"),
+    )
+    conn.commit()
+    conn.close()
+    week = client.get("/community/leaderboard?window=week", headers=auth).json()["entries"]
+    assert week[0]["minutes"] == 12
+    allt = client.get("/community/leaderboard?window=all", headers=auth).json()["entries"]
+    assert allt[0]["minutes"] == 12
+    # The profile's hours, by the single-user path and by the list path — search
+    # and the follow lists carry the sum as a column of the SELECT, computed by a
+    # different query from the one a single profile runs.
+    assert client.get("/community/me", headers=auth).json()["total_minutes"] == 12
+    assert client.get("/community/users/anna", headers=auth).json()["total_minutes"] == 12
+    listed = client.get("/community/users?q=anna", headers=auth).json()["users"]
+    assert [(u["username"], u["total_minutes"]) for u in listed] == [("anna", 12)]
+    # …and the buckets a fresh device restores from.
+    back = client.get("/community/me/practice-minutes", headers=auth).json()
+    assert back["total_minutes"] == 12
+    assert "2099-12-31" not in back["minutes"]
+    # A sync's fresh total says the same — it must not tell the device the future
+    # row is part of its clock.
+    synced = client.put(
+        "/community/me/practice-minutes", json={"minutes": {_today(): 12}}, headers=auth
+    ).json()
+    assert synced["total_minutes"] == 12
+
+    # The class board and the roster too.
+    cls = client.post("/community/classrooms", json={"name": "Orch"}, headers=auth).json()
+    kid, _ = register(client, "kid", birth_year=1995)
+    client.post("/community/classrooms/join", json={"code": cls["code"]}, headers=kid)
+    client.post(f"/community/classrooms/{cls['id']}/members/kid/approve", headers=auth)
+    client.put("/community/me/practice-minutes", json={"minutes": {_today(): 9}}, headers=kid)
+    conn = cdb.connect()
+    conn.execute(
+        "INSERT INTO practice_minutes (user_id, day, minutes, updated_at) "
+        "SELECT id, ?, 600, ? FROM users WHERE username = ?",
+        ("2099-12-31", cdb.utcnow_iso(), "kid"),
+    )
+    conn.commit()
+    conn.close()
+    board = client.get(f"/community/classrooms/{cls['id']}/leaderboard", headers=auth).json()
+    assert [(e["username"], e["minutes"]) for e in board["entries"]] == [("kid", 9)]
+    roster = client.get(f"/community/classrooms/{cls['id']}/students", headers=auth).json()
+    (row,) = [r for r in roster["students"] if r["user"]["username"] == "kid"]
+    assert row["minutes_7d"] == 9
+    assert row["minutes_total"] == 9
+    assert row["last_practised"] == _today()
+
+
 def test_leaderboard_friends_scope(client):
     auth_a, _ = register(client, "anna")
     auth_b, _ = register(client, "ben")
@@ -2110,18 +2265,18 @@ def test_join_occupants_and_comment_flow(client):
 def test_a_block_closes_the_public_studio_both_ways(client):
     """A block is symmetric everywhere else; the public studio used to be the room
     where the two still met — a blocked visitor could browse in, sit on the roster
-    and comment."""
+    and comment. To the blocked party the room now reads as an absence, exactly as
+    the blocker's profile does: a 403 here would announce the block."""
     auth_a, _ = register(client, "anna")
     auth_b, _ = register(client, "ben")
     client.post("/community/me/studio/open", json={"visibility": "public"}, headers=auth_a)
     assert client.post("/community/studios/anna/join", headers=auth_b).status_code == 200
     assert client.put("/community/users/ben/block", headers=auth_a).status_code == 200
     assert client.get("/community/studios/live", headers=auth_b).json()["studios"] == []
-    assert client.post("/community/studios/anna/join", headers=auth_b).status_code == 403
-    assert client.post("/community/studios/anna/heartbeat", headers=auth_b).status_code == 403
-    assert client.post(
-        "/community/studios/anna/comments", json={"text": "hi"}, headers=auth_b
-    ).status_code == 403
+    for door, body in (("join", None), ("heartbeat", None), ("comments", {"text": "hi"})):
+        r = client.post(f"/community/studios/anna/{door}", json=body, headers=auth_b)
+        assert r.status_code == 404, (door, r.text)
+        assert r.json() == {"detail": "no user 'anna'"}, door
     # …and the other way round: ben's own public room is shut to the blocker too.
     client.post("/community/me/studio/open", json={"visibility": "public"}, headers=auth_b)
     assert client.post("/community/studios/ben/join", headers=auth_a).status_code == 403
@@ -4425,6 +4580,182 @@ def test_a_stranger_cannot_lock_the_owner_out_of_their_own_account(client):
     assert owner.json()["user"]["username"] == "victim"
 
 
+def test_walking_the_handle_space_anonymously_is_braked(client):
+    """/username-available was anonymous and unlimited on the premise that
+    existence was public anyway. Profiles and search are sign-in-only and
+    consent-filtered now, and follow() answers for a hidden child as for a missing
+    handle — so this was the one route that would confirm every account in the
+    table, children's included, at wire speed with no session to tie it to."""
+    from app.community import _shared as capi
+
+    seen = set()
+    for i in range(capi._USERNAME_CHECK_MAX + 5):
+        r = client.get(
+            "/community/username-available",
+            params={"username": f"kid{i:04d}"},
+            headers={"CF-Connecting-IP": "203.0.113.77"},
+        )
+        seen.add(r.status_code)
+    assert r.status_code == 429, r.text
+    assert 200 in seen  # the live check on a sign-up form still works
+    # Another source is untouched.
+    assert client.get(
+        "/community/username-available",
+        params={"username": "someone"},
+        headers={"CF-Connecting-IP": "198.51.100.4"},
+    ).status_code == 200
+
+
+def test_a_signed_in_username_check_is_not_charged_to_the_schools_address(client):
+    """The brake was keyed on the address for everyone, signed in included. The only
+    signed-in caller is the profile editor's live check, so a class of pupils
+    renaming their handles from one school NAT burned the shared budget in minutes
+    and every later pupil was told their handle was unavailable, with the 429 text
+    as the reason. Signed in, the budget is the account's own; the address budget
+    stays for the anonymous walk, and a signed-in walk is still braked — on the
+    session, which names who is walking."""
+    from app.community import _shared as capi
+
+    nat = {"CF-Connecting-IP": "203.0.113.88"}
+    pupil, _ = register(client, "pupil.one")
+    # The school's anonymous budget is spent (a sign-up form on every iPad, say).
+    for i in range(capi._USERNAME_CHECK_MAX):
+        client.get("/community/username-available", params={"username": f"try{i:04d}"}, headers=nat)
+    assert client.get(
+        "/community/username-available", params={"username": "walker"}, headers=nat
+    ).status_code == 429
+    # …and a signed-in pupil on the same address still gets a live check.
+    r = client.get(
+        "/community/username-available", params={"username": "pupil.two"}, headers={**nat, **pupil}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["available"] is True
+    # A signed-in walk is braked on the account, whatever address it comes from.
+    for i in range(capi._USERNAME_CHECK_MAX):
+        client.get(
+            "/community/username-available",
+            params={"username": f"kid{i:04d}"},
+            headers={"CF-Connecting-IP": f"198.51.100.{i % 200}", **pupil},
+        )
+    assert client.get(
+        "/community/username-available", params={"username": "kid9999"}, headers=pupil
+    ).status_code == 429
+    # A different account on the same address is untouched.
+    other, _ = register(client, "pupil.three")
+    assert client.get(
+        "/community/username-available", params={"username": "kid9999"}, headers={**nat, **other}
+    ).status_code == 200
+
+
+def test_a_stranger_cannot_rotate_the_owners_code_or_block_their_resend(client):
+    """The resend brake had the shape login's was cured of: keyed on the bare
+    username and charged before the account was looked up. Worse than a lockout,
+    every hit that landed on a real pending account minted a fresh code — so one
+    stranger from one IP could invalidate the code the owner was typing twenty
+    times an hour, and then hold the owner's own Resend at 429 for the rest of it."""
+    _reg(client, "pending")
+
+    stranger = {"CF-Connecting-IP": "203.0.113.9"}
+    codes = set()
+    for _ in range(25):
+        r = client.post(
+            "/community/resend-verification", json={"username": "pending"}, headers=stranger
+        )
+        if r.status_code == 200 and "dev_code" in r.json():
+            codes.add(r.json()["dev_code"])
+    # The stranger is capped on their own (account, source) key well before the hour
+    # is out — and the account-wide backstop above it is what bounds recycling.
+    assert r.status_code == 429, r.text
+    assert len(codes) <= 20
+
+    # The owner, from their own address, still gets a code they can use.
+    mine = client.post(
+        "/community/resend-verification",
+        json={"username": "pending"},
+        headers={"CF-Connecting-IP": "198.51.100.4"},
+    )
+    assert mine.status_code == 200, mine.text
+    assert client.post(
+        "/community/verify-email", json={"username": "pending", "code": mine.json()["dev_code"]}
+    ).status_code == 200
+
+
+def test_a_refused_brake_does_not_charge_the_shared_ip_budget(client):
+    """The per-account and per-IP brakes are reserved one after the other, and a
+    reservation records its hit before returning — so a 429 on the second left the
+    first's hit in place with nobody to refund it. The IP key is a school's single
+    egress address: one pupil eight mistypes past the account cap and still tapping
+    Join charged the whole building a miss per tap until every correct code in it
+    was refused. Before the brakes were made concurrency-safe a 429 cost nothing."""
+    from app.community import _shared as capi
+
+    school = {"CF-Connecting-IP": "192.0.2.10"}
+    auth, _ = register(client, "clumsy")
+    # Past the per-account cap, then keep tapping — many more times than the
+    # per-IP cap has slots for a single account's overflow.
+    for i in range(capi._LOGIN_MAX_FAILS + capi._LOGIN_MAX_FAILS_IP + 5):
+        r = client.post(
+            "/community/classrooms/join", json={"code": f"ZZZ{i:03d}"}, headers={**auth, **school}
+        )
+    assert r.status_code == 429
+
+    # A classmate on the same Wi-Fi types a real code and gets in.
+    t_auth, _ = register(client, "codeteacher", role="teacher")
+    cls = client.post("/community/classrooms", json={"name": "Orch"}, headers=t_auth).json()
+    mate, _ = register(client, "careful")
+    ok = client.post(
+        "/community/classrooms/join", json={"code": cls["code"]}, headers={**mate, **school}
+    )
+    assert ok.status_code == 200, ok.text
+
+    # Same shape on login: a stranger past their (account, source) cap does not
+    # spend the building's login budget.
+    register(client, "victim2")
+    for _ in range(capi._LOGIN_MAX_FAILS + capi._LOGIN_MAX_FAILS_IP + 5):
+        client.post(
+            "/community/login",
+            json={"username": "victim2", "password": "wrong-wrong-wrong"},
+            headers=school,
+        )
+    fine = client.post(
+        "/community/login", json={"username": "careful", "password": GOOD_PW}, headers=school
+    )
+    assert fine.status_code == 200, fine.text
+
+
+def test_the_limiter_sweep_expires_each_key_against_its_own_window():
+    """One table holds 900 s login keys next to 3600 s register/resend/oauth keys.
+    The sweep expired every key against the CALLER's window, so a sweep run by a
+    login threw away every hourly counter older than fifteen minutes — handing a
+    flooder their sign-up and junk-token budgets back every quarter hour, exactly
+    when the table was full enough to sweep. app/ratelimit.py was already fixed;
+    this is its twin."""
+    import time as _time
+
+    from app.community import _shared as capi
+
+    capi._reset_rate_limits()
+    now = _time.monotonic()
+    capi._rate_record("register:ip:flooder", window_s=3600)
+    # Five login-window keys, all genuinely expired, to push the table over the
+    # ceiling — the expiry pass alone brings it back under, so nothing else is evicted.
+    for i in range(5):
+        capi._rate_record(f"login:ip:{i}", window_s=900)
+    with capi._rl_lock:
+        # Age the hourly key by twenty minutes: inside its own window, past a 900 s one.
+        capi._rl_hits["register:ip:flooder"] = [now - 1200]
+        for i in range(5):
+            capi._rl_hits[f"login:ip:{i}"] = [now - 1000]
+        ceiling, capi._RL_MAX_KEYS = capi._RL_MAX_KEYS, 4
+        try:
+            capi._rl_sweep(now, 900)  # as a login would run it
+        finally:
+            capi._RL_MAX_KEYS = ceiling
+    assert "register:ip:flooder" in capi._rl_hits, "the hourly budget was handed back"
+    assert not any(k.startswith("login:ip:") for k in capi._rl_hits)
+    capi._reset_rate_limits()
+
+
 def test_a_used_account_is_never_reclaimed_by_re_registering_its_username(client):
     """POST /register reclaims an unverified username in place, overwriting its
     credentials and email — the "wrong email?" resubmit flow. The premise was that an
@@ -4462,6 +4793,50 @@ def test_a_used_account_is_never_reclaimed_by_re_registering_its_username(client
     assert stolen.status_code == 409, stolen.text
 
     # Her password still works and the attacker's does not.
+    assert client.post(
+        "/community/login", json={"username": "mrs.kim", "password": GOOD_PW}
+    ).status_code == 200
+    assert client.post(
+        "/community/login",
+        json={"username": "mrs.kim", "password": "attacker-chosen-passphrase-9"},
+    ).status_code == 401
+
+
+def test_signing_out_does_not_make_a_used_account_reclaimable(client):
+    """The "used" test must survive Sign out. Judged on live session rows alone, an
+    unverified teacher who signed in, built a class and then tapped Sign out was
+    reclaimable again — POST /logout deletes the very row the check read. The stamp
+    taken on first login is what the reclaim reads now, and nothing clears it."""
+    r = client.post(
+        "/community/register",
+        json={
+            "username": "mrs.kim",
+            "email": "mrs.kim@school.example",
+            "password": GOOD_PW,
+            "birth_year": 1985,
+            "accepted_terms": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    signed_in = client.post(
+        "/community/login", json={"username": "mrs.kim", "password": GOOD_PW}
+    )
+    assert signed_in.status_code == 200, signed_in.text
+    token = signed_in.json()["token"]
+    out = client.post("/community/logout", headers={"Authorization": f"Bearer {token}"})
+    assert out.status_code == 200, out.text
+
+    stolen = client.post(
+        "/community/register",
+        json={
+            "username": "mrs.kim",
+            "email": "attacker@evil.example",
+            "password": "attacker-chosen-passphrase-9",
+            "birth_year": 1995,
+            "accepted_terms": True,
+        },
+    )
+    assert stolen.status_code == 409, stolen.text
     assert client.post(
         "/community/login", json={"username": "mrs.kim", "password": GOOD_PW}
     ).status_code == 200

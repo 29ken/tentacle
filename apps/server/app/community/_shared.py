@@ -68,6 +68,13 @@ _LOGIN_WINDOW_S = int(os.environ.get("TENTACLE_LOGIN_WINDOW_S", "900"))  # 15 mi
 _LOGIN_MAX_FAILS_ACCOUNT = int(os.environ.get("TENTACLE_LOGIN_MAX_FAILS_ACCOUNT", "60"))
 _REGISTER_MAX = int(os.environ.get("TENTACLE_REGISTER_MAX", "20"))
 _REGISTER_WINDOW_S = int(os.environ.get("TENTACLE_REGISTER_WINDOW_S", "3600"))  # 1 hour
+# The account-wide backstop on /resend-verification, above the per-(account, source)
+# cap for the same reason _LOGIN_MAX_FAILS_ACCOUNT sits above _LOGIN_MAX_FAILS: the
+# tight cap is per stranger, this bounds code recycling across many of them.
+_RESEND_MAX_ACCOUNT = int(os.environ.get("TENTACLE_RESEND_MAX_ACCOUNT", "60"))
+# Anonymous /username-available checks per source IP per hour: a live sign-up check
+# types a few dozen; a walk of the handle space types thousands.
+_USERNAME_CHECK_MAX = int(os.environ.get("TENTACLE_USERNAME_CHECK_MAX", "120"))
 
 # Email verification: a new password sign-up must confirm an emailed numeric code
 # before the account can post/comment/follow. The pending code lives in
@@ -90,6 +97,8 @@ def _normalize_email(raw: str | None) -> str:
 
 _rl_lock = threading.Lock()
 _rl_hits: dict[str, list[float]] = {}
+# The window each key was recorded with, so the sweep can expire it against its own.
+_rl_windows: dict[str, float] = {}
 
 # _rl_prune only prunes the key it's handed, so a key nobody touches again lingers
 # forever. That was survivable while every limited endpoint was an auth route
@@ -125,22 +134,36 @@ def _rl_sweep(now: float, window_s: float) -> None:
     """
     if len(_rl_hits) <= _RL_MAX_KEYS:
         return
-    for k in [k for k, v in _rl_hits.items() if not v or now - v[-1] >= window_s]:
-        del _rl_hits[k]
+    # Each key expires against the window it was RECORDED with, not the caller's.
+    # One table holds 900 s login keys next to 3600 s register/resend/oauth keys,
+    # and a sweep run by a login expired every hourly counter older than fifteen
+    # minutes — handing a flooder their sign-up and junk-token budgets back every
+    # quarter hour, exactly when the table was full enough to sweep. Mirrors
+    # app/ratelimit.py's _windows.
+    for k in [
+        k for k, v in _rl_hits.items() if not v or now - v[-1] >= _rl_windows.get(k, window_s)
+    ]:
+        _rl_forget(k)
     if len(_rl_hits) <= _RL_MAX_KEYS:
         return
     target = int(_RL_MAX_KEYS * 0.9)
     coldest = sorted(_rl_hits, key=lambda k: _rl_hits[k][-1])
     for k in coldest[: len(_rl_hits) - target]:
-        del _rl_hits[k]
+        _rl_forget(k)
+
+
+def _rl_forget(key: str) -> None:
+    _rl_hits.pop(key, None)
+    _rl_windows.pop(key, None)
 
 
 def _rl_prune(key: str, window_s: float, now: float) -> list[float]:
     hits = [t for t in _rl_hits.get(key, ()) if now - t < window_s]
     if hits:
         _rl_hits[key] = hits
+        _rl_windows[key] = window_s
     else:
-        _rl_hits.pop(key, None)
+        _rl_forget(key)
     return hits
 
 
@@ -164,6 +187,7 @@ def _rate_record(key: str, window_s: float) -> None:
         hits = _rl_prune(key, window_s, now)
         hits.append(now)
         _rl_hits[key] = hits
+        _rl_windows[key] = window_s
         _rl_sweep(now, window_s)  # keep the table bounded (see _RL_MAX_KEYS)
 
 
@@ -188,7 +212,33 @@ def _rate_reserve(key: str, max_hits: int, window_s: float) -> None:
             )
         hits.append(now)
         _rl_hits[key] = hits
+        _rl_windows[key] = window_s
         _rl_sweep(now, window_s)  # keep the table bounded (see _RL_MAX_KEYS)
+
+
+def _rate_reserve_all(*slots: tuple[str, int, float]) -> None:
+    """Reserve several brakes as one: all of them, or none.
+
+    A brake keyed per account and one keyed per source IP are reserved together,
+    and _rate_reserve records its hit before returning — so when the SECOND raised
+    429 the first kept the hit and nothing gave it back. The per-IP key is the
+    school's single egress address for every iPad in the building: one pupil eight
+    mistypes past the account cap, still tapping Join, charged the whole school a
+    miss per tap until the building's own cap tripped and every correct code in
+    it was refused for fifteen minutes. Before the brakes were made concurrency-
+    safe a 429 cost nothing; this puts that back. Narrowest first, so the refusal
+    that fires is the one about the caller, and whatever was reserved before it
+    is refunded.
+    """
+    taken: list[str] = []
+    try:
+        for key, max_hits, window_s in slots:
+            _rate_reserve(key, max_hits, window_s)
+            taken.append(key)
+    except HTTPException:
+        for key in taken:
+            _rate_refund(key)
+        raise
 
 
 def _rate_refund(key: str) -> None:
@@ -203,12 +253,12 @@ def _rate_refund(key: str) -> None:
         if hits:
             hits.pop()
             if not hits:
-                del _rl_hits[key]
+                _rl_forget(key)
 
 
 def _rate_clear(key: str) -> None:
     with _rl_lock:
-        _rl_hits.pop(key, None)
+        _rl_forget(key)
 
 
 def _reset_rate_limits() -> None:
@@ -216,6 +266,7 @@ def _reset_rate_limits() -> None:
     across tests (the limiter is module-global, the test DB is per-test)."""
     with _rl_lock:
         _rl_hits.clear()
+        _rl_windows.clear()
 
 
 # The rate-limit IP-keying helper moved to app/ratelimit.py (a leaf module the
@@ -457,9 +508,13 @@ class NewPost(BaseModel):
     piece_title: str | None = Field(default=None, max_length=120)
     score: float | None = Field(default=None, ge=0, le=100)
     kind: str | None = Field(default=None, pattern="^(live|upload)$")
-    greens: int | None = Field(default=None, ge=0)
-    yellows: int | None = Field(default=None, ge=0)
-    reds: int | None = Field(default=None, ge=0)
+    # Note counts land in INTEGER columns: a value past 2^31 is a NumericValueOutOfRange
+    # from Postgres — a DataError, which the idempotency fallback's IntegrityError
+    # branch does not catch — so without a ceiling one field turned into a 500. No
+    # piece has more notes than this.
+    greens: int | None = Field(default=None, ge=0, le=100_000)
+    yellows: int | None = Field(default=None, ge=0, le=100_000)
+    reds: int | None = Field(default=None, ge=0, le=100_000)
     # Metronome tempo the take was played at, when there was one.
     bpm: int | None = Field(default=None, ge=1, le=400)
     # Same-passage progress vs an earlier take. Only meaningful alongside a take —
@@ -756,8 +811,11 @@ _USER_STATS_COLS = (
     ", (SELECT COUNT(*) FROM follows ff WHERE ff.followee_id = u.id) AS follower_count"
     ", (SELECT COUNT(*) FROM follows fg WHERE fg.follower_id = u.id) AS following_count"
     ", (SELECT COUNT(*) FROM posts pp WHERE pp.user_id = u.id) AS post_count"
-    ", (SELECT COALESCE(SUM(pm.minutes), 0) FROM practice_minutes pm WHERE pm.user_id = u.id)"
-    "  AS minutes_sum"
+    # Lifetime minutes stop at the day ceiling, like every other sum of this table:
+    # a row dated ahead (a skewed clock, before the write path refused such keys)
+    # would otherwise sit in the profile's hours until its date came round.
+    ", (SELECT COALESCE(SUM(pm.minutes), 0) FROM practice_minutes pm WHERE pm.user_id = u.id"
+    f"   AND pm.day <= {cdb.DAY_CEILING_SQL}) AS minutes_sum"
 )
 
 
@@ -826,7 +884,9 @@ def _profile(
         ).fetchone()[0]
         posts = conn.execute("SELECT COUNT(*) FROM posts WHERE user_id = ?", (uid,)).fetchone()[0]
         total_minutes = conn.execute(
-            "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (uid,)
+            "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes "
+            "WHERE user_id = ? AND day <= ?",
+            (uid, cdb.day_ceiling()),
         ).fetchone()[0]
     is_following = None
     follows_you = None
@@ -1042,6 +1102,59 @@ def _user_or_404(conn: sqlite3.Connection, username: str) -> sqlite3.Row:
     return row
 
 
+def _shares_active_class(conn: sqlite3.Connection, a: int, b: int) -> bool:
+    """Are these two accounts both ACTIVE members of at least one class — as
+    classmates, or as a teacher and their student? The class owner is a member row
+    like everyone else, so this covers the teacher too."""
+    return conn.execute(
+        "SELECT 1 FROM classroom_members x JOIN classroom_members y "
+        "ON y.classroom_id = x.classroom_id "
+        "WHERE x.user_id = ? AND x.status = 'active' "
+        "AND y.user_id = ? AND y.status = 'active' LIMIT 1",
+        (a, b),
+    ).fetchone() is not None
+
+
+def _visible_user_or_404(
+    conn: sqlite3.Connection, username: str, viewer: sqlite3.Row | None
+) -> sqlite3.Row:
+    """Resolve a handle the way every per-user read must: as if accounts the viewer
+    may not see did not exist.
+
+    Search, the boards and the follow lists all filter to consent_status =
+    'granted', so an under-13 whose parent has not consented is not a discoverable
+    profile — and follow() refuses such a target with a 404 byte-identical to an
+    unknown handle, so the route is not an oracle for which children exist. Every
+    OTHER route that takes a handle went through the bare lookup above and answered
+    200 with the child's name, face, bio and lifetime minutes to any signed-in
+    stranger, which undid both halves of that at once. The exception is the people
+    who legitimately open a child's profile from a class: the child themself, and an
+    active member of one of their classes (teacher or classmate) — the same
+    school-consent line that admits the child to classwork in the first place.
+
+    A block is treated the same way, in one direction: to the person who was
+    blocked, the blocker's profile, posts, repertoire and follow lists read as an
+    ordinary absence, because a distinguishable refusal would announce the block.
+    The blocker still sees the account they blocked — they need it to unblock — and
+    a block they placed is proof they could already see the handle, so it also keeps
+    a child visible to a teacher after the class is over.
+
+    The message must stay byte-identical to _user_or_404's, whatever the reason.
+    """
+    row = _user_or_404(conn, username)
+    viewer_id = viewer["id"] if viewer is not None else None
+    if viewer_id == row["id"]:
+        return row
+    if viewer_id is not None and _blocked_by_me(conn, viewer_id, row["id"]):
+        return row
+    if viewer_id is not None and _is_blocked(conn, viewer_id, row["id"]):
+        raise HTTPException(status_code=404, detail=f"no user '{username}'")
+    if row["consent_status"] != "granted":
+        if viewer_id is None or not _shares_active_class(conn, viewer_id, row["id"]):
+            raise HTTPException(status_code=404, detail=f"no user '{username}'")
+    return row
+
+
 def _page(page: int, per_page: int) -> tuple[int, int]:
     per = max(1, min(MAX_PER_PAGE, per_page))
     return per, (max(1, page) - 1) * per
@@ -1214,8 +1327,15 @@ def _issue_email_verification(conn: sqlite3.Connection, user_id: int, email: str
     )
     try:
         email_send.send_verification_email(email, code)
-    except Exception:  # pragma: no cover - depends on a live SMTP server
-        log.exception("failed to send verification email to %s", email)
+    except Exception as e:  # pragma: no cover - depends on a live SMTP server
+        # Masked, as email_send's own lines are: this fires for every sign-up during
+        # an SMTP outage and awslogs ships it to CloudWatch. The exception's type
+        # rather than a traceback, because smtplib repeats the recipient in its args.
+        log.error(
+            "failed to send verification email to %s: %s",
+            email_send.masked(email),
+            type(e).__name__,
+        )
     return code
 
 
@@ -1316,11 +1436,16 @@ def _room_state(conn: sqlite3.Connection, studio: sqlite3.Row, viewer_row: sqlit
         }
         for r in occ
     ]
+    # A visitor's comments outlive their welcome: the room refuses a blocked visitor
+    # at the door (_can_view_studio), but lines they left before the block stayed on
+    # the owner's wall, and the owner's lines stayed readable to them in any room the
+    # two still share. Filter both directions like every other comment list.
+    frag, fp = _block_exclude("c.user_id", viewer_row["id"] if viewer_row is not None else None)
     com = conn.execute(
         "SELECT c.id, c.text, c.created_at, u.username, u.display_name, u.instrument, u.avatar "
         "FROM studio_comments c JOIN users u ON u.id = c.user_id "
-        "WHERE c.studio_id = ? ORDER BY c.id DESC LIMIT 40",
-        (studio["id"],),
+        "WHERE c.studio_id = ?" + frag + " ORDER BY c.id DESC LIMIT 40",
+        (studio["id"], *fp),
     ).fetchall()
     comments = [
         {"id": r["id"], "text": r["text"], "created_at": r["created_at"], "author": _mini_user(r)}
@@ -1340,8 +1465,15 @@ def _require_studio_access(
     conn: sqlite3.Connection, username: str, viewer_row: sqlite3.Row | None
 ) -> tuple[sqlite3.Row, sqlite3.Row]:
     """Resolve a studio by owner handle, 404 if it isn't live, 403 if not visible
-    to the viewer. Returns (owner_row, studio_row)."""
-    owner = _user_or_404(conn, username)
+    to the viewer. Returns (owner_row, studio_row).
+
+    The handle goes through _visible_user_or_404, not the bare lookup: a room is
+    reached by its owner's handle, so with the bare lookup the route told a signed-in
+    stranger "no user" for a handle nobody has and "that studio isn't live" for a
+    child awaiting consent or for someone who had blocked them — the same
+    distinguishable answer the profile routes were closed for, one router over.
+    """
+    owner = _visible_user_or_404(conn, username, viewer_row)
     studio = _studio_for_owner(conn, owner["id"])
     if studio is None or not _studio_live(conn, studio):
         raise HTTPException(status_code=404, detail="that studio isn't live right now")

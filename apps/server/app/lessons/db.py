@@ -90,7 +90,7 @@ def init_db(conn: db_pg.Conn) -> None:
             attempts    INTEGER NOT NULL DEFAULT 0,
             next_try_at TEXT
         );
-        -- Migration 0016 adds the two columns to a ledger built before them; the
+        -- Migration 0017 adds the two columns to a ledger built before them; the
         -- ALTERs are here as well so a database the auto-init created from 0014's
         -- shape, and never migrated, still gets them on the next boot.
         ALTER TABLE provider_objects ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;

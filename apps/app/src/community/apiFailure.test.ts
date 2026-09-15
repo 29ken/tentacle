@@ -9,9 +9,13 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/community.ts";
 import { isNoLongerYours, isSessionRejected } from "./apiFailure.ts";
 
-/** An ApiError as `request` builds one: whatever the body said, plus the status. */
+/** An ApiError as `request` builds one: whatever the body said, plus the status.
+ *  JSON by default, as every answer the API itself writes is. */
 function apiError(status: number, message: string, headers: Record<string, string> = {}): ApiError {
-  return new ApiError(message, new Response(null, { status, headers }));
+  return new ApiError(
+    message,
+    new Response(null, { status, headers: { "Content-Type": "application/json", ...headers } }),
+  );
 }
 
 describe("isSessionRejected", () => {
@@ -66,5 +70,19 @@ describe("isNoLongerYours", () => {
   it("is false offline and on a server error", () => {
     expect(isNoLongerYours(new Error("Can't reach the practice server."))).toBe(false);
     expect(isNoLongerYours(apiError(500, "boom"))).toBe(false);
+  });
+
+  it("is false for a 403 or 404 the API did not write", () => {
+    // An edge page — a bot challenge, a maintenance page — has the status and no
+    // consent header, and no membership has changed. Acting on it deleted the
+    // class's offline copy, which is the one thing the cache exists to keep.
+    expect(
+      isNoLongerYours(
+        apiError(403, "<html>Attention Required!</html>", { "Content-Type": "text/html" }),
+      ),
+    ).toBe(false);
+    expect(
+      isNoLongerYours(apiError(404, "<html>Not Found</html>", { "Content-Type": "text/html" })),
+    ).toBe(false);
   });
 });

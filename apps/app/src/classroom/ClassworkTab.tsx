@@ -34,6 +34,7 @@ import { FeedbackThread } from "./Feedback.tsx";
 import { RecordTurnIn, type TurnedIn } from "./RecordTurnIn.tsx";
 import { applyTurnIn } from "./classCardStatus.ts";
 import { PartTurnIn } from "./PartTurnIn.tsx";
+import { deleteAssignmentWarning } from "./deleteAssignmentCopy.ts";
 import { partProblem, postAssignment } from "./postAssignment.ts";
 import type { LibraryScore } from "../api/client.ts";
 import type { ScoreMode } from "../library/useActiveScore.ts";
@@ -396,11 +397,12 @@ function AssignmentComposer({
     const from = d.from.trim() === "" ? null : Number(d.from);
     const to = d.to.trim() === "" ? null : Number(d.to);
     const bpm = d.bpm.trim() === "" ? null : Number(d.bpm);
-    if ((from == null) !== (to == null)) return `Bars on “${score.title}” need both a start and an end.`;
+    if ((from == null) !== (to == null))
+      return tf("Bars on “{title}” need both a start and an end.", { title: score.title });
     if (from != null && to != null && (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || from > to))
-      return `Check the bars on “${score.title}” — whole numbers, first ≤ last.`;
+      return tf("Check the bars on “{title}” — whole numbers, first ≤ last.", { title: score.title });
     if (bpm != null && (!Number.isInteger(bpm) || bpm < 20 || bpm > 300))
-      return `The starting tempo on “${score.title}” must be 20–300.`;
+      return tf("The starting tempo on “{title}” must be 20–300.", { title: score.title });
     return { bars_from: from, bars_to: to, start_bpm: bpm };
   };
   const [picking, setPicking] = useState(false);
@@ -505,7 +507,7 @@ function AssignmentComposer({
       // the part onto it rather than posting a second one.
       setError(
         !editing && created != null
-          ? `The assignment is posted, but its sheet music didn't go up: ${message}`
+          ? tf("The assignment is posted, but its sheet music didn't go up: {message}", { message })
           : message,
       );
     } finally {
@@ -763,6 +765,11 @@ function AssignmentCard({
   // The student's own feedback thread, and the teacher's edit form.
   const [showFeedback, setShowFeedback] = useState(false);
   const [editing, setEditing] = useState(false);
+  // Delete is two taps, like every other destructive control in the class: the
+  // server cascades every student's turned-in take, mark and feedback thread with
+  // the row, there is no undo, and the button sits beside Edit.
+  const [confirming, setConfirming] = useState(false);
+  const tf = useTf();
   // Ticking a box optimistically and then reverting it looks like the app undid
   // the student's own action; offline the box is simply not available.
   const online = useConnectivity((s) => s.online);
@@ -810,6 +817,7 @@ function AssignmentCard({
       onChanged(updated);
     } catch {
       setBusy(false);
+      setConfirming(false);
     }
   };
 
@@ -826,8 +834,8 @@ function AssignmentCard({
             title={online ? undefined : "You're offline — this needs a connection"}
             aria-label={
               assignment.done
-                ? `Mark "${assignment.title}" not done`
-                : `Mark "${assignment.title}" done`
+                ? tf('Mark "{title}" not done', { title: assignment.title })
+                : tf('Mark "{title}" done', { title: assignment.title })
             }
           />
         )}
@@ -864,8 +872,8 @@ function AssignmentCard({
                   }}
                   aria-label={
                     isScalePiece(piece)
-                      ? `Practise ${piece.title} in Scales`
-                      : `Open sheet music for ${piece.title}`
+                      ? tf("Practise {title} in Scales", { title: piece.title })
+                      : tf("Open sheet music for {title}", { title: piece.title })
                   }
                 >
                   <span className="assignment-piece-icon" aria-hidden="true">
@@ -948,9 +956,14 @@ function AssignmentCard({
               <span className="chip">
                 {/* With several pieces set, say how many are behind you. */}
                 {pieces.length > 1
-                  ? `✓ Played ${playedKeys.size}/${pieces.length}`
+                  ? tf("✓ Played {n}/{total}", { n: playedKeys.size, total: pieces.length })
                   : "✓ Played"}
-                {assignment.best_score != null && ` · best ${Math.round(assignment.best_score)}`}
+                {assignment.best_score != null && (
+                  <>
+                    {" · "}
+                    {tf("best {n}", { n: Math.round(assignment.best_score) })}
+                  </>
+                )}
               </span>
             )}
             {isTeacher ? (
@@ -960,8 +973,11 @@ function AssignmentCard({
                 aria-expanded={showProgress}
               >
                 {byRecording
-                  ? `${assignment.submitted_count ?? 0} turned in · ${assignment.verified_count ?? 0} practising`
-                  : `${assignment.done_count} turned in`}{" "}
+                  ? tf("{n} turned in · {m} practising", {
+                      n: assignment.submitted_count ?? 0,
+                      m: assignment.verified_count ?? 0,
+                    })
+                  : tf("{n} turned in", { n: assignment.done_count })}{" "}
                 {showProgress ? "▴" : "▾"}
               </button>
             ) : (
@@ -975,7 +991,7 @@ function AssignmentCard({
                 aria-expanded={showFeedback}
               >
                 {assignment.comment_count
-                  ? `Feedback (${assignment.comment_count})`
+                  ? tf("Feedback ({n})", { n: assignment.comment_count })
                   : "Ask your teacher"}
                 {hasReply && " •"}
               </button>
@@ -1012,7 +1028,7 @@ function AssignmentCard({
               {assignment.submitted ? (
                 <span className="hint" style={{ display: "block", marginTop: 2 }}>
                   {assignment.submitted_best != null
-                    ? `Turned in · marked ${Math.round(assignment.submitted_best)}`
+                    ? tf("Turned in · marked {n}", { n: Math.round(assignment.submitted_best) })
                     : "Turned in — waiting for your teacher to mark it."}
                 </span>
               ) : (
@@ -1056,21 +1072,39 @@ function AssignmentCard({
             />
           )}
         </div>
-        {isTeacher && (
-          <span className="row" style={{ gap: 4, alignItems: "flex-start" }}>
-            <button
-              className="text-btn"
-              onClick={() => setEditing((v) => !v)}
-              aria-expanded={editing}
-              aria-label="Edit this assignment"
-            >
-              Edit
-            </button>
-            <button className="text-btn danger" onClick={remove} disabled={busy} aria-label="Delete">
-              Delete
-            </button>
-          </span>
-        )}
+        {isTeacher &&
+          (confirming ? (
+            <span className="row" style={{ gap: 8, alignItems: "flex-start", flexWrap: "wrap" }}>
+              <span className="hint" style={{ margin: 0 }} role="alert">
+                {deleteAssignmentWarning(assignment.submitted_count, tf)}
+              </span>
+              <button className="text-btn" onClick={() => setConfirming(false)} disabled={busy}>
+                Cancel
+              </button>
+              <button className="text-btn danger" onClick={remove} disabled={busy}>
+                {busy ? "…" : "Delete"}
+              </button>
+            </span>
+          ) : (
+            <span className="row" style={{ gap: 4, alignItems: "flex-start" }}>
+              <button
+                className="text-btn"
+                onClick={() => setEditing((v) => !v)}
+                aria-expanded={editing}
+                aria-label="Edit this assignment"
+              >
+                Edit
+              </button>
+              <button
+                className="text-btn danger"
+                onClick={() => setConfirming(true)}
+                disabled={busy}
+                aria-label="Delete"
+              >
+                Delete
+              </button>
+            </span>
+          ))}
       </div>
     </div>
   );
@@ -1104,6 +1138,7 @@ function SubmittedTake({
   const [mark, setMark] = useState("");
   const [why, setWhy] = useState("");
   const [saving, setSaving] = useState(false);
+  const tf = useTf();
   // Held in a ref as well so unmount can revoke it without reading state.
   const urlRef = useRef<string | null>(null);
   const overridden = take.override_score != null;
@@ -1172,7 +1207,7 @@ function SubmittedTake({
         <span className="hint" style={{ margin: 0 }}>
           {[
             showPiece && take.piece_title,
-            take.notes_total ? `${take.notes_hit ?? 0}/${take.notes_total} notes` : null,
+            take.notes_total ? tf("{hit}/{total} notes", { hit: take.notes_hit ?? 0, total: take.notes_total }) : null,
             timeAgo(take.submitted_at),
           ]
             .filter(Boolean)
@@ -1308,17 +1343,27 @@ function ProgressPanel({
                   {s.user.display_name}
                 </span>
                 <span className="post-handle mono">
-                  {takes.length > 0
-                    ? `Turned in ${takes.length} take${takes.length > 1 ? "s" : ""} · best ${Math.round(
-                        s.submitted_best ?? 0,
-                      )}`
+                  {takes.length > 1
+                    ? tf("Turned in {n} takes · best {best}", {
+                        n: takes.length,
+                        best: Math.round(s.submitted_best ?? 0),
+                      })
+                    : takes.length === 1
+                      ? tf("Turned in 1 take · best {best}", {
+                          best: Math.round(s.submitted_best ?? 0),
+                        })
                     : s.verified
-                      ? `Practising — played ${s.attempts}×, best ${Math.round(s.best_score ?? 0)}`
+                      ? tf("Practising — played {n}×, best {best}", {
+                          n: s.attempts,
+                          best: Math.round(s.best_score ?? 0),
+                        })
                       : s.practice_seconds
                         ? // A PDF part: nothing graded it, so time played IS the
                           // progress. Without this the row reads "Not started"
                           // for a student who has been working at it all week.
-                          `Practising — ${formatMinutes(Math.round(s.practice_seconds / 60))}`
+                          tf("Practising — {time}", {
+                            time: formatMinutes(Math.round(s.practice_seconds / 60)),
+                          })
                         : s.done
                           ? "Marked done"
                           : "Not started"}
@@ -1334,7 +1379,9 @@ function ProgressPanel({
                     borderColor: "transparent",
                   }}
                 >
-                  {total > 1 ? `✓ ${s.pieces_played ?? 0}/${total} pieces` : "✓ Turned in"}
+                  {total > 1
+                    ? tf("✓ {n}/{total} pieces", { n: s.pieces_played ?? 0, total })
+                    : "✓ Turned in"}
                 </span>
               ) : s.verified ? (
                 <span className="chip">Practising</span>
@@ -1349,7 +1396,7 @@ function ProgressPanel({
                 {/* Unanswered work is called out, so the roster says who's owed a
                     reply rather than making the teacher remember. */}
                 {s.comment_count
-                  ? `Feedback (${s.comment_count})`
+                  ? tf("Feedback ({n})", { n: s.comment_count })
                   : takes.length > 0
                     ? "Reply"
                     : "Feedback"}

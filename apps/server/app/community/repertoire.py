@@ -17,8 +17,9 @@ def get_repertoire(
 
     Sign-in-only for the same reason get_profile is: the list names the pieces a
     child is practising, and answering 404 for an unknown handle made the open
-    route a username oracle besides."""
-    target = _user_or_404(conn, username)
+    route a username oracle besides. Resolved like the profile: a child awaiting
+    consent is 404 outside their classes, a blocker is 404 to whom they blocked."""
+    target = _visible_user_or_404(conn, username, user)
     rows = conn.execute(
         "SELECT * FROM repertoire WHERE user_id = ? ORDER BY id DESC", (target["id"],)
     ).fetchall()

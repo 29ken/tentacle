@@ -139,7 +139,7 @@ export function LibraryDetail({
     if (cached) setRepId(cached.id);
     let live = true;
     void community
-      .repertoire(username)
+      .repertoire(username, token)
       .then((r) => {
         if (!live) return;
         const hit = r.repertoire.find(match);

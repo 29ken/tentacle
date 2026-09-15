@@ -81,6 +81,11 @@ def edit_me(
         content_filter.assert_clean(fields["display_name"], field="display name")
     if "bio" in fields:
         content_filter.assert_clean(fields["bio"], field="bio")
+    # The instrument sits in the same byline as the name — every roster, board,
+    # comment author and studio occupant carries it — and the app's picker is
+    # client-side only: a direct PATCH can put anything in a 40-character string.
+    if "instrument" in fields:
+        content_filter.assert_clean(fields["instrument"], field="instrument")
     if "avatar" in fields and fields["avatar"] and not fields["avatar"].startswith("data:image/"):
         raise HTTPException(status_code=400, detail="avatar must be an image data URL")
     # Featured badges are a JSON list, not a plain text column, and must be a subset
@@ -137,8 +142,19 @@ def update_practice_minutes(
     """Upsert the device's recent per-day practised minutes (keep the MAX per day).
     Returns the fresh lifetime total so the client can update the profile."""
     now = cdb.utcnow_iso()
+    # A key has to be a real calendar day inside the span a device can honestly
+    # hold: the regex alone let "2026-13-45" and "2099-12-31" through, and a row
+    # dated ahead sat inside EVERY week's window until its date passed — a
+    # pupil's iPad set a year ahead for an afternoon topped the class board for a
+    # year, and because the upsert keeps the MAX nothing the device later sent
+    # could lower it. Skipped rather than refused, like a malformed key.
+    ceiling = cdb.day_ceiling()
     for day, mins in list(update.minutes.items())[:MAX_SYNC_DAYS]:
-        if not _DAY_RE.match(day):
+        if not _DAY_RE.match(day) or not cdb.DAY_FLOOR <= day <= ceiling:
+            continue
+        try:
+            date.fromisoformat(day)
+        except ValueError:
             continue
         try:
             m = max(0, min(int(mins), MAX_DAY_MINUTES))
@@ -152,7 +168,8 @@ def update_practice_minutes(
             (user["id"], day, m, now),
         )
     total = conn.execute(
-        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (user["id"],)
+        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ? AND day <= ?",
+        (user["id"], ceiling),
     ).fetchone()[0]
     return {"total_minutes": total}
 
@@ -180,13 +197,19 @@ def read_practice_minutes(
     tail — enough for the today/week views without shipping years of buckets.
     Ordered by day so the newest rows survive the cap.
     """
+    # Bounded above at the day ceiling on both reads: a row dated ahead was
+    # written before the write path refused such keys, and handing it back here
+    # would put the skewed day into a fresh device's buckets — and its minutes into
+    # the lifetime clock — until its date came round.
+    ceiling = cdb.day_ceiling()
     rows = conn.execute(
         "SELECT day, minutes FROM practice_minutes WHERE user_id = ? AND minutes > 0 "
-        "ORDER BY day DESC LIMIT ?",
-        (user["id"], days),
+        "AND day <= ? ORDER BY day DESC LIMIT ?",
+        (user["id"], ceiling, days),
     ).fetchall()
     total = conn.execute(
-        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ?", (user["id"],)
+        "SELECT COALESCE(SUM(minutes), 0) FROM practice_minutes WHERE user_id = ? AND day <= ?",
+        (user["id"], ceiling),
     ).fetchone()[0]
     return {"minutes": {r["day"]: r["minutes"] for r in rows}, "total_minutes": total}
 
@@ -212,9 +235,22 @@ def leaderboard(
     their class's own board (``class_leaderboard``), never a public ranking."""
     where = ["pm.minutes > 0", "u.consent_status = 'granted'"]
     params: list = []
+    # Neither side of a block is ranked in front of the other: the global board
+    # otherwise showed a blocked viewer the blocker's name, face and minutes every
+    # week (the friends scope is follow-based, and a block severs the follows).
+    where.append(
+        "u.id NOT IN (SELECT blocked_id FROM user_blocks WHERE blocker_id = ? "
+        "UNION SELECT blocker_id FROM user_blocks WHERE blocked_id = ?)"
+    )
+    params.extend([user["id"], user["id"]])
     if window == "week":
         where.append("pm.day >= ?")
         params.append(cdb.week_start(start))  # Monday → today, not a rolling 7 days
+    # Either window stops where any device honestly can: rows written ahead before
+    # the write path refused such keys would otherwise count in every week, and in
+    # the lifetime ranking from the day they were written.
+    where.append("pm.day <= ?")
+    params.append(cdb.day_ceiling())
     if scope == "friends":
         where.append(
             "pm.user_id IN "

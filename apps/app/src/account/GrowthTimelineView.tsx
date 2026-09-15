@@ -303,16 +303,16 @@ export function GrowthTimelineView() {
   // profile. Failures are silent — a missing strand shouldn't blank the screen.
   useEffect(() => {
     const username = user?.username;
-    if (!username) return;
+    if (!username || !token) return;
     let live = true;
     community
-      .repertoire(username)
+      .repertoire(username, token)
       .then((r) => live && setRepertoire(r.repertoire ?? []))
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [user?.username]);
+  }, [user?.username, token]);
 
   const now = useMemo(() => new Date(), []);
   const timeline = useMemo(() => buildTimeline(sessions ?? []), [sessions]);

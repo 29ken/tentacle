@@ -137,9 +137,9 @@ def _seed_side_stores(uid: int, store: dict) -> None:
         scconn.commit()
 
 
-def _count(connect, table: str, uid: int) -> int:
+def _count(connect, table: str, uid, key: str = "user_id") -> int:
     with closing(connect()) as conn:
-        row = conn.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE user_id = ?", (uid,)).fetchone()
+        row = conn.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE {key} = ?", (uid,)).fetchone()
         return int(row["n"])
 
 
@@ -158,17 +158,118 @@ def test_delete_account_empties_every_side_store(client, store):
     assert _count(lessons_db.connect, "lesson_jobs", uid) == 1
     assert _count(marksdb.connect, "user_marks", uid) == 1
     assert store
+    # The funnel read-model is a snapshot; put this account in it, the way an owner's
+    # funnel poll would have, so the erase has something to leave behind.
+    with closing(analytics_db.connect()) as aconn:
+        analytics_db.refresh_event_firsts(aconn)
+        assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 1
 
     assert client.delete("/community/me", headers=auth).status_code == 200
 
     assert _count(student_store.connect, "student_sessions", uid) == 0
     assert _count(student_store.connect, "student_skill_state", uid) == 0
     assert _count(analytics_db.connect, "events", uid) == 0
+    assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 0, (
+        "the account's first-seen timestamps survived in the funnel snapshot"
+    )
     assert _count(lessons_db.connect, "lesson_jobs", uid) == 0, "lesson transcripts survived"
     assert _count(marksdb.connect, "user_marks", uid) == 0
     assert _count(shelfdb.connect, "user_shelf", uid) == 0
     assert _count(scans.connect, "user_scan_files", uid) == 0
     assert store == {}, "the scan PDFs are still in the bucket"
+
+
+def test_a_flush_that_lands_mid_erase_is_not_attributed_to_the_deleted_id(client, store, monkeypatch):
+    """The analytics erase ran second, and the users row — whose cascade is what kills
+    the sessions — last, committed after the handler returned. For the whole multi-
+    store erase in between the bearer token still resolved, so the app's timed
+    analytics flush landing then was stored attributed to the id, after the erase
+    that was supposed to clear it, with nothing ever erasing it again."""
+    from app.analytics import db as analytics_db
+    from app.community import auth as auth_api
+
+    auth, user = register(client)
+    uid = _uid(user["username"])
+    _seed_side_stores(uid, store)
+
+    real_erase = auth_api._erase_library_data
+
+    def flush_then_erase(the_uid: int) -> None:
+        # A batch arriving while the S3 deletes are in progress, with the token the
+        # app still holds.
+        r = client.post(
+            "/analytics/events",
+            json={"events": [{"name": "feature_opened", "session_id": "s1"}]},
+            headers=auth,
+        )
+        assert r.status_code == 200, r.text
+        real_erase(the_uid)
+
+    monkeypatch.setattr(auth_api, "_erase_library_data", flush_then_erase)
+    assert client.delete("/community/me", headers=auth).status_code == 200
+    assert _count(analytics_db.connect, "events", uid) == 0
+
+
+def test_delete_account_erases_analytics_without_the_store_s_own_erase(client, store, monkeypatch):
+    """The analytics erase must not hinge on a symbol another branch supplies.
+
+    The call site and analytics_db.erase_user land from different sections, and the
+    analytics block is wrapped in a swallow-everything except so a side store can never
+    block the deletion. Put together, an image built while only this side is on main
+    would raise AttributeError inside that except — logged, 200 returned, and NOT ONE
+    analytics row deleted, which is worse than the bare DELETE it replaced. Until both
+    are on main the call site has to do the whole erase itself when the store cannot.
+    """
+    from app.analytics import db as analytics_db
+
+    auth, user = register(client)
+    uid = _uid(user["username"])
+    _seed_side_stores(uid, store)
+    with closing(analytics_db.connect()) as aconn:
+        analytics_db.refresh_event_firsts(aconn)
+    assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 1
+
+    monkeypatch.delattr(analytics_db, "erase_user", raising=False)
+    assert client.delete("/community/me", headers=auth).status_code == 200
+
+    assert _count(analytics_db.connect, "events", uid) == 0, "the erase became a logged no-op"
+    assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 0
+
+
+def test_delete_account_keeps_the_bridged_refresh_without_the_index(client, store, monkeypatch):
+    """The call site's own erase must hold on a database without the refresh index.
+
+    The store that has no erase_user is the one whose refresh_event_firsts, refused the
+    concurrent form for want of uq_event_firsts_actor_name, falls back to a plain
+    REFRESH inside the connection's open transaction and returns without committing —
+    and the call site closes that connection next, which rolls the recompute back. So
+    the bridge is exercised against that shape of refresh, not the current one: the
+    index dropped, the store's refresh replaced by the plain form as it stood, and the
+    view read back afterwards on a fresh connection.
+    """
+    from app.analytics import db as analytics_db
+
+    auth, user = register(client)
+    uid = _uid(user["username"])
+    _seed_side_stores(uid, store)
+    with closing(analytics_db.connect()) as aconn:
+        analytics_db.refresh_event_firsts(aconn)
+        aconn.execute("DROP INDEX uq_event_firsts_actor_name")
+        aconn.commit()
+    assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 1
+
+    monkeypatch.delattr(analytics_db, "erase_user", raising=False)
+    monkeypatch.setattr(
+        analytics_db,
+        "refresh_event_firsts",
+        lambda conn: conn.execute("REFRESH MATERIALIZED VIEW event_firsts"),
+    )
+    assert client.delete("/community/me", headers=auth).status_code == 200
+
+    assert _count(analytics_db.connect, "events", uid) == 0
+    assert _count(analytics_db.connect, "event_firsts", f"u:{uid}", key="actor") == 0, (
+        "the bridged refresh was rolled back with the connection"
+    )
 
 
 def test_delete_account_leaves_other_accounts_alone(client, store):

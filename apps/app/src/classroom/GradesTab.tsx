@@ -6,6 +6,7 @@
  * its panel; the student column stays put.
  */
 import { community, type ClassGrades, type GradebookCell } from "../api/community.ts";
+import { useLocale, useTf } from "../i18n.ts";
 import { useCachedResource } from "../state/resourceCache.ts";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { gradebookCsv } from "./gradebookCsv.ts";
@@ -16,8 +17,6 @@ import {
   classGradesKey,
   useSavedCopy,
 } from "./shared.tsx";
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export function GradesTab({
   token,
@@ -38,12 +37,14 @@ export function GradesTab({
   );
   const book = grades.data;
   const savedCopy = useSavedCopy(grades.error, book !== undefined);
+  const tf = useTf();
+  const locale = useLocale((s) => s.locale);
 
   if (!book) {
     return (
       <div className="panel">
         {grades.error ? (
-          <OfflineEmptyNote what="this gradebook" />
+          <OfflineEmptyNote what={tf("this gradebook", {})} />
         ) : (
           <p className="hint" style={{ margin: 0 }}>
             Loading…
@@ -66,11 +67,13 @@ export function GradesTab({
 
   // In a matrix header the date is what sets the column's width, so it goes in
   // short ("Aug 4") and the full one stays on the header's tooltip. Elsewhere in
-  // the class there's room to print the ISO date in full.
+  // the class there's room to print the ISO date in full. Spelled by the locale,
+  // not an English month table: a string built here is final text the translator
+  // never sees, so "Aug 4" stayed "Aug 4" in a Korean gradebook.
   const shortDue = (iso: string) => {
     const [y, m, d] = iso.split("-").map(Number);
     if (!y || !m || !d) return iso;
-    return `${MONTHS[m - 1]} ${d}`;
+    return new Date(y, m - 1, d).toLocaleDateString(locale, { month: "short", day: "numeric" });
   };
 
   const cellText = (cell: GradebookCell, requiresRecording: boolean) => {
@@ -118,8 +121,15 @@ export function GradesTab({
                 Student
               </th>
               {book.assignments.map((a) => (
-                <th key={a.id} scope="col" title={a.due_at ? `${a.title} · due ${a.due_at}` : a.title}>
-                  <span className="gradebook-assignment">{a.title}</span>
+                <th
+                  key={a.id}
+                  scope="col"
+                  translate="no"
+                  title={a.due_at ? tf("{title} · due {date}", { title: a.title, date: a.due_at }) : a.title}
+                >
+                  <span className="gradebook-assignment" translate="no">
+                    {a.title}
+                  </span>
                   {a.due_at && <span className="hint gradebook-due">Due {shortDue(a.due_at)}</span>}
                 </th>
               ))}
@@ -138,14 +148,21 @@ export function GradesTab({
           <tbody>
             {book.students.map((s) => (
               <tr key={s.user.username}>
-                <th className="gradebook-student" scope="row" title={s.user.display_name}>
+                <th
+                  className="gradebook-student"
+                  scope="row"
+                  translate="no"
+                  title={s.user.display_name}
+                >
                   <span className="gradebook-name">
                     <ClassAvatar name={s.user.display_name} size={24} url={s.user.avatar} />
                     <span className="gradebook-name-text">
                       {/* Held inside the pinned column — a long name used to run
                           straight across the grades beside it, and floated on
                           top of them once the matrix was scrolled. */}
-                      <span className="post-display gradebook-name-line">{s.user.display_name}</span>
+                      <span className="post-display gradebook-name-line" translate="no">
+                        {s.user.display_name}
+                      </span>
                       {s.average != null && (
                         <span className="hint gradebook-due">avg {Math.round(s.average)}</span>
                       )}
@@ -163,9 +180,9 @@ export function GradesTab({
                       // need explaining.
                       title={[
                         cell.overridden && cell.engine_score != null
-                          ? `Marked by hand — the engine gave ${Math.round(cell.engine_score)}`
+                          ? tf("Marked by hand — the engine gave {n}", { n: Math.round(cell.engine_score) })
                           : null,
-                        cell.late ? "Turned in late" : null,
+                        cell.late ? tf("Turned in late", {}) : null,
                       ]
                         .filter(Boolean)
                         .join(" · ")}

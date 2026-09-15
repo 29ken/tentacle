@@ -12,6 +12,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { community, type ClassroomDetail, type ClassroomSummary } from "../api/community.ts";
+import { useTf } from "../i18n.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { dropCacheDeep, useCachedResource } from "../state/resourceCache.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
@@ -78,6 +79,7 @@ export function ClassroomsTab({
   const canCreate = role !== "student";
 
   const [adding, setAdding] = useState(false);
+  const tf = useTf();
 
   return (
     <>
@@ -88,7 +90,7 @@ export function ClassroomsTab({
         {classes.data === undefined && (
           <div className="panel">
             {classes.error ? (
-              <OfflineEmptyNote what="your classes" />
+              <OfflineEmptyNote what={tf("your classes", {})} />
             ) : (
               <p className="hint" style={{ margin: 0 }}>
                 Loading…

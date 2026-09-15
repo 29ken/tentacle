@@ -83,7 +83,7 @@ export function ProfileView({
     const posts = useFeedEnabled.getState().enabled
       ? await community.userPosts(username, token).then((r) => r.posts, () => [])
       : [];
-    const repertoire = await community.repertoire(username).then((r) => r.repertoire, () => []);
+    const repertoire = await community.repertoire(username, token).then((r) => r.repertoire, () => []);
     return { profile, posts, repertoire };
   });
 
@@ -183,8 +183,12 @@ export function ProfileView({
         <div className="profile-head">
           <Avatar name={profile.display_name} size={56} url={profile.avatar} />
           <div className="post-names">
-            <span className="profile-name">{profile.display_name}</span>
-            <span className="post-handle mono">@{profile.username}</span>
+            <span className="profile-name" translate="no">
+              {profile.display_name}
+            </span>
+            <span className="post-handle mono" translate="no">
+              @{profile.username}
+            </span>
             {profile.instrument && (
               <span className="profile-instruments">
                 {splitInstruments(profile.instrument).map((name) => (
@@ -314,6 +318,7 @@ function FollowListView({
   onBack: () => void;
   onOpenUser: (username: string) => void;
 }) {
+  const tf = useTf();
   // Cached + keyed by handle so reopening the same list (or pulling back to it)
   // paints instantly, mirroring the rest of Community's resource caching.
   const { data, error, setData, refresh } = useCachedResource<Profile[]>(
@@ -339,7 +344,7 @@ function FollowListView({
         </button>
         <div className="row">
           <strong>{title}</strong>
-          <span className="hint mono" style={{ margin: 0 }}>
+          <span className="hint mono" style={{ margin: 0 }} translate="no">
             @{username}
           </span>
         </div>
@@ -349,8 +354,12 @@ function FollowListView({
             <button className="post-author" onClick={() => onOpenUser(u.username)}>
               <Avatar name={u.display_name} size={36} url={u.avatar} />
               <span className="post-names">
-                <span className="post-display">{u.display_name}</span>
-                <span className="post-handle mono">@{u.username}</span>
+                <span className="post-display" translate="no">
+                  {u.display_name}
+                </span>
+                <span className="post-handle mono" translate="no">
+                  @{u.username}
+                </span>
               </span>
             </button>
             {!u.is_me && <FollowButton token={token} profile={u} onChanged={patch} />}
@@ -359,8 +368,8 @@ function FollowListView({
         {users.length === 0 && !error && (
           <p className="hint" style={{ margin: 0 }}>
             {kind === "followers"
-              ? `${displayName} has no followers yet.`
-              : `${displayName} isn't following anyone yet.`}
+              ? tf("{name} has no followers yet.", { name: displayName })
+              : tf("{name} isn't following anyone yet.", { name: displayName })}
           </p>
         )}
       </div>
@@ -983,7 +992,9 @@ function ProfileRepertoire({
                 onClick={() => onOpen(item)}
                 aria-label={tf("Open sheet music for {title}", { title: item.title })}
               >
-                <span className="repertoire-title">{item.title}</span>
+                <span className="repertoire-title" translate="no">
+                  {item.title}
+                </span>
                 {(item.composer || item.instrument) && (
                   <span className="repertoire-sub">
                     {[item.composer, item.instrument].filter(Boolean).join(" · ")}
