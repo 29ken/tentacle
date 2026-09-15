@@ -10,11 +10,12 @@
  *
  * So: parse every .tsx under src/, collect the strings the translator will look
  * up, and require every locale to have an entry. The rule is deliberately narrow
- * — only literals written directly in JSX, which is where the translator's
- * exact-match lookup is guaranteed to land. Strings assembled at runtime, and the
- * label tables in plain .ts modules, are not checked here; a dictionary entry for
- * one of those is welcome but not enforced, which is why this file never fails on
- * an entry that no longer appears in the JSX.
+ * — literals written directly in JSX, plus the ones a screen sets into state and
+ * renders whole, which is where the translator's exact-match lookup is
+ * guaranteed to land. Strings assembled at runtime, and the label tables in
+ * plain .ts modules, are not checked here; a dictionary entry for one of those
+ * is welcome but not enforced, which is why this file never fails on an entry
+ * that no longer appears in the JSX.
  *
  * It does keep count of entries that appear NOWHERE — not in the JSX, not in any
  * .ts module, not in the server's Python — because those only ever grow: a string
@@ -279,8 +280,102 @@ function rendered(): Map<string, string[]> {
       ts.forEachChild(node, visit);
     };
     visit(src);
+    // A message set through state and rendered as `{error}` is a text node too;
+    // the walk above cannot see it because the literal sits in a call.
+    for (const [literal, node] of stateMessages(src)) add(literal, file, node, src);
   }
   return found;
+}
+
+/**
+ * The identifiers an expression can render whole, walking the same operators
+ * literalLeaves does: `{error}`, `{error ?? hint}`, `{busy && error}` each put the
+ * value on screen as its own text node, while `{phase === "idle" && …}` only
+ * compares it.
+ */
+function renderedNames(e: ts.Expression): string[] {
+  if (ts.isIdentifier(e)) return [e.text];
+  if (ts.isParenthesizedExpression(e)) return renderedNames(e.expression);
+  if (ts.isConditionalExpression(e)) return [...renderedNames(e.whenTrue), ...renderedNames(e.whenFalse)];
+  if (ts.isBinaryExpression(e)) {
+    const op = e.operatorToken.kind;
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+      return [...renderedNames(e.left), ...renderedNames(e.right)];
+    }
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return renderedNames(e.right);
+  }
+  return [];
+}
+
+/**
+ * The messages a screen sets into state and later renders whole.
+ *
+ * `setLoadError("This part has no playable notes (rests only).")` on one side of
+ * a component and `{loadError}` on the other: the string reaches the DOM as its
+ * own text node and the translator looks it up exactly as it would a literal
+ * written in the JSX — but the JSX scan never sees it, since the literal is a
+ * call argument and the child is an identifier. That is how the rests-only
+ * message went English in every locale when its wording changed, and how the
+ * prune, finding nothing that rendered the old wording, was right to drop the
+ * entry. So pair each `const [value, setValue] = useState(…)` with its setter:
+ * a whole literal handed to the setter, in a file where the value renders whole
+ * as a child, is a key the dictionaries have to carry.
+ */
+function stateMessages(src: ts.SourceFile): Map<string, ts.Node> {
+  const setters = new Map<string, string>();
+  const find = (n: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(n) &&
+      ts.isArrayBindingPattern(n.name) &&
+      n.initializer &&
+      ts.isCallExpression(n.initializer) &&
+      ts.isIdentifier(n.initializer.expression) &&
+      n.initializer.expression.text === "useState"
+    ) {
+      const [value, setter] = n.name.elements;
+      if (
+        value &&
+        setter &&
+        ts.isBindingElement(value) &&
+        ts.isBindingElement(setter) &&
+        ts.isIdentifier(value.name) &&
+        ts.isIdentifier(setter.name)
+      ) {
+        setters.set(setter.name.text, value.name.text);
+      }
+    }
+    ts.forEachChild(n, find);
+  };
+  find(src);
+  const out = new Map<string, ts.Node>();
+  if (!setters.size) return out;
+  const shown = new Set<string>();
+  const set: { literal: string; node: ts.Node; value: string }[] = [];
+  const visit = (n: ts.Node): void => {
+    if (
+      ts.isJsxExpression(n) &&
+      n.expression &&
+      n.parent &&
+      (ts.isJsxElement(n.parent) || ts.isJsxFragment(n.parent)) &&
+      !inSkippedSubtree(n, src)
+    ) {
+      for (const name of renderedNames(n.expression)) shown.add(name);
+    } else if (
+      ts.isCallExpression(n) &&
+      ts.isIdentifier(n.expression) &&
+      setters.has(n.expression.text) &&
+      n.arguments.length === 1
+    ) {
+      const value = setters.get(n.expression.text)!;
+      for (const lit of literalLeaves(n.arguments[0])) set.push({ literal: lit.text, node: n, value });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(src);
+  for (const { literal, node, value } of set) {
+    if (shown.has(value) && !out.has(literal)) out.set(literal, node);
+  }
+  return out;
 }
 
 describe("literalLeaves", () => {
@@ -453,6 +548,52 @@ describe("a count and its unit are one phrase", () => {
     // moved to tf() could slide back to a template and still fit under it, so
     // the number has to move in the same change as the screen, either way.
     expect(found.template.length).toBeLessThanOrEqual(15);
+  });
+});
+
+describe("stateMessages", () => {
+  const messages = (code: string) => {
+    const src = ts.createSourceFile("x.tsx", code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    return [...stateMessages(src).keys()];
+  };
+
+  it("finds a message set into state and rendered as its own text node", () => {
+    // The rests-only load error, in the shape live/PlayAlong.tsx gives it: the
+    // literal is a setter argument, the text node an identifier, and the JSX walk
+    // sees neither.
+    expect(
+      messages(`
+        const [loadError, setLoadError] = useState<string | null>(null);
+        useEffect(() => { if (bad) setLoadError("This part has no playable notes (rests only)."); });
+        return <p>{loadError}</p>;
+      `),
+    ).toEqual(["This part has no playable notes (rests only)."]);
+    expect(
+      messages(`
+        const [err, setErr] = useState<string | null>(null);
+        const go = () => setErr(offline ? "You're offline." : "Couldn't save.");
+        return <p>{busy && (err ?? hint)}</p>;
+      `),
+    ).toEqual(["You're offline.", "Couldn't save."]);
+  });
+
+  it("leaves a state value that is only ever compared, or built at runtime", () => {
+    // "idle" is a phase, not a message: nothing renders it. And a message the
+    // setter assembles is no more a key here than it would be in the JSX.
+    expect(
+      messages(`
+        const [phase, setPhase] = useState("idle");
+        setPhase("idle");
+        return <p>{phase === "idle" && "Ready"}</p>;
+      `),
+    ).toEqual([]);
+    expect(
+      messages(`
+        const [err, setErr] = useState<string | null>(null);
+        setErr("Couldn't open " + name);
+        return <p>{err}</p>;
+      `),
+    ).toEqual([]);
   });
 });
 
