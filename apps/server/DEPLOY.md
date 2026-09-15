@@ -213,6 +213,8 @@ or re-defaulted without this page moving with it.
 | `TENTACLE_STUDENT_BURST_PER_MIN` / `TENTACLE_STUDENT_SESSIONS_PER_HOUR` | per-account brake on practice-session ingest, which recomputes the whole skill model; `0` disables a window | `120` / `600` |
 | `TENTACLE_STUDENT_REC_BURST_PER_MIN` / `TENTACLE_STUDENT_RECS_PER_HOUR` | the same brake on recommendation status changes, which run the same recompute | `30` / `300` |
 | `TENTACLE_STUDENT_REBUILD_BURST_PER_MIN` / `TENTACLE_STUDENT_REBUILDS_PER_HOUR` | the same brake on `POST /student/rebuild`, the whole-log replay — heavier than either of the two above | `2` / `6` |
+| `TENTACLE_RESEND_MAX_ACCOUNT` | per-account hourly backstop on verification-code resends (the per-source brake is separate) | `60` |
+| `TENTACLE_USERNAME_CHECK_MAX` | hourly brake on `/username-available`, per source address when anonymous and per account when signed in | `120` |
 | `TENTACLE_IMPORT_SCORE_WORKERS` / `TENTACLE_IMPORT_SCORE_WAIT_S` | how many `/library/import` difficulty parses (music21) may run at once, and how long a request waits for a slot before it is refused | `1` / `15` |
 | `TENTACLE_IMPORT_BURST_PER_MIN` / `TENTACLE_IMPORT_MAX_PER_HOUR` | per-account brake on `/library/import` | `20` / `200` |
 | `TENTACLE_IMPORT_TIMELINE_MEMO` | how many imported scores' parsed timelines `/notes` keeps memoised by content hash | `16` |
