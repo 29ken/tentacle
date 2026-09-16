@@ -22,7 +22,13 @@ import {
   type ProgressiveRender,
 } from "../ui/osmdView.ts";
 import { beatAtPoint } from "../ui/osmdGeom.ts";
-import { describeCents, describeConfidence, describeGesture, describeTiming } from "./noteDetail.ts";
+import {
+  describeCents,
+  describeConfidence,
+  describeGesture,
+  describeTiming,
+  spokenNoteLabel,
+} from "./noteDetail.ts";
 import { ShareIcon } from "../ui/icons.tsx";
 import { fileStem, shareOrSaveFile } from "../ui/share.ts";
 import { annotatedScoreToPng } from "./exportScore.ts";
@@ -456,7 +462,7 @@ function NoteDetailPopup({
       className={`note-popup${sel.flip ? " below" : ""}`}
       style={{ left: sel.left, top: sel.top }}
       role="dialog"
-      aria-label={tf("{note} — {grade}", { note: res.pitch_name, grade: tf(res.grade, {}) })}
+      aria-label={spokenNoteLabel(tf, res.pitch_name, res.grade)}
       onClick={(e) => e.stopPropagation()}
     >
       <button

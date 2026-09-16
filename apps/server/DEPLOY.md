@@ -169,6 +169,7 @@ or re-defaulted without this page moving with it.
 | `TENTACLE_PITCH_ENGINE` | the pitch detector `/analyze` grades with: `yin` (the default), `swiftf0` (SwiftF0 if its package is installed, else YIN with a warning) or `auto` (the same, silently). Anything else falls back to `yin` — there is no other engine; pYIN and CREPE were dropped and survive only as bench baselines | `yin` |
 | `TENTACLE_ANALYTICS_MAX_PER_HOUR` | per-IP budget for `/analytics/events` | `600` |
 | `TENTACLE_ANALYTICS_BODY_BYTES` | ingress ceiling for the unauthenticated `/analytics/events` body. Its batch cap and per-IP budget both run *after* the body is parsed, so this is what actually bounds the work | 1 MB |
+| `TENTACLE_JSON_BODY_BYTES` | ingress ceiling for every JSON request body — read and parsed in full before any model check, so this, not `TENTACLE_MAX_BODY_MB`, is what bounds a JSON route; the multipart uploads keep the global ceiling | 256 KB (`256 * 1024`) |
 | `TENTACLE_IDEMPOTENCY_MAX_BYTES` | ceiling on the total response bytes the idempotency cache holds. The entry-count cap is not a memory bound: 10,000 × 1 MiB is a 10 GiB ceiling on a 2 GB task | 64 MB |
 | `TENTACLE_ANALYTICS_ADMIN_TOKEN` | opens the analytics read endpoints; empty ⇒ they stay shut | — |
 | `TENTACLE_RL_MAX_KEYS` | size at which the in-memory rate-limit table sweeps expired keys | `10000` |

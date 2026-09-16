@@ -75,7 +75,7 @@ def test_a_body_under_the_ceiling_reaches_the_route_unchanged():
     assert resp.status_code == 400
 
 
-def test_analysis_routes_get_a_tight_ceiling_and_the_rest_the_global_one(monkeypatch):
+def test_analysis_routes_get_a_tight_ceiling_and_the_rest_the_json_default(monkeypatch):
     monkeypatch.setattr(main, "MAX_AUDIO_MB", 30)
     monkeypatch.setattr(main, "MAX_SCORE_MB", 5)
     monkeypatch.setattr(main, "MAX_BODY_MB", 100)
@@ -83,7 +83,96 @@ def test_analysis_routes_get_a_tight_ceiling_and_the_rest_the_global_one(monkeyp
     assert main._body_limit_for("/analyze") == 36 * MB  # the bare mount too
     assert main._body_limit_for("/v1/score/notes") == 6 * MB
     assert main._body_limit_for("/v1/library/import") == 6 * MB
-    assert main._body_limit_for("/v1/lessons/upload") == 100 * MB
+    # A route nobody has named is a JSON route until proven otherwise.
+    assert main._body_limit_for("/v1/no/such/route") == main.JSON_BODY_BYTES
+
+
+def _body_routes() -> list[tuple[str, str, str]]:
+    """Every (method, path, content-type) that accepts a request body, from the
+    OpenAPI schema — which carries the full mounted path, prefixes included, and
+    knows whether the body is JSON or multipart."""
+    out = []
+    for path, methods in main.app.openapi()["paths"].items():
+        if not path.startswith("/v1/"):
+            continue  # the bare mount is the same router again
+        for method, op in methods.items():
+            body = op.get("requestBody")
+            if not body:
+                continue
+            for content_type in body["content"]:
+                out.append((method.upper(), path, content_type))
+    return out
+
+
+def test_no_json_route_rides_the_global_ceiling():
+    """FastAPI reads and json.loads the whole body before the model, the auth
+    dependency or the login brake run, and json.loads is a 10–20x amplifier — so a
+    JSON route on the 100 MB ceiling is a one-request OOM on the 2 GB task, from
+    the unauthenticated login route as easily as any other. The JSON routes were
+    capped one at a time as each was noticed; this pins the inversion: a large
+    ceiling is something an upload route is GIVEN, never something a route falls
+    into.
+    """
+    routes = _body_routes()
+    assert len(routes) > 40  # the enumeration found the app, not an empty schema
+    json_routes = [(m, p) for m, p, ct in routes if ct == "application/json"]
+    upload_routes = [(m, p) for m, p, ct in routes if ct != "application/json"]
+    assert json_routes and upload_routes
+    for method, path in json_routes:
+        limit = main._body_limit_for(path)
+        # Nothing JSON comes within an order of magnitude of the global ceiling…
+        assert limit <= main.MAX_BODY_MB * MB // 10, (method, path, limit)
+        # …and the bare mount is capped identically.
+        assert main._body_limit_for(path[3:]) == limit, (method, path)
+    # The unauthenticated auth routes in particular sit on the small default.
+    for path in ("/v1/community/login", "/v1/community/register", "/v1/community/oauth/google"):
+        assert main._body_limit_for(path) == main.JSON_BODY_BYTES, path
+    # And every upload route was named: none of them fell to the JSON default, which
+    # would refuse every real upload at 256 KB.
+    for method, path in upload_routes:
+        assert main._body_limit_for(path) > main.JSON_BODY_BYTES, (method, path)
+
+
+def test_the_upload_routes_clear_their_own_readers():
+    """Each upload route's ceiling sits just above what its handler reads, so the
+    route's own "too large" message — not the generic ingress one — is what a
+    caller at the quota sees."""
+    from app.community import classroom
+    from app.lessons import api as lessons
+
+    assignment = "/v1/community/classrooms/c1/assignments/a1"
+    assert main._body_limit_for(assignment + "/attachment") == classroom.MAX_ATTACHMENT_BYTES + main._SLACK_BYTES
+    assert main._body_limit_for(assignment + "/submissions") == classroom.MAX_SUBMISSION_BYTES + main._SLACK_BYTES
+    assert main._body_limit_for("/v1/lessons/process") == (lessons.MAX_LESSON_MB + main._BODY_SLACK_MB) * MB
+    # The profile edit is the one JSON body legitimately far above the default: the
+    # avatar travels as a data URL of up to MAX_AVATAR characters.
+    from app.community import _shared
+
+    assert _shared.MAX_AVATAR < main._body_limit_for("/v1/community/me") < main.MAX_BODY_MB * MB
+
+
+def test_a_login_body_over_the_json_ceiling_is_refused_before_it_is_parsed(monkeypatch):
+    """The whole point: the parse never runs. A 2 MB login body used to be read,
+    json.loads'd and handed to pydantic before anything could say no."""
+    import json
+
+    parsed: list[int] = []
+    real_loads = json.loads
+
+    def counting_loads(*a, **k):
+        parsed.append(1)
+        return real_loads(*a, **k)
+
+    monkeypatch.setattr(json, "loads", counting_loads)
+    body = b'{"username":"x","password":"y","z":[' + b"{}," * (300 * 1024) + b"{}]}"
+    assert len(body) > main.JSON_BODY_BYTES
+    with _client() as client:
+        resp = client.post(
+            "/v1/community/login", content=body, headers={"content-type": "application/json"}
+        )
+    assert resp.status_code == 413
+    assert parsed == []  # before resp.json(), which is itself a json.loads
+    assert "too large" in resp.json()["detail"]
 
 
 def test_session_ingest_gets_its_own_ceiling_not_the_global_one():

@@ -533,6 +533,25 @@ def test_imslp_folds_redirects_onto_the_page_they_land_on(monkeypatch):
     assert rows[0]["composer"] == "Sibelius, Jean"
 
 
+def test_imslp_failure_is_a_502_without_server_paths(monkeypatch):
+    """A live provider's failure surfaces its reason, not whatever local path a client
+    library folded into the message."""
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from app.library.providers import imslp as imslp_mod
+
+    def boom(*a, **k):
+        raise RuntimeError("timed out reading /var/tmp/imslp-cache/page.json")
+
+    monkeypatch.setattr(imslp_mod, "fetch_json", boom)
+    with TestClient(main.app) as client:
+        resp = client.get("/library/search", params={"q": "clair", "source": "imslp"})
+    assert resp.status_code == 502
+    detail = resp.json()["detail"]
+    assert "timed out" in detail and "/var/tmp" not in detail
+
+
 def test_imslp_search_endpoint_is_external(monkeypatch):
     from fastapi.testclient import TestClient
 

@@ -45,9 +45,11 @@ from .student.api import (
 )
 from .audio.api import router as audio_router
 from .lessons import jobs as lesson_jobs
+from .lessons import api as lessons_api
 from .lessons.api import router as lessons_router
 from .student import jobs as student_jobs
 from .community import _shared as community_shared
+from .community import classroom
 from .library import marksdb, scanstore, shelfdb
 from .library.api import router as library_router
 from .library.providers import get_provider
@@ -61,7 +63,7 @@ from .scoring import (
     build_analysis,
     build_report,
     clear_decoded_audio_cache,
-    clear_parsed_score_cache,
+    forget_parsed_score,
     clear_pitch_warp_cache,
     detect_onsets,
     leading_silence_ms,
@@ -184,17 +186,32 @@ MAX_AUDIO_MB = int(os.environ.get("TENTACLE_MAX_AUDIO_MB", "30"))
 MAX_SCORE_MB = scorefile.MAX_SCORE_MB
 _read_upload = scorefile.read_upload
 _check_score_payload = scorefile.check_score_payload
+_score_temp_suffix = scorefile.score_temp_suffix
+_public_reason = scorefile.public_reason
 
 # Ingress ceiling on the whole request body — see bodylimit.py. The per-route caps
 # above are applied to an upload Starlette has ALREADY spooled to disk in full; this
 # is what stops a multi-GB multipart from being written at all. Derived from those
-# caps at request time (so tuning or monkeypatching them carries through): the two
-# analysis routes get their uploads plus a little multipart overhead, everything else
-# the global ceiling, which must stay above the largest upload any route reads — the
-# 100 MB scan PUT (library/scanstore.MAX_SCAN_BYTES), not the 80 MB lesson recording.
+# caps at request time (so tuning or monkeypatching them carries through): every
+# upload route gets its own reader's cap plus a little multipart overhead, and every
+# other route — which is to say every JSON route — a small default (JSON_BODY_BYTES).
+# MAX_BODY_MB is the ceiling for a route whose own guard has been switched OFF by
+# configuration (see _json_route_limit); it must stay above the largest upload any
+# route reads — the 100 MB scan PUT (library/scanstore.MAX_SCAN_BYTES), not the 80 MB
+# lesson recording.
 MAX_BODY_MB = int(os.environ.get("TENTACLE_MAX_BODY_MB", "100"))
 _BODY_SLACK_MB = 1  # multipart boundaries + form fields
 _SLACK_BYTES = _BODY_SLACK_MB * 1024 * 1024
+
+# The default ceiling for a JSON body. FastAPI reads and json.loads the whole body
+# BEFORE pydantic sees it — before max_length, before the auth dependency, before the
+# login brake — and json.loads amplifies its input ten to twenty times over in Python
+# objects. Under the old default every JSON route without a cap of its own rode the
+# 100 MB global ceiling, so one unauthenticated POST /community/login carrying 100 MB
+# of `[{},{},…]` after the password was a 1–2 GB allocation on a 2 GB task: the API
+# gone until ECS replaced it, repeatable. The largest legitimate uncapped JSON body is
+# an AssignmentNew with its 12 pieces — a few KB. 256 KB is a hundred times that.
+JSON_BODY_BYTES = int(os.environ.get("TENTACLE_JSON_BODY_BYTES", str(256 * 1024)))
 
 
 # How much bigger the raw request body may be than the string the handler measures.
@@ -241,11 +258,36 @@ def _route_of(path: str) -> str:
 
 
 def _body_limit_for(path: str) -> int:
+    """The ingress ceiling in bytes for a request path.
+
+    The shape of this function is an ALLOWLIST: a route only gets a large ceiling by
+    being named here as an upload route (multipart or a raw body), and everything
+    unnamed falls to the small JSON default at the bottom. It used to be the other way
+    round — JSON routes were named one by one as each was found riding the 100 MB
+    global ceiling, and the forty-odd that had not been found yet still rode it. A
+    new route that uploads a file has to be added here or its uploads are refused at
+    256 KB, which is loud; a new JSON route that is not added here is safe by default,
+    which is the property that matters.
+    """
     route = _route_of(path)
     if route == "/analyze":
         mb = MAX_AUDIO_MB + MAX_SCORE_MB + _BODY_SLACK_MB
     elif route in ("/score/notes", "/library/import"):
         mb = MAX_SCORE_MB + _BODY_SLACK_MB
+    elif route == "/lessons/process":
+        # The lesson recording — up to MAX_LESSON_MB of audio, read in full by the
+        # route before the paid transcription starts.
+        mb = lessons_api.MAX_LESSON_MB + _BODY_SLACK_MB
+    elif route.startswith("/community/classrooms/") and route.endswith("/attachment"):
+        # The teacher's PDF for an assignment (classroom.MAX_ATTACHMENT_BYTES).
+        return classroom.MAX_ATTACHMENT_BYTES + _SLACK_BYTES
+    elif route.startswith("/community/classrooms/") and route.endswith("/submissions"):
+        # A homework take: the recording plus a few small form fields.
+        return classroom.MAX_SUBMISSION_BYTES + _SLACK_BYTES
+    elif route == "/community/me":
+        # The one JSON route with a body far above the default: the profile edit
+        # carries the avatar as a data URL of up to MAX_AVATAR characters.
+        return _json_route_limit(community_shared.MAX_AVATAR)
     elif route == "/student/sessions":
         # The one JSON route with a cap of its own, so it gets it here in bytes.
         # Its Content-Length guard (student.api.bounded_body) only sees a DECLARED
@@ -298,7 +340,10 @@ def _body_limit_for(path: str) -> int:
         # the client can legitimately send, and a hundredth of what it could before.
         return ANALYTICS_BODY_BYTES
     else:
-        mb = MAX_BODY_MB
+        # Everything else carries JSON (or nothing). Refusing here, as the body
+        # streams in, is the only place cheap enough to matter: by the time the
+        # route's pydantic model could say no, FastAPI has already paid for the parse.
+        return JSON_BODY_BYTES
     return mb * 1024 * 1024
 
 # Default per-IP rate limit on the CPU-heavy analysis endpoints. They are
@@ -316,7 +361,7 @@ def _analysis_budget_key(request: Request) -> str:
     return f"analyze:{ratelimit.client_ip(request)}"
 
 
-def _check_analysis_budget(request: Request) -> None:
+def _check_analysis_budget(request: Request, *, pending: int = 0) -> None:
     """429 when one client IP is already past the hourly analysis budget.
 
     Checks only. Spending a slot is ``_spend_analysis_budget``, and the two live in
@@ -326,6 +371,9 @@ def _check_analysis_budget(request: Request) -> None:
     anything — a body FastAPI rejects as invalid, or one the ceiling below refuses as
     too large — so one stale client posting the wrong field name could burn a whole
     school's hourly allowance without the task doing a single note of work.
+
+    ``pending`` closes the gap that split opened: the requests from this address that
+    the middleware has admitted and that have not yet reached their handler's record.
     """
     if ANALYZE_MAX_PER_HOUR <= 0:
         return
@@ -334,6 +382,7 @@ def _check_analysis_budget(request: Request) -> None:
         ANALYZE_MAX_PER_HOUR,
         _RATE_WINDOW_S,
         "Too many analyses from this address — try again later.",
+        pending=pending,
     )
 
 
@@ -372,32 +421,73 @@ class AnalysisBudgetMiddleware:
     It only CHECKS. The slot is spent by the handler (``_spend_analysis_budget``), for
     the reason given there: out here it would also be spent by requests that get no
     further than validation or the body ceiling.
+
+    But it does COUNT what it has admitted. Between this check and the handler's record
+    lies the whole upload — up to 31 MB and its multipart spool, seconds on a phone and
+    as long as the sender likes with a slow-streamed body — and the recorded hits alone
+    know nothing about it. Five hundred simultaneous POSTs from one address all read
+    the same pre-record count, all pass, are all spooled to /tmp and all enter the
+    two-worker heavy pool's queue; the hourly budget is exceeded eightfold in one burst
+    and only afterwards is the address refused. So the check adds the address's
+    in-flight admissions to its recorded hits, and the bound holds for concurrent
+    traffic as it does for sequential. An in-flight admission is released when the
+    request ends however it ends, so a 413 or a 422 still costs nothing lasting.
     """
 
     def __init__(self, app) -> None:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        if (
+        if not (
             scope["type"] == "http"
             and scope.get("method") == "POST"
             and _route_of(scope.get("path", "")) in _ANALYSIS_ROUTES
         ):
-            try:
-                _check_analysis_budget(Request(scope))
-            except HTTPException as exc:
-                # headers, not just the body: ratelimit.check raises with Retry-After,
-                # and answering the refusal here bypasses the exception handler that
-                # would otherwise have copied it onto the response. A limiter with a
-                # one-hour window is the one a client most needs it from.
-                response = JSONResponse(
-                    {"detail": exc.detail},
-                    status_code=exc.status_code,
-                    headers=exc.headers,
-                )
-                await response(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        key = _analysis_budget_key(request)
+        try:
+            _admit_analysis(request, key)
+        except HTTPException as exc:
+            # headers, not just the body: ratelimit.check raises with Retry-After,
+            # and answering the refusal here bypasses the exception handler that
+            # would otherwise have copied it onto the response. A limiter with a
+            # one-hour window is the one a client most needs it from.
+            response = JSONResponse(
+                {"detail": exc.detail},
+                status_code=exc.status_code,
+                headers=exc.headers,
+            )
+            await response(scope, receive, send)
+            return
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _release_analysis(key)
+
+
+# Admissions per address that have passed the middleware's check and not yet finished.
+# Guarded by its own lock, taken OUTSIDE the limiter's: the check and the increment
+# have to be one step, or two requests arriving together both see the count before
+# either has been added to it.
+_inflight: dict[str, int] = {}
+_inflight_lock = threading.Lock()
+
+
+def _admit_analysis(request: Request, key: str) -> None:
+    with _inflight_lock:
+        _check_analysis_budget(request, pending=_inflight.get(key, 0))
+        _inflight[key] = _inflight.get(key, 0) + 1
+
+
+def _release_analysis(key: str) -> None:
+    with _inflight_lock:
+        left = _inflight.get(key, 0) - 1
+        if left > 0:
+            _inflight[key] = left
+        else:
+            _inflight.pop(key, None)
 
 
 def _setup_logging() -> None:
@@ -438,33 +528,66 @@ async def lifespan(_app: FastAPI):
     # the client polls it forever. Reconcile them into an honest "interrupted"
     # so the app can say so and offer a retry. A nonzero count here is paid
     # provider work that a restart threw away, so it's worth seeing in the log.
+    # Same for background rebuild jobs: a rebuild interrupted by a restart is
+    # otherwise stuck "running", and the per-user coalescing would then block that
+    # user from starting a fresh one.
     #
-    # Runs BEFORE the warmup thread starts, and imports nothing: warmup JIT-
-    # compiles through numba, which holds the import machinery while it does, so
-    # a deferred `import` here would block the main thread on the import lock
-    # until numba finished — a startup deadlock. lesson_jobs is imported at the
-    # top of this module (via the lessons router), so there is nothing to defer.
-    try:
-        reclaimed = lesson_jobs.reclaim_orphans()
-        if reclaimed:
-            logging.getLogger("tentacle").warning(
-                "reclaimed %d lesson job(s) interrupted by a restart", reclaimed
-            )
-    except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
-        logging.getLogger("tentacle").exception("lesson job reclaim failed")
+    # On a thread, NOT inline — and that is load-bearing. Each reclaim opens a pooled
+    # connection, and the pool waits the full POOL_TIMEOUT (90 s, sized for an Aurora
+    # wake) for one that is not coming; the two stores are two pools, so a DB that
+    # cannot be reached at boot — a mistyped password on a rotated role, a security
+    # group change, a failover longer than a wake — cost ~180 s here, before `yield`,
+    # i.e. before uvicorn bound the socket. The ECS health check gives up at ~120 s,
+    # kills the task, and the circuit breaker rolls back to an image that boots the
+    # same way: a total outage, including /health, /analyze on built-in pieces and
+    # library search, none of which need Postgres and all of which /health was made
+    # DB-free precisely so they would survive. Off the boot thread, a cold or broken
+    # DB delays job reconciliation instead of the bind.
+    #
+    # The ordering the inline version had for free — reconcile before any NEW job
+    # can be created, since reclaim marks every queued/running row as dead — is kept
+    # by each store's own `_reconcile` lock: create() waits out a reconcile in
+    # progress, so a job submitted in the first seconds after a boot is never swept
+    # up with the orphans and told the server restarted.
+    #
+    # ONE THREAD PER STORE, not both reclaims in sequence on one. A store's lock only
+    # holds creates off while that store's reconcile is running, so a store whose turn
+    # comes second is unguarded for as long as the first one takes — and the lessons
+    # reclaim is long: after its row update it walks the provider ledger over HTTP
+    # (up to a couple of hundred objects at ten seconds each), or sits out a whole
+    # pool timeout when the lessons DB is cold. A rebuild submitted in that window
+    # would be inserted, start running, and then be told the server restarted when
+    # the student sweep finally ran — the exact race the locks were added to close.
+    # On its own thread each reconcile is in its lock within microseconds of the
+    # bind, with nothing lock-free in front of it.
+    #
+    # Started BEFORE the warmup thread and importing nothing: warmup JIT-compiles
+    # through numba, which holds the import machinery while it does, so a deferred
+    # `import` on this path would block on the import lock until numba finished.
+    # lesson_jobs and student_jobs are imported at the top of this module (via their
+    # routers), so there is nothing to defer.
+    def _reclaim_lessons() -> None:
+        try:
+            reclaimed = lesson_jobs.reclaim_orphans()
+            if reclaimed:
+                logging.getLogger("tentacle").warning(
+                    "reclaimed %d lesson job(s) interrupted by a restart", reclaimed
+                )
+        except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
+            logging.getLogger("tentacle").exception("lesson job reclaim failed")
 
-    # Same reconcile for background rebuild jobs: a rebuild interrupted by a
-    # restart is otherwise stuck "running", and the per-user coalescing would
-    # then block that user from starting a fresh one. student_jobs is imported
-    # at the top (via the student router), so there is nothing to defer here.
-    try:
-        reclaimed = student_jobs.reclaim_orphans()
-        if reclaimed:
-            logging.getLogger("tentacle").warning(
-                "reclaimed %d rebuild job(s) interrupted by a restart", reclaimed
-            )
-    except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
-        logging.getLogger("tentacle").exception("rebuild job reclaim failed")
+    def _reclaim_rebuilds() -> None:
+        try:
+            reclaimed = student_jobs.reclaim_orphans()
+            if reclaimed:
+                logging.getLogger("tentacle").warning(
+                    "reclaimed %d rebuild job(s) interrupted by a restart", reclaimed
+                )
+        except Exception:  # noqa: BLE001 - a cold DB must not stop the app booting
+            logging.getLogger("tentacle").exception("rebuild job reclaim failed")
+
+    threading.Thread(target=_reclaim_lessons, name="lesson-job-reclaim", daemon=True).start()
+    threading.Thread(target=_reclaim_rebuilds, name="rebuild-job-reclaim", daemon=True).start()
 
     # Materialise + ingest the built-in First Songs (beginner repertoire) if the
     # catalog doesn't have the current set. Background + best-effort: a boot must
@@ -608,11 +731,24 @@ class _ErrorsAsJson(BaseHTTPMiddleware):
 
 app.add_middleware(_ErrorsAsJson)
 
+# The response headers the app is allowed to READ. The app is always cross-origin to
+# the API (capacitor://localhost against api.jointentacle.com, with no native HTTP
+# plugin in between), and a browser hides every non-safelisted response header from a
+# cross-origin fetch unless the server names it here — `res.headers.get(...)` simply
+# returns null, with no error and nothing in the console. Every consumer of
+# X-Consent-Required keys on that header alone (library/syncHold, api/community's
+# age-gate detection, api/imports), so without this line the consent hold and the
+# birth-year prompt never fired on a device while every TestClient test, which is
+# not subject to CORS filtering, passed. Retry-After and Deprecation are exposed for
+# the same reason: a header nobody can read is not a signal.
+_EXPOSED_HEADERS = ["X-Consent-Required", "Retry-After", "Deprecation"]
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=_EXPOSED_HEADERS,
 )
 
 
@@ -795,8 +931,9 @@ async def score_notes_from_upload(
         # in the process. On the pool it's bounded and timed out like the parse.
         data = _read_upload(score, MAX_SCORE_MB, "score")
         _check_score_payload(data)
-        suffix = Path(score.filename or "").suffix or ".musicxml"
-        fd, tmp = tempfile.mkstemp(suffix=suffix)
+        # The suffix comes from the bytes, never from the client's filename: music21
+        # picks its parser by extension, and only the MusicXML parser is guarded.
+        fd, tmp = tempfile.mkstemp(suffix=_score_temp_suffix(data))
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         try:
@@ -822,11 +959,15 @@ async def score_notes_from_upload(
         except HTTPException:
             raise
         except Exception as e:  # noqa: BLE001 - surface parse failures to the client
-            raise HTTPException(status_code=400, detail=f"could not parse MusicXML: {e}")
+            raise HTTPException(
+                status_code=400,
+                detail=f"could not parse MusicXML: {_public_reason(e, 'score/notes: parse failed')}",
+            )
         finally:
             # This route ONLY ever serves uploads (unique temp path), so the parse memo
-            # can never be reused — drop it rather than pinning tens of MB per request.
-            clear_parsed_score_cache()
+            # can never be reused — drop THIS path's rather than pinning tens of MB per
+            # request, and only this path's, so the warm library scores stay warm.
+            forget_parsed_score(tmp)
             if os.path.exists(tmp):
                 os.remove(tmp)
 
@@ -977,8 +1118,8 @@ def _analyze_impl(
         elif score is not None:
             score_data = _read_upload(score, MAX_SCORE_MB, "score")
             _check_score_payload(score_data)
-            suffix = Path(score.filename or "").suffix or ".musicxml"
-            fd, temp_score_path = tempfile.mkstemp(suffix=suffix)
+            # From the bytes, not the client's filename — see /score/notes.
+            fd, temp_score_path = tempfile.mkstemp(suffix=_score_temp_suffix(score_data))
             with os.fdopen(fd, "wb") as f:
                 f.write(score_data)
             score_path = temp_score_path
@@ -996,7 +1137,10 @@ def _analyze_impl(
             bpm = get_tempo_bpm(score_path)
             expected = parse_score(score_path, annotate_expressive=expressive)
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=400, detail=f"couldn't read that score: {e}")
+            raise HTTPException(
+                status_code=400,
+                detail=f"couldn't read that score: {_public_reason(e, 'analyze: score parse failed')}",
+            )
         # A score with nothing in it reached the pitch warp's max() over an empty
         # list — an opaque 500 for what is a user-input problem. /score/notes already
         # refuses it; grading must too.
@@ -1033,7 +1177,7 @@ def _analyze_impl(
                 problems = audio_quality(graded_path)
             except Exception:  # noqa: BLE001
                 problems = []
-            hint = problems[0] if problems else f"{type(e).__name__}: {e}"
+            hint = problems[0] if problems else f"{type(e).__name__}: {_public_reason(e)}"
             raise HTTPException(status_code=400, detail=f"couldn't read that recording — {hint}")
         # Auto-detect the tempo the player actually used by fitting the score's note
         # grid to the detected onsets, so rhythm/alignment follow their pace (robust
@@ -1093,9 +1237,9 @@ def _analyze_impl(
         clear_pitch_warp_cache()
         # An UPLOADED score parsed to a unique temp path can never be asked for again, but
         # the music21 Score (tens of MB) stayed pinned in the parse memo. Library/built-in
-        # scores are requested again, so only drop the memo when we actually parsed an upload.
+        # scores are requested again, so drop only the upload's own entries.
         if temp_score_path is not None:
-            clear_parsed_score_cache()
+            forget_parsed_score(temp_score_path)
         cleanup = [audio_path, temp_score_path]
         if graded_path and graded_path != audio_path:
             cleanup.append(graded_path)  # the count-in-trimmed copy

@@ -108,13 +108,21 @@ def _prune(key: str, window_s: float, now: float) -> list[float]:
     return hits
 
 
-def check(key: str, max_hits: int, window_s: float, detail: str) -> None:
-    """Raise 429 if ``key`` already has ``max_hits`` hits in the window (no record)."""
+def check(key: str, max_hits: int, window_s: float, detail: str, *, pending: int = 0) -> None:
+    """Raise 429 if ``key`` already has ``max_hits`` hits in the window (no record).
+
+    ``pending`` is how many admissions for this key are in flight but not yet
+    recorded — a caller that checks before the work and records after it (the
+    analysis budget) would otherwise let every concurrent request see the same
+    pre-record count and admit all of them. Counted against the budget as if they
+    were hits; when they alone fill it the retry is the window, since they are about
+    to become hits.
+    """
     now = time.monotonic()
     with _lock:
         hits = _prune(key, window_s, now)
-        if len(hits) >= max_hits:
-            retry = int(window_s - (now - hits[0])) + 1
+        if len(hits) + pending >= max_hits:
+            retry = int(window_s - (now - hits[0])) + 1 if hits else int(window_s) + 1
             raise HTTPException(
                 status_code=429,
                 detail=detail,

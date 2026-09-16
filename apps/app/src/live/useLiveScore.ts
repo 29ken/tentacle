@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { App as CapApp } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
 import { detectAudioRoute } from "../audio/audioRoute.ts";
 import { usePitch, type PitchFrame } from "../pitch/usePitch.ts";
 import { type NoteReading } from "../pitch/notes.ts";
@@ -27,7 +29,7 @@ import {
   type AccompanimentHandle,
   type AccompanimentOptions,
 } from "./accompaniment.ts";
-import { useLatency } from "./useLatency.ts";
+import { latencyForRun, useLatency } from "./useLatency.ts";
 import {
   CARRYOVER_LAG_MS,
   MIN_RHYTHM_COVERAGE,
@@ -330,6 +332,11 @@ export function useLiveScore(): UseLiveScore {
   // performance.now() of the last animation frame — the only way to tell a run that is
   // being played from one whose page was frozen mid-take (see runStall.ts).
   const lastFrameRef = useRef(0);
+  // Did the page report going hidden since that frame? A long gap is only held against
+  // the run together with this: a backgrounded app says so before it freezes, while a
+  // busy main thread (OSMD engraving the whole score under a cold-mounted stage) never
+  // does — and that pass used to be convicted as a frozen page and cost the take.
+  const hiddenSinceFrameRef = useRef(false);
   const accRef = useRef<AccompanimentHandle | null>(null);
   const a4Ref = useRef(442);
   // Lead-in (ms) the recording captured before beat 0 — beatZeroPerf minus when
@@ -445,6 +452,29 @@ export function useLiveScore(): UseLiveScore {
   }, []);
 
   const pitch = usePitch({ onReading, onFrame, record: true });
+
+  // Both sources on a device, on purpose — the same pair usePitch and the studio shield
+  // watch: `visibilitychange` is what the webview reports and `appStateChange` is
+  // willResignActive, and which arrives first, or at all, depends on how the app was
+  // left. Only the leaving matters here; the flag is read and cleared by the next frame.
+  useEffect(() => {
+    const left = () => {
+      hiddenSinceFrameRef.current = true;
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") left();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    const handle = Capacitor.isNativePlatform()
+      ? CapApp.addListener("appStateChange", ({ isActive }) => {
+          if (!isActive) left();
+        })
+      : null;
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      void handle?.then((l) => l.remove()).catch(() => {});
+    };
+  }, []);
   a4Ref.current = pitch.a4;
   const pipeMsRef = useRef(0);
   pipeMsRef.current = pitch.pipelineDelayMs;
@@ -721,7 +751,9 @@ export function useLiveScore(): UseLiveScore {
     const framePerf = performance.now();
     const gapMs = framePerf - lastFrameRef.current;
     lastFrameRef.current = framePerf;
-    const stall = stallVerdict(gapMs, indexRef.current);
+    const hidden = hiddenSinceFrameRef.current;
+    hiddenSinceFrameRef.current = false;
+    const stall = stallVerdict(gapMs, indexRef.current, hidden);
     if (stall !== "run") {
       if (stall === "abandon") stop();
       else finish(true); // keep what was actually played, exactly as "Stop & analyze" does
@@ -910,6 +942,13 @@ export function useLiveScore(): UseLiveScore {
         // hears silence, grades every note missing and logs a 0 into history. Abort.
         if (!micLive) throw new Error("microphone did not start");
 
+        // The grading clock subtracts the mic's capture latency, and that number is
+        // PER ROUTE (AirPods and the speaker differ by 100+ ms). Resolve the active
+        // route's profile now rather than trusting whatever was persisted last — the
+        // stage never mounts the settings bar that used to do this, so a route switch
+        // between calibrating and playing shifted every note window (see useLatency).
+        latencyMsRef.current = await latencyForRun();
+
       // Defense-in-depth headphone gate. The settings UI already blocks the guide
       // when it knows we're on the speaker, but re-check the live route here, at the
       // last moment before any sound is scheduled: this also catches headphones
@@ -960,6 +999,7 @@ export function useLiveScore(): UseLiveScore {
         // The frame-gap watch starts counting from here, not from zero — otherwise the
         // run's very first frame would read as an hours-long stall and drop the take.
         lastFrameRef.current = performance.now();
+        hiddenSinceFrameRef.current = false;
         rafRef.current = requestAnimationFrame(tick);
       } catch {
         // Any of the awaits above can reject (mic denied, route probe, context resume).

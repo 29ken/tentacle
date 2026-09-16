@@ -83,6 +83,22 @@ def test_score_pipeline_parses_twinkle():
     assert get_tempo_bpm(str(SCORES / "twinkle.musicxml")) == 120
 
 
+def test_a_parse_leaves_no_pickle_behind(tmp_path):
+    """music21 freezes every parse to a gzipped pickle in its scratch dir and thaws
+    it straight back, unless told not to. Every upload is a unique temp path, so
+    the pickle is never found again and never deleted: one orphan per request for
+    the life of the container, plus a freeze+thaw that costs about as much as the
+    parse it was meant to save."""
+    from music21 import environment
+
+    scratch = Path(environment.Environment().getRootTempDir())
+    before = set(scratch.iterdir())
+    fresh = tmp_path / "fresh.musicxml"
+    fresh.write_bytes((SCORES / "twinkle.musicxml").read_bytes())
+    assert len([n for n in parse_score(str(fresh)) if not n.is_rest]) == 7
+    assert set(scratch.iterdir()) - before == set()
+
+
 @pytest.fixture(scope="module")
 def twinkle_clean_wav(tmp_path_factory) -> str:
     bpm = get_tempo_bpm(str(SCORES / "twinkle.musicxml"))

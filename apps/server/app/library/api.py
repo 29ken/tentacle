@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from ..scoring.score_pipeline import (
-    clear_parsed_score_cache,
+    forget_parsed_score,
     get_meter,
     get_repeat_segments,
     get_tempo_bpm,
@@ -293,7 +293,11 @@ def search(
         try:
             rows, total = ([], 0) if has_filter else provider.search(q, page, per_page)
         except Exception as exc:  # noqa: BLE001 - a flaky external API shouldn't 500 us
-            raise HTTPException(502, f"{source} search failed: {exc}")
+            # The provider's own words ("timed out", "503 from imslp.org") are what the
+            # player needs; any filesystem path a client library folds into them is not.
+            raise HTTPException(
+                502, f"{source} search failed: {scorefile.public_reason(exc, f'{source} search')}"
+            )
     elif source is not None:
         # A single catalog-backed source (always MusicXML files).
         conn = catalog.reader()  # long-lived per-thread connection (warm page cache)
@@ -1349,8 +1353,9 @@ def get_notes(
         out = _timeline(tmp, part, ornaments)
     finally:
         # The temp path is unique per request, so the parse memo can never be reused —
-        # drop it rather than pinning a whole Score per import for the process's life.
-        clear_parsed_score_cache()
+        # drop its entries rather than pinning a whole Score per import for the
+        # process's life; only its entries, so a class's warm library scores stay warm.
+        forget_parsed_score(tmp)
         if os.path.exists(tmp):
             os.remove(tmp)
     if memo_key is not None:

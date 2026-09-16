@@ -89,6 +89,62 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Upload 400s keep their reason, drop the server's temp path — IMAGE (branch
+      `karaoke`, + the `library` search-502 call site).** music21/soundfile/ffmpeg name the
+      file they were handed, and that was the API's own `/tmp/tmp….musicxml` path echoed to
+      an anonymous caller; the message is redacted and the raw one logged, and the IMSLP
+      search 502 is scrubbed the same way. No stack, no migration. **Verify:** `curl -s -F
+      'score=@truncated.musicxml' https://api.jointentacle.com/v1/score/notes` answers a
+      `400` whose `detail` contains no `/tmp` or `/var` path.
+- [ ] **Double stops: a masked voice needs energy at the shared partial — IMAGE (branch
+      `karaoke`).** The benefit-of-the-doubt mask for an in-tune octave/twelfth fired even
+      when the coincident harmonic sat under the presence floor, grading an unplayed upper
+      voice "in tune"; it now abstains there. No stack, no migration. **Verify:** the
+      double-stop bench (`tests/test_pitch_accuracy.py -k "double_stops or unplayed"`) is
+      green on the built image.
+- [ ] **Media guard: XML manifests refused by signature, no audioread retry when ffmpeg
+      refused — IMAGE (branch `karaoke`).** A DASH `.mpd` reached ffprobe (which opens the
+      segments it names), and a failed decode fell through to audioread's un-pinned ffmpeg.
+      No stack, no migration. **Verify:** `curl -s -o /dev/null -w '%{http_code}' -F
+      'audio=@x.mpd' -F score_id=twinkle https://api.jointentacle.com/v1/analyze` with a
+      one-line `<MPD/>` file answers `400` at once.
+- [ ] **Upload parse memo evicted per path — IMAGE (branch `karaoke`, + the `library`
+      call-site swap).** Serving an uploaded score dropped EVERY parsed-score memo, so one
+      pupil's upload sent the class's warm Bach back through music21 under the global lock;
+      now only the temp path's entries go. No stack, no migration. **Verify:** two quick
+      `GET /v1/scores/twinkle/notes`, a `POST /v1/score/notes` upload between them — the
+      second GET is as fast as the first (no `converter.parse` in the log for twinkle).
+- [ ] **Analysis budget counts in-flight uploads — IMAGE (branch `karaoke`).** The check ran
+      before the body and the record after it, so N simultaneous POSTs from one address
+      all passed; the middleware now adds its own admitted-and-unfinished count. No stack,
+      no migration. **Verify:** 61 concurrent `curl -F audio=@take.m4a -F score_id=twinkle
+      https://api.jointentacle.com/v1/analyze` from one address: at least one `429` lands
+      before any of them has finished uploading.
+- [ ] **Boot no longer waits on the job reconcile — IMAGE (branch `karaoke`, with the
+      `studio` + `student-model` create() barriers).** The two orphan-job reclaims ran inline
+      before the socket bound, so a DB unreachable at boot cost ~180 s and the ECS health
+      check killed the task: a total outage over a bad DSN. They run on a thread each now
+      (one per store, so the lessons provider sweep never leaves rebuilds unguarded). No
+      stack, no migration. **Verify:** after a deploy, `GET /v1/health` answers within
+      seconds of the task starting; the log still shows any `reclaimed N … job(s)` line.
+- [ ] **CORS exposes `X-Consent-Required`, `Retry-After`, `Deprecation` — IMAGE (branch
+      `karaoke`).** A cross-origin fetch hides every non-safelisted response header unless
+      the server names it, so the app read null for the consent signal on a device while
+      every TestClient test passed. No stack, no migration. **Verify:** `curl -s -D - -o
+      /dev/null -H 'Origin: capacitor://localhost' https://api.jointentacle.com/v1/health |
+      grep -i access-control-expose-headers` lists all three.
+- [ ] **Score uploads: parser pinned to MusicXML, .mxl bounded by real inflated size, no
+      music21 pickle — IMAGE (branch `karaoke`).** An upload named `x.mid` went to the MIDI
+      parser past every guard, a member lying about its `file_size` inflated in full, and
+      every parse left an orphan `.p.gz` in `/tmp/music21`. No stack, no migration.
+      **Verify:** `curl -s -o /dev/null -w '%{http_code}' -F 'score=@any.mid'
+      https://api.jointentacle.com/v1/score/notes` answers `400` at once, not a 30 s parse.
+- [ ] **JSON bodies default to a 256 KB ingress ceiling — IMAGE (branch `karaoke`).** Every
+      JSON route without a cap of its own rode the 100 MB ceiling and was json.loads'd
+      in full before its model ran; now only the named upload routes get a large one.
+      Tunable via `TENTACLE_JSON_BODY_BYTES`. **Verify:** `curl -s -o /dev/null -w '%{http_code}'
+      -X POST https://api.jointentacle.com/v1/community/login -H 'content-type: application/json'
+      -H 'content-length: 1048576'` answers `413` immediately (no body sent).
 - [ ] **Push only to consented accounts — IMAGE (branch `community`).** `send_to_user`
       joins users and requires `consent_status = 'granted'`, so a device token stored
       before the register-side gate never rings a pending child's phone. No migration:

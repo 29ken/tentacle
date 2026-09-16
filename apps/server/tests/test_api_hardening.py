@@ -11,6 +11,8 @@ import io
 import threading
 import time
 
+import pytest
+
 from fastapi import Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.testclient import TestClient
@@ -76,6 +78,86 @@ def test_corrupt_mxl_zip_is_rejected_400():
         resp = client.post("/score/notes", files={"score": ("s.mxl", io.BytesIO(fake_zip))})
     assert resp.status_code == 400
     assert "corrupt" in resp.json()["detail"]
+
+
+def _midi_bytes(notes: int) -> bytes:
+    """A real Standard MIDI File with ``notes`` quarter notes on one track."""
+    from music21 import note, stream
+
+    s = stream.Stream()
+    for _ in range(notes):
+        s.append(note.Note("C4", quarterLength=1))
+    return s.write("midi").read_bytes()
+
+
+def test_an_upload_named_mid_is_not_handed_to_the_midi_parser(tmp_path):
+    """music21 picks its parser from the file extension, and the uploaded score's
+    only extension was the client's own filename. Every pre-parse guard — the
+    <note count above all — bounds MusicXML and nothing else: a MIDI body has no
+    <note tags and is not a zip, so it passed every check and went straight to a
+    parser that builds an unbounded object graph. The parser must be pinned to
+    MusicXML and the temp suffix must come from the bytes, not the name."""
+    from app import scorefile
+    from app.scoring.score_pipeline import parse_score
+
+    midi = _midi_bytes(8)
+    assert midi.startswith(b"MThd")
+    scorefile.check_score_payload(midi)  # every byte guard is blind to it, as before
+    assert scorefile.score_temp_suffix(midi) == ".musicxml"
+    # Even a file that DOES sit at a .mid path must not be parsed as MIDI.
+    p = tmp_path / "x.mid"
+    p.write_bytes(midi)
+    with pytest.raises(Exception):
+        parse_score(str(p))
+    with _client() as client:
+        resp = client.post("/score/notes", files={"score": ("x.mid", io.BytesIO(midi))})
+    assert resp.status_code == 400
+    assert "MusicXML" in resp.json()["detail"]
+
+
+def test_the_temp_suffix_follows_the_bytes_not_the_name():
+    from app import scorefile
+
+    assert scorefile.score_temp_suffix(b"PK\x03\x04...") == ".mxl"
+    assert scorefile.score_temp_suffix(b'<?xml version="1.0"?><score-partwise/>') == ".musicxml"
+    assert scorefile.score_temp_suffix(b"") == ".musicxml"
+
+
+def test_a_400_keeps_its_reason_but_not_the_servers_temp_path(monkeypatch, caplog):
+    """The upload routes' 400s are deliberately specific so a musician can fix the
+    export — but music21/soundfile/ffmpeg name the file they were handed, and that is
+    the server's own temp path. The reason stays, the path goes, the whole thing is
+    logged."""
+    import logging
+
+    from app import scorefile
+
+    def names_the_path(path, *a, **k):
+        raise RuntimeError(f"Error opening '{path}': File contains data in an unknown format.")
+
+    # main imports the scoring helpers by name, so the patch has to land on main's
+    # binding; list_parts is the first one the route calls.
+    monkeypatch.setattr(main, "list_parts", names_the_path)
+    with caplog.at_level(logging.INFO, logger="tentacle"), _client() as client:
+        resp = client.post(
+            "/score/notes", files={"score": ("s.musicxml", io.BytesIO(b"<score-partwise/>"))}
+        )
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert "unknown format" in detail  # the reason survives…
+    assert "/tmp" not in detail and "/var" not in detail and ".musicxml'" not in detail
+    assert "the file" in detail
+    # …and the raw message, path and all, went to the log.
+    assert any(".musicxml" in r.getMessage() and "unknown format" in r.getMessage() for r in caplog.records)
+
+    # The helper on its own: paths anywhere in the message, quoted or bare, and a cap.
+    assert scorefile.public_reason(ValueError("syntax error: line 1, column 0")) == "syntax error: line 1, column 0"
+    assert scorefile.public_reason(RuntimeError("rc=1: /var/folders/ab/T/tmpk9.m4a: Invalid data")) == (
+        "rc=1: the file: Invalid data"
+    )
+    capped = scorefile.public_reason(ValueError("x" * 1000))
+    assert len(capped) <= 200 and capped.endswith("…")
+    assert scorefile.public_reason(ValueError("")) == "ValueError"
 
 
 def test_analysis_rate_limit_429_after_budget(monkeypatch):
@@ -378,6 +460,99 @@ def test_the_budget_middleware_never_calls_the_app_once_the_budget_is_gone(monke
     assert sent[0]["status"] == 429
     headers = {k.decode(): v.decode() for k, v in sent[0]["headers"]}
     assert int(headers["retry-after"]) > 0, headers
+
+
+def test_concurrent_uploads_from_one_address_cannot_all_pass_the_check(monkeypatch):
+    """The check runs before the body streams; the record runs in the handler after the
+    whole upload has been read. Between the two lies the upload itself — seconds, or as
+    long as a slow sender likes — and the recorded hits knew nothing about it: N
+    simultaneous POSTs from one address all saw the same pre-record count and were all
+    admitted, so the hourly budget bound only sequential traffic. The middleware has to
+    count what it has admitted and not yet seen finish.
+    """
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 2)
+    ratelimit.reset()
+    release = asyncio.Event()
+    entered: list[str] = []
+
+    async def slow_upload(scope, receive, send):
+        # The handler's shape: the whole body first, the record only at the end.
+        entered.append(scope["path"])
+        await release.wait()
+        main._spend_analysis_budget(Request(scope))
+
+    sent: list[dict] = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    mw = main.AnalysisBudgetMiddleware(slow_upload)
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/analyze",
+        "headers": [(b"cf-connecting-ip", b"203.0.113.9")],
+        "client": ("127.0.0.1", 1234),
+    }
+
+    async def burst():
+        # Two admitted and still uploading; the third arrives while nothing has been
+        # recorded yet and must be refused on the strength of the two in flight.
+        first = asyncio.create_task(mw(scope, receive, send))
+        second = asyncio.create_task(mw(scope, receive, send))
+        await asyncio.sleep(0)
+        assert entered == ["/v1/analyze", "/v1/analyze"]
+        # Bounded: an over-admitted third would join the two on the upload and wait.
+        third = asyncio.create_task(mw(scope, receive, send))
+        done, _ = await asyncio.wait({third}, timeout=1.0)
+        assert done, "the third upload was admitted on the strength of nothing recorded"
+        statuses = [m["status"] for m in sent if m["type"] == "http.response.start"]
+        assert statuses == [429], statuses
+        headers = {k.decode(): v.decode() for k, v in sent[0]["headers"]}
+        assert int(headers["retry-after"]) > 0, headers
+        release.set()
+        await asyncio.gather(first, second, third)
+        # Both in-flight admissions were released and both slots recorded: still full.
+        assert main._inflight == {}
+        await mw(scope, receive, send)
+        assert [m["status"] for m in sent if m["type"] == "http.response.start"] == [429, 429]
+
+    asyncio.run(burst())
+
+
+def test_an_admission_that_ends_without_a_record_is_released(monkeypatch):
+    """A 413 or a 422 never reaches the handler's record; its in-flight admission must
+    not linger either, or a burst of refused uploads would hold slots for ever."""
+    monkeypatch.setattr(main, "ANALYZE_MAX_PER_HOUR", 1)
+    ratelimit.reset()
+
+    async def refuses(scope, receive, send):
+        raise RuntimeError("413 out of the body ceiling")
+
+    async def send(message):
+        pass
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    mw = main.AnalysisBudgetMiddleware(refuses)
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/score/notes",
+        "headers": [(b"cf-connecting-ip", b"203.0.113.10")],
+        "client": ("127.0.0.1", 1234),
+    }
+    with pytest.raises(RuntimeError):
+        asyncio.run(mw(scope, receive, send))
+    assert main._inflight == {}
+    # …so the next request from that address is admitted (and refused by the app
+    # again, not by the budget).
+    with pytest.raises(RuntimeError):
+        asyncio.run(mw(scope, receive, send))
 
 
 def test_a_request_that_never_analyses_anything_costs_no_budget(monkeypatch):

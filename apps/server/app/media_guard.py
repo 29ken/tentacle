@@ -52,11 +52,15 @@ class UnsafeMediaError(ValueError):
 
 
 # Text signatures that open a reference list: an M3U/HLS playlist, an ffconcat script,
-# an SDP description. Checked on the raw bytes BEFORE ffprobe runs, because probing a
+# an SDP description, and anything XML — a DASH manifest (`<?xml …?><MPD`), a SMIL or
+# XSPF playlist. Checked on the raw bytes BEFORE ffprobe runs, because probing a
 # playlist is itself a nested open — ffprobe reads the segments to type them — and the
 # point is that nothing named inside an upload is ever opened at all. No recording a
-# phone makes starts with any of these (m4a "ftyp", RIFF, OggS, fLaC, ID3, ADTS, EBML).
-REFERENCE_SIGNATURES = (b"#EXTM3U", b"ffconcat version", b"v=0\r\n", b"v=0\n")
+# phone makes starts with any of these (m4a "ftyp", RIFF, OggS, fLaC, ID3, ADTS, EBML),
+# and no audio container starts with `<`: the `dash` demuxer was on the list below but
+# had no signature here, so an .mpd reached ffprobe, which opened the segments it named
+# to type them — exactly the nested open this net exists to prevent.
+REFERENCE_SIGNATURES = (b"#EXTM3U", b"ffconcat version", b"v=0\r\n", b"v=0\n", b"<")
 
 
 def looks_like_reference_list(head: bytes) -> bool:

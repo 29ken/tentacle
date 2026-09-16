@@ -5,7 +5,7 @@
  * unit-tested and reused by the popup and the per-note list alike.
  */
 
-import type { NoteResult } from "../api/client.ts";
+import type { NoteGrade, NoteResult } from "../api/client.ts";
 // TIMING_TOL_MS mirrors the server's TIMING_GOOD_MS (scoring.py); keep them in step so
 // the popup's "On the beat" wording matches the grade's timing tolerance.
 import { TIMING_TOL_MS } from "./annotate.ts";
@@ -64,4 +64,34 @@ export function describeGesture(n: NoteResult): string | null {
 function humanizeKey(k: string): string {
   const s = k.replace(/_/g, " ");
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/**
+ * What a screen reader says for a graded note's popup: "A4 — in tune".
+ *
+ * One whole template per grade, never the colour word on its own. The dictionaries
+ * carry "green" as the TAIL of the status line "{n}/{total} green" — "12/20 が緑",
+ * "vertes", "зелёных", "绿色音符" — a fragment whose grammar belongs to that sentence,
+ * and reusing it here announced "A4 — が緑" to a Japanese VoiceOver user and "A4 —
+ * зелёных" to a Russian one. A template of its own gives each locale a complete
+ * phrase to translate, and the fragment stays where it belongs.
+ *
+ * `tf` is passed in rather than imported so this stays a pure function of its inputs
+ * and the popup can hand it the hook-bound translator it already has.
+ */
+export function spokenNoteLabel(
+  tf: (template: string, params: Record<string, string | number>) => string,
+  note: string,
+  grade: NoteGrade,
+): string {
+  switch (grade) {
+    case "green":
+      return tf("{note} — in tune", { note });
+    case "yellow":
+      return tf("{note} — close", { note });
+    case "red":
+      return tf("{note} — off", { note });
+    case "missing":
+      return tf("{note} — not detected", { note });
+  }
 }

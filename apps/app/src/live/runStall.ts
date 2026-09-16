@@ -16,6 +16,17 @@
  * accompaniment and the mic were suspended with the page, so there is no evidence for
  * those beats and there never will be. The honest end for the take is the last frame
  * the run actually saw.
+ *
+ * BUT A GAP ALONE IS NOT PROOF. rAF also stops for any synchronous block of the main
+ * thread, and this app has one it documents itself: OSMD's whole-score engraving is "a
+ * multi-second frame during which NOTHING responds" (ui/osmdView), and it lands
+ * INSIDE a run whenever the stage is mounted cold — "Go again at N" after a deep
+ * report unmounted it, or Play pressed before the background pass had finished on a
+ * long movement. Convicting on the gap alone turned that pass into a dropped take
+ * (during the count-in) or a "stopped early" partial result while the player was
+ * still in bar 1. The page hidden is the evidence that separates the two: a
+ * backgrounded app reports it (visibilitychange / appStateChange) before the freeze,
+ * a busy thread never does. Without it a long gap is a slow frame, and the run goes on.
  */
 
 /**
@@ -34,6 +45,11 @@ export type StallVerdict = "run" | "cut-short" | "abandon";
 /**
  * Read the gap since the previous animation frame.
  *
+ * `pageWasHidden` says whether the page reported going hidden since that frame —
+ * the one thing a backgrounded app does and a busy main thread does not. Without it
+ * the gap is not held against the run, however long: an engraving pass is exactly a
+ * long gap the page never left.
+ *
  * `gradingIndex` is the run's grading pointer: below zero nothing has been graded yet
  * (still counting in, or the first note has not been reached), so there is no take to
  * keep — dropping the run is kinder than landing the player on a result screen scoring
@@ -41,7 +57,12 @@ export type StallVerdict = "run" | "cut-short" | "abandon";
  * "Stop & analyze" does: graded, hearable, offered for the deep report, and — like
  * every partial take — kept out of practice history.
  */
-export function stallVerdict(sinceLastFrameMs: number, gradingIndex: number): StallVerdict {
+export function stallVerdict(
+  sinceLastFrameMs: number,
+  gradingIndex: number,
+  pageWasHidden: boolean,
+): StallVerdict {
+  if (!pageWasHidden) return "run";
   if (!(sinceLastFrameMs > FRAME_STALL_MS)) return "run";
   return gradingIndex < 0 ? "abandon" : "cut-short";
 }

@@ -21,6 +21,7 @@ import { PlayIcon } from "../ui/icons.tsx";
 import { LiveMetronome, NoteStrip, centreActiveChip } from "./liveChrome.tsx";
 import { useChromeOverlap } from "./stageInsets.ts";
 import { stageReaderMode } from "./stageReader.ts";
+import { idleMicNotice, stageDialogAttrs } from "./stageState.ts";
 import type { UseLiveScore } from "./useLiveScore.ts";
 import type { AnnotationProps } from "../omr/ScoreView.tsx";
 import { useBackButton } from "../ui/hardwareBack.ts";
@@ -369,7 +370,9 @@ export function PerformStage({
   // on close.
   // Android Back means what Escape means: close the stage, but never under a
   // running take — then it does nothing, and the stage's aria-modal keeps the
-  // shell from answering the press underneath (ui/hardwareBack).
+  // shell from answering the press underneath (ui/hardwareBack). That flag is
+  // only set while the stage is showing (`stageDialogAttrs`): mounted-but-hidden,
+  // it must not hold the press, or Back dies on the whole screen beneath.
   useBackButton(open && !running ? onClose : null);
   useEffect(() => {
     if (!open) return;
@@ -393,14 +396,13 @@ export function PerformStage({
 
   const graded = live.notes.filter((n) => n.cents !== null).length;
   const greens = live.notes.filter((n) => n.grade === "green").length;
+  const micNotice = idleMicNotice(live);
 
   return createPortal(
     <div
       ref={overlayRef}
       style={overlayStyle(open)}
-      aria-hidden={!open}
-      role="dialog"
-      aria-modal="true"
+      {...stageDialogAttrs(open)}
       aria-label={title}
       tabIndex={-1}
     >
@@ -537,6 +539,19 @@ export function PerformStage({
             scrollRef={stripRef}
             style={stripStyle}
           />
+        )}
+
+        {/* A run that never started, because the mic would not open. The stage is opaque and
+            the setup page that used to say so is behind it — from here Play just did nothing.
+            `role="alert"` so a screen reader hears it without hunting for it. The raw reason
+            (NotAllowedError, a device error) follows the plain phrase for whoever has to help. */}
+        {micNotice && (
+          <p className="status-bad" style={micNoticeStyle} role="alert">
+            {micNotice}
+            <span className="mono" style={micReasonStyle}>
+              {live.error}
+            </span>
+          </p>
         )}
 
         <div style={transportRow}>
@@ -756,6 +771,21 @@ const idleStatStyle: CSSProperties = {
   whiteSpace: "nowrap",
   fontSize: "0.78rem",
   opacity: 0.85,
+};
+
+/** The failed-mic line: it reads over the dark banner and never fights the transport for room. */
+const micNoticeStyle: CSSProperties = {
+  margin: 0,
+  fontSize: "0.85rem",
+  display: "flex",
+  flexWrap: "wrap",
+  columnGap: 8,
+  alignItems: "baseline",
+};
+
+const micReasonStyle: CSSProperties = {
+  fontSize: "0.72rem",
+  opacity: 0.75,
 };
 
 /** One line, and never more than a third of the screen — the music is the point. */
