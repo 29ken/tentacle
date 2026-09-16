@@ -36,7 +36,13 @@ import { useBackButton } from "../ui/hardwareBack.ts";
 export function StudioSummary() {
   const summary = useStudioSession((s) => s.summary);
   const dismiss = useStudioSession((s) => s.dismissSummary);
-  useBackButton(dismiss); // Android Back closes the summary, like Done
+  // Android Back closes the summary, like Done — but only while a summary is
+  // showing. This component is mounted at the app root for the life of the app
+  // and renders null between sessions; a claim held through that would out-rank
+  // the shell's (and BreakScreen's) on every screen, so Back would call this
+  // no-op dismiss instead of popping the screen the player is looking at. A null
+  // claim lets the press fall through (ui/hardwareBack).
+  useBackButton(summary ? dismiss : null);
   // The present, on exactly the terms the purse itself appears on (SkinHome):
   // The Deep, signed in, with an Inky adopted. Glimmers accrue for everyone —
   // the balance is derived from studio minutes whatever skin is on — but they

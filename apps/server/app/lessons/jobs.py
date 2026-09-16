@@ -53,6 +53,17 @@ _UPDATABLE = {
     "audio_seconds",
 }
 
+# Boot reconciliation (reclaim_orphans) runs on a thread — main.lifespan starts it
+# and does not wait, so a DB that is cold or unreachable delays the reconcile and
+# not the socket bind. That costs the ordering the inline version had for free:
+# reclaim marks EVERY queued/running row as interrupted, on the reasoning that
+# nothing can still be running because nothing is, and a job created while the
+# reconcile is still deciding would be swept up with the dead ones and its owner
+# told the server restarted. So create() waits for a reconcile in progress before
+# it inserts. Held only around the row update, never around the provider sweep,
+# and free when no reconcile is running (tests create jobs without ever booting).
+_reconcile = threading.Lock()
+
 
 
 def _utcnow_iso() -> str:
@@ -122,6 +133,8 @@ def purge_expired_results(conn) -> int:
 
 def create(user_id: int | None = None) -> Job:
     job = Job(id=uuid.uuid4().hex, user_id=user_id, created_at=_utcnow_iso())
+    with _reconcile:  # never insert under a boot reconcile — see _reconcile
+        pass
     conn = ldb.connect()
     try:
         conn.execute(
@@ -139,8 +152,9 @@ def create(user_id: int | None = None) -> Job:
     finally:
         conn.close()
     # Same reasoning for the provider's leftovers: boot is far too rare to be the
-    # only time anyone goes back for them. One indexed SELECT when the ledger is
-    # empty, which is nearly always.
+    # only time anyone goes back for them. One indexed SELECT on this thread when
+    # the ledger is empty, which is nearly always; the DELETEs, when there are any,
+    # happen on their own thread so this request is not the one that waits for them.
     _sweep_provider()
     return job
 
@@ -322,37 +336,76 @@ def reclaim_orphans() -> int:
     """
     if not ldb.configured():
         return 0
-    conn = ldb.connect()
-    try:
-        rows = conn.execute(
-            "UPDATE lesson_jobs SET status = ?, error = ?, error_kind = ?, updated_at = ? "
-            "WHERE status IN (?, ?) RETURNING id",
-            (
-                ERROR,
-                "the server restarted while this lesson was processing — please try again",
-                "interrupted",
-                _utcnow_iso(),
-                QUEUED,
-                RUNNING,
-            ),
-        ).fetchall()
-        # Old result blobs are whole transcripts; the row stays (it's the cost
-        # record), the payload doesn't need to. Also enforced per new job — see
-        # purge_expired_results — because boot is far too rare on its own.
-        purge_expired_results(conn)
-        conn.commit()
-    finally:
-        conn.close()
+    with _reconcile:
+        conn = ldb.connect()
+        try:
+            rows = conn.execute(
+                "UPDATE lesson_jobs SET status = ?, error = ?, error_kind = ?, updated_at = ? "
+                "WHERE status IN (?, ?) RETURNING id",
+                (
+                    ERROR,
+                    "the server restarted while this lesson was processing — please try again",
+                    "interrupted",
+                    _utcnow_iso(),
+                    QUEUED,
+                    RUNNING,
+                ),
+            ).fetchall()
+            # Old result blobs are whole transcripts; the row stays (it's the cost
+            # record), the payload doesn't need to. Also enforced per new job — see
+            # purge_expired_results — because boot is far too rare on its own.
+            purge_expired_results(conn)
+            conn.commit()
+        finally:
+            conn.close()
     # Whatever those interrupted jobs left at the provider is in the ledger; go back
-    # for it now, while the boot is the one moment we know no lesson is mid-flight.
+    # for it now. Not everything in it, though: on a rolling deploy the task being
+    # replaced may still be mid-poll, and the sweep's age cut is what keeps that
+    # lesson's objects out of reach until it is over one way or the other.
     _sweep_provider()
     return len(rows)
 
 
+# The provider sweep runs on its own daemon thread, one at a time. It is a series of
+# network DELETEs (each with a 10 s budget), and it used to run inline in create() —
+# on the request thread of POST /lessons/process, after the concurrency slot was
+# taken and before the job id went back to the client. A provider whose DELETEs were
+# slow or refused made every submit wait through the whole backlog; past the app's
+# own timeout the client reported failure for a lesson that then ran and was billed
+# anyway. The request thread now only asks whether there is anything due (one
+# indexed SELECT) and hands the work off. One sweep at a time because three submits
+# in the same second would otherwise start three, all racing for the same rows.
+_provider_sweep_lock = threading.Lock()
+_provider_sweep_thread: threading.Thread | None = None
+
+
 def _sweep_provider() -> None:
-    """Delete the provider's leftover copies (see retention.py). Never raises: a
-    provider outage must not stop the server booting or a lesson being created."""
+    """Start deleting the provider's leftover copies (see retention.py) in the
+    background, if there are any due. Never raises: a provider outage — or a DB
+    that cannot answer — must not stop the server booting or a lesson being created."""
+    global _provider_sweep_thread
     from . import transcribe  # lazy — transcribe imports nothing of ours at import time
+
+    try:
+        if not transcribe.leftovers_due():
+            return
+        if not _provider_sweep_lock.acquire(blocking=False):
+            return  # one is already running; it will get to these rows
+        try:
+            t = threading.Thread(target=_run_provider_sweep, name="lesson-provider-sweep",
+                                 daemon=True)
+            t.start()
+        except BaseException:
+            _provider_sweep_lock.release()
+            raise
+        _provider_sweep_thread = t
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("tentacle").warning("provider sweep did not run: %s", e)
+
+
+def _run_provider_sweep() -> None:
+    """The sweep itself, on its thread; holds the single-flight lock until done."""
+    from . import transcribe
 
     try:
         gone = transcribe.sweep_provider_leftovers()
@@ -362,3 +415,13 @@ def _sweep_provider() -> None:
                 "the transcription provider", gone)
     except Exception as e:  # noqa: BLE001
         logging.getLogger("tentacle").warning("provider sweep did not run: %s", e)
+    finally:
+        _provider_sweep_lock.release()
+
+
+def wait_for_sweep(timeout: float = 30.0) -> None:
+    """Block until the sweep in flight (if any) has finished — for tests, which
+    otherwise assert against a DELETE that has not happened yet."""
+    t = _provider_sweep_thread
+    if t is not None and t.is_alive():
+        t.join(timeout)

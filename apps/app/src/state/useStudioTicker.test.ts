@@ -8,7 +8,8 @@ import {
   studioTick,
   type StudioTickInput,
 } from "./useStudioTicker.ts";
-import { BILL_GRACE_MS } from "./studioTime.ts";
+import { recordStudioSession } from "../api/student.ts";
+import { BILL_GRACE_MS, BREAK_LIMIT_MS } from "./studioTime.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 
 /** A second of a session on the screen you practise on, with something heard. */
@@ -16,11 +17,14 @@ const tick = (extra: Partial<StudioTickInput> = {}) =>
   studioTick({
     screenKind: "practice",
     absent: false,
+    absentMs: 0,
+    ambient: false,
     onBreak: false,
     breakManual: false,
     activityMs: 0,
     soundMs: 0,
     dtMs: 1000,
+    unwatchedMs: 1000,
     ...extra,
   });
 
@@ -179,5 +183,113 @@ describe("applyStudioTick — what the store is told", () => {
     applyStudioTick(store(), { kind: "manual" });
     expect(store().breakManual).toBe(true);
     expect(store().holding).toBe(false); // the break screen is the explanation
+  });
+});
+
+describe("studioTick — an ambient session in an empty room", () => {
+  const empty = { activityMs: AWAY_AFTER_MS + 1, soundMs: Infinity, absent: true };
+
+  it("expires once the room has been empty for the whole break limit", () => {
+    // The countdown that closes a deliberate session lives on the takeover, which
+    // an ambient session never shows — so nothing closed one, and a scale played
+    // on Monday was still an open session on Wednesday. Same clock, no screen.
+    expect(tick({ ...empty, ambient: true, absentMs: BREAK_LIMIT_MS }).kind).toBe("expired");
+  });
+
+  it("is only away, not expired, while the countdown would still be running", () => {
+    expect(tick({ ...empty, ambient: true, absentMs: BREAK_LIMIT_MS - 1 }).kind).toBe("away");
+    // …and before the detector has called the room empty at all.
+    expect(tick({ ...empty, ambient: true, absent: false, absentMs: 0 }).kind).toBe("away");
+  });
+
+  it("leaves a deliberate session to its own countdown", () => {
+    expect(tick({ ...empty, ambient: false, absentMs: BREAK_LIMIT_MS * 3 }).kind).toBe("away");
+  });
+
+  it("expires after a stretch the app missed, whatever presence says on the way back", () => {
+    // Normal daily use: a graded run, the phone locked a minute later, the app
+    // opened again the next evening. No tick ran overnight, and coming back marks
+    // presence (so a deliberate session is not met by a takeover it could not
+    // have prevented) — which is exactly why the empty-room rule alone never
+    // fired: every tick that saw the session saw a player who had just arrived.
+    // The missed stretch is judged on its own, before presence is asked.
+    const overnight = 14 * 60 * 60_000;
+    expect(tick({ ambient: true, activityMs: 0, soundMs: 0, unwatchedMs: overnight }).kind).toBe(
+      "expired",
+    );
+    // The same clock as the takeover: called empty after the away threshold, then
+    // the whole break limit to count down.
+    const limit = AWAY_AFTER_MS + BREAK_LIMIT_MS;
+    expect(tick({ ambient: true, unwatchedMs: limit }).kind).toBe("expired");
+    expect(tick({ ambient: true, unwatchedMs: limit - 1 }).kind).toBe("count");
+  });
+
+  it("expires a room already called empty once the limit has passed, even after a touch", () => {
+    // Idle in the foreground long enough to be called empty, then the phone locked
+    // for a while and picked back up: the countdown ran out in the background, and
+    // the presence that coming back marks does not restart it. An ambient session
+    // has no takeover, but it keeps the takeover's rule — only playing, or running
+    // out, ends the countdown once it has started.
+    const v = tick({ ambient: true, absent: true, onBreak: true, absentMs: BREAK_LIMIT_MS, soundMs: Infinity, activityMs: 0 });
+    expect(v.kind).toBe("expired");
+    // …while playing still ends it, right up to the limit.
+    expect(tick({ ambient: true, absent: true, onBreak: true, absentMs: BREAK_LIMIT_MS - 1, soundMs: 0 })).toMatchObject({
+      kind: "count",
+      endBreak: true,
+    });
+  });
+
+  it("never closes a deliberate session over a stretch the app missed", () => {
+    // Its takeover is on screen for the player to answer; what a missed stretch
+    // does to it is the takeover's own question, not this rule's.
+    expect(tick({ ambient: false, unwatchedMs: 14 * 60 * 60_000 }).kind).toBe("count");
+  });
+});
+
+describe("applyStudioTick — closing an ambient session", () => {
+  const store = () => useStudioSession.getState();
+
+  beforeEach(() => {
+    useStudioSession.setState({
+      session: null,
+      onBreak: false,
+      breakManual: false,
+      browsing: false,
+      screenKind: "practice",
+      absent: false,
+      absentSince: null,
+      breakSince: null,
+      holding: false,
+      sessionMs: 0,
+      sessionIdleMs: 0,
+      sessionEvents: [],
+      sessionBreakMs: 0,
+      breakTotals: { daily: {}, lifetimeMs: 0 },
+      summary: null,
+    });
+    vi.mocked(recordStudioSession).mockClear();
+  });
+
+  it("ends the session quietly — posted, no summary", () => {
+    store().ensureAmbient();
+    store().accrue(90_000);
+    applyStudioTick(store(), { kind: "away" });
+    expect(store().absent).toBe(true);
+    applyStudioTick(store(), { kind: "expired" });
+    expect(store().session).toBeNull();
+    // No report: the player never opted into the studio and saw no countdown.
+    expect(store().summary).toBeNull();
+    // But the student model hears about one visit that ended when they left,
+    // not one that spans until they next open the room.
+    expect(recordStudioSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("never closes a deliberate session, whose countdown is on screen", () => {
+    store().enter();
+    store().accrue(90_000);
+    applyStudioTick(store(), { kind: "away" });
+    applyStudioTick(store(), { kind: "expired" });
+    expect(store().session).not.toBeNull();
+    expect(recordStudioSession).not.toHaveBeenCalled();
   });
 });

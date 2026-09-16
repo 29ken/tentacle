@@ -61,9 +61,6 @@ export function BreakScreen() {
   const today = useStudioSession((s) => todayMs(s.totals));
   const breaksToday = useStudioSession((s) => todayMs(s.breakTotals));
   const resume = useStudioSession((s) => s.resume);
-  // Android Back on the break takeover means "I'm back": the same as the resume
-  // button, never a hidden pop of the screen underneath (ui/hardwareBack).
-  useBackButton(resume);
   const leave = useStudioSession((s) => s.leave);
 
   // Whether the takeover is up is worked out here rather than by returning early,
@@ -71,9 +68,11 @@ export function BreakScreen() {
   //
   //   • an ambient session (auto-started by a graded run — see ensureAmbient)
   //     pauses silently. The player never opted into the studio chrome, so a
-  //     full-screen takeover would be an ambush, and closing their session on a
-  //     timer they were never shown doubly so. The mini-bar shows "On a break"
+  //     full-screen takeover would be an ambush. The mini-bar shows "On a break"
   //     instead; walking into the room adopts the session and restores this.
+  //     It still ends when the room stays empty — on the same five-minute clock,
+  //     from the ticker, with no screen and no summary (expireAmbient) — so a
+  //     scale played on Monday is not still an open session on Wednesday.
   //   • a clock stopped by the SCREEN — browsing for something to play, or a trip
   //     to Settings — belongs to the slim bar (StudioBrowseBar). Nobody has gone
   //     anywhere; the app just isn't calling it practice. A break the player
@@ -89,6 +88,16 @@ export function BreakScreen() {
   // Passing a null `since` while hidden is what keeps the countdown off in those
   // cases: no clock, and nothing that can expire.
   const visible = !!session && onBreak && session.origin !== "ambient" && (manual || absent);
+
+  // Android Back on the break takeover means "I'm back": the same as the resume
+  // button, never a hidden pop of the screen underneath (ui/hardwareBack). The
+  // claim is made only while the takeover is UP. This component is mounted at
+  // the app root for the life of the app, rendering null nearly all of the time,
+  // and pressBack() hands the press to the deepest claim with an action — so an
+  // unconditional claim here out-ranked the shell's on every screen and turned
+  // Back into a silent no-op app-wide. Null is "nothing here to close": the press
+  // falls through to whatever is really on screen.
+  useBackButton(visible ? resume : null);
 
   const expire = useCallback(() => {
     // Guarded because React runs effects twice in StrictMode: a second leave()

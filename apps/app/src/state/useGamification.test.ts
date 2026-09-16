@@ -13,9 +13,11 @@ import {
   _pendingAbsorbForTests,
   absorbAnonGamify,
   absorbPersisted,
+  gamifySnapshot,
   mergePersisted,
   normalizePersisted,
   settlePendingAbsorb,
+  standingRestoreOffer,
   useGamification,
 } from "./useGamification.ts";
 import { PRACTICE_CHANNEL, registerRestoreChannel, useSyncStatus } from "./syncStatus.ts";
@@ -423,6 +425,35 @@ describe("useGamification.sync", () => {
     const s = useGamification.getState();
     expect(s.freezes).toBe(1); // untouched
     expect(s.frozenDays).toHaveLength(0);
+  });
+
+  it("puts no streak up for sale until the account's backup has landed", () => {
+    // A sign-out purged the account's local copy, and the claimed bucket's two runs
+    // read as a streak that broke on the 11th. The engine's first sync grants the
+    // month's freeze to the empty copy — exactly enough to buy the day back.
+    const runs = [9, 10].map((d) => run({ date: new Date(2026, 5, d, 19).toISOString() }));
+    useGamification.getState().sync(runs, NOW);
+    const local = useGamification.getState();
+    expect(local.freezes).toBe(1);
+    expect(restoreOffer(runs, new Set(), local.freezes, NOW)).not.toBeNull();
+    expect(standingRestoreOffer(runs, local.frozenDays, local.freezes, local.declinedRestore, false, NOW)).toBeNull();
+    // Once the pull has landed the same picture is for sale, from the account's wallet.
+    const offer = standingRestoreOffer(runs, local.frozenDays, local.freezes, local.declinedRestore, true, NOW);
+    expect(offer?.days).toEqual(["2026-06-11"]);
+
+    // Why the wait: a restore paid from that one freeze stamps this copy as the last
+    // to spend, and the pull then takes its post-spend zero as the account's balance
+    // — the two the account had banked are gone, on whichever device asks first.
+    useGamification.getState().restoreStreak(offer!);
+    const spent = gamifySnapshot(useGamification.getState());
+    const account = normalizePersisted({
+      freezes: 2,
+      freezesSpentAt: "2026-05-03T09:00:00.000Z",
+      freezeMonth: "2026-06",
+      frozenDays: ["2026-04-30"],
+    });
+    expect(mergePersisted(spent, account).freezes).toBe(0);
+    expect(mergePersisted(account, spent).freezes).toBe(0);
   });
 
   it("declineRestore silences the offer for the streak that ended, as the gap widens", () => {

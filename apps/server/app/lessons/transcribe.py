@@ -12,15 +12,17 @@ outside every erasure path this server has: ``DELETE /me`` clears five databases
 and S3 and answers ``{"deleted": true}``, and it cannot reach a third party's
 copy. Not keeping one is the only version of that promise we can keep.
 
-One gap, stated rather than papered over: a transcription this PROCESS does not
-live to finish is never retracted. The worker is a daemon thread and ``main.py``'s
-lifespan has no drain, so an ECS task replacement kills it mid-poll, the finally
-below never runs, and nothing here persists Gladia's id — no later sweep can even
-name what was left. ``jobs.reclaim_orphans`` counts those at the next boot ("paid
-provider work that a restart threw away"); they age out on Gladia's own retention
-window. Closing it means storing the transcription id on the job row (a column, a
-migration) and sweeping it, which is the upgrade if it stops being rare. Anything
-this product says publicly about deletion has to be true of that case too.
+The one way the ``finally`` cannot run is the process itself ending: the worker is
+a daemon thread and ``main.py``'s lifespan has no drain, so an ECS task
+replacement kills it mid-poll. That case is covered by the ledger in
+``retention.py`` — both URLs are written down before they are used and struck
+only when the DELETE is confirmed — and by ``sweep_provider_leftovers`` below,
+which goes back for what a dead process left. The sweep has one rule that
+matters: it takes only objects OLDER than a live transcription can be
+(``_LIVE_GRACE_S``), because the ledger also holds the objects of lessons being
+worked on right now, and three of those may be in flight at once. Anything this
+product says publicly about deletion has to be true of the crashed case too, and
+with the ledger it is.
 """
 
 from __future__ import annotations
@@ -52,6 +54,18 @@ _HTTP_TIMEOUT_S = 60.0
 # LESSON_TIMEOUT_MS). Two hung DELETEs at the client's 60s budget would be 120s of
 # it, enough to report a finished, paid lesson as "timed-out". Give them their own.
 _CLEANUP_TIMEOUT_S = 10.0
+# How old a ledger row has to be before the sweep may take it. A live lesson's
+# objects are recorded before they are used and released after the poll, so their
+# age is bounded by the run itself: the transcription request (twice, if a declared
+# language is rejected and it degrades to auto), the poll budget, one more GET past
+# the deadline, and the cleanup. Anything older than that belongs to a process that
+# is gone or a DELETE that was refused — which is what the sweep exists for. Without
+# this cut the sweep took every row, and a second lesson's submit deleted the first
+# lesson's audio and transcript at the provider while it was still polling for them.
+_LIVE_GRACE_S = _POLL_TIMEOUT_S + 4 * _HTTP_TIMEOUT_S + 2 * _CLEANUP_TIMEOUT_S
+# How many leftovers one sweep takes back. Each is a network DELETE with its own
+# 10 s budget, so a backlog is drained across sweeps rather than in one sitting.
+_SWEEP_BATCH = 25
 
 
 class TranscriptionUnavailable(RuntimeError):
@@ -175,19 +189,31 @@ def _forget(client: httpx.Client, headers: dict, url) -> bool:
         return False
 
 
+def leftovers_due() -> bool:
+    """Is there anything for a sweep to do? One indexed SELECT, for the caller that
+    must not start a sweep thread — or dial the provider — for an empty ledger."""
+    return bool(retention.outstanding(limit=1, older_than=retention.iso_seconds_ago(_LIVE_GRACE_S)))
+
+
 def sweep_provider_leftovers() -> int:
-    """Go back for whatever the ledger says is still at the provider.
+    """Go back for whatever the ledger says is still at the provider and orphaned.
 
     A lesson that was mid-poll when the process died left two objects behind and
     no thread to clean them up; a DELETE the provider refused left one. Both are in
-    ``provider_objects``. Runs at boot and on every new job. Returns how many were
-    confirmed gone — worth logging, because a nonzero count is a copy that outlived
-    its lesson and would have outlived it for ever before this existed.
+    ``provider_objects`` — but so are the objects of every lesson being worked on
+    right now, and those are NOT ours to take: only rows older than a live run can
+    be (``_LIVE_GRACE_S``) are swept. Runs at boot and on every new job, off the
+    request thread (see ``jobs._sweep_provider``), at most ``_SWEEP_BATCH`` rows a
+    time. Returns how many were confirmed gone — worth logging, because a nonzero
+    count is a copy that outlived its lesson and would have outlived it for ever
+    before this existed. A DELETE the provider refuses is deferred (see
+    ``retention.defer``) rather than retried on the very next sweep.
 
     Without an API key nothing can be deleted, so nothing is attempted and the
     ledger is left intact for a process that has one.
     """
-    left = retention.outstanding()
+    left = retention.outstanding(limit=_SWEEP_BATCH,
+                                 older_than=retention.iso_seconds_ago(_LIVE_GRACE_S))
     if not left:
         return 0
     key = os.environ.get("GLADIA_API_KEY", "").strip()
@@ -203,6 +229,8 @@ def sweep_provider_leftovers() -> int:
             if _forget(client, headers, url):
                 retention.release(url)
                 gone += 1
+            else:
+                retention.defer(url)
     return gone
 
 

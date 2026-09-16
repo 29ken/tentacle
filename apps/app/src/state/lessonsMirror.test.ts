@@ -146,6 +146,26 @@ describe("lessons durable mirror", () => {
     expect(files.size).toBe(0);
   });
 
+  it("does not fold one scope's lessons into another that switched in mid-read", async () => {
+    // reload() starts an account's hydrate on every scope switch, and the file is
+    // a term of transcripts crossing the native bridge. A sign-out landing while
+    // it is in flight — the strike sign-out on a slow re-validation, a fast manual
+    // one — used to complete the read against the ANONYMOUS list: the account's
+    // lessons were unioned in, saved under the bare key and the anonymous mirror,
+    // and shown signed out on a shared device until the next sign-in erased them.
+    accountScope.switchTo("ken");
+    writeLessonsMirror([make("A", "2026-07-05T10:00:00.000Z")]);
+    useLessons.setState({ lessons: [] }); // evicted; the mirror is all that is left
+
+    const reading = hydrateLessonsFromMirror(); // …started under ken
+    accountScope.switchTo(null); // …and the sign-out lands mid-read
+    await reading;
+    await settle();
+
+    expect(useLessons.getState().lessons).toEqual([]);
+    expect(await readLessonsMirror()).toBeNull(); // nothing written under anonymous
+  });
+
   it("clear drops the account's copy", async () => {
     writeLessonsMirror([make("A", "2026-07-05T10:00:00.000Z")]);
     expect(await readLessonsMirror()).not.toBeNull();

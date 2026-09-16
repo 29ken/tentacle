@@ -376,6 +376,27 @@ it can actually decide:
       it), and the sha live before the roll is printed before `update-service` and in the
       failure text. **Verify:** `cd apps/server && git remote get-url origin` prints the
       canonical repo, and the next `./deploy.sh` logs `live before this roll: sha …`.
+- [ ] **Summariser legs bounded and fallback-safe — IMAGE (branch `studio`).** The Gemini
+      client now carries a 600 s HTTP timeout (google-genai's default is none, so a
+      stalled request pinned a worker thread and a concurrency slot until restart); the
+      Claude leg streams its reply (the pinned SDK refuses a non-streaming create() past
+      ~21k max_tokens, i.e. any lesson over ~40 min, so that leg was dead as primary or
+      fallback); a JSON answer that is not an object now fails the attempt so the other
+      provider is tried. Rides the next image roll. **Verify:** one lesson over 40 min
+      with `ANTHROPIC_API_KEY` set as the only summariser reaches `done`; the task log
+      never carries `Streaming is required`.
+- [ ] **Provider sweep takes only orphans, off the request thread — MIGRATION
+      `0017_provider_objects_backoff.sql` + IMAGE (branch `studio`).** The ledger sweep
+      that runs on every `POST /lessons/process` used to DELETE every `provider_objects`
+      row, a lesson still mid-poll included, and ran inline on the request thread; it now
+      takes only rows older than a live transcription can be (~14 min), at most 25 a
+      sweep, on a daemon thread, and a refused DELETE backs off (10 min doubling to a
+      day) via two new columns. `lessons/db.init_db` adds the columns on boot too, so run
+      `0017` on the lessons DB (today: the shared `tentacle` DB) before or with the roll
+      so `migrate status` stays truthful. **Verify:** `migrate status` lists `0017`;
+      `SELECT attempts, next_try_at FROM provider_objects LIMIT 1` on the lessons DB
+      answers (no "column does not exist"); two lessons submitted within a minute of each
+      other both reach `done`.
 - [x] **Bow-harness README states the Node >= 22.18 floor — NO DEPLOY NEEDED (branch `tuner`).**
       `recording_protocol/bow/README.md` is `.dockerignore`d and never in the image; it now says
       both bow harnesses import the app's TypeScript and so need Node 22.18. **Verify:** nothing to run.

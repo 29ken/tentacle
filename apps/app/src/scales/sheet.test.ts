@@ -13,7 +13,10 @@ import {
   type SheetExercise,
 } from "./sheet.ts";
 import { catalogueFor } from "./catalogue.ts";
+import { recommendations } from "./recommend.ts";
+import { ROUTINES, stepKey } from "./routines.ts";
 import { INSTRUMENTS } from "./scales.ts";
+import type { PracticeRun } from "../state/history.ts";
 
 const scale = (over: Partial<SheetExercise> = {}): SheetExercise => ({
   family: "scales",
@@ -152,6 +155,26 @@ describe("settleDirection", () => {
     expect(sheetId(sheet({ exercise: settleDirection(ex) }))).toBe(sheetId(sheet({ exercise: ex })));
     const pulse = scale({ family: "pulse", direction: "up" });
     expect(settleDirection(pulse)).toBe(pulse);
+  });
+
+  it("moves a Shift & return saved from a recommendation pill — the stated cost", () => {
+    // The pills are the drill's other door, and they mint the value the catalogue
+    // does not, so a sheet saved from one lands on a second tile once it is settled.
+    // Pinned so the choice stays a stated cost: if the pills ever mint the settled
+    // value themselves, the comment on settleDirection is out of date.
+    // Cleared up to the technique routine's Shift & return, so it is the step on offer.
+    const steps = ROUTINES.flatMap((r) => r.steps);
+    const before = steps.slice(0, steps.findIndex((st) => st.family === "shifting"));
+    const runs = before.map((st) => ({ key: stepKey(st), overall: 92 }) as PracticeRun);
+    const rows = recommendations({ runs, ladderActive: false, ladderCleared: [], strings: [], weakestSkill: "shifting" });
+    const pills = rows.filter((r) => r.exercise.family === "shifting");
+    expect(pills.map((r) => r.label)).toEqual(["Next up", "Weakest"]);
+    for (const pill of pills) {
+      const saved = sheet({ exercise: pill.exercise });
+      const settled = sheet({ exercise: settleDirection(pill.exercise) });
+      expect(settled.exercise.direction).toBe("updown");
+      expect(sheetId(settled)).not.toBe(sheetId(saved));
+    }
   });
 
   it("keeps every catalogue search hit on the id it has always been saved under", () => {
