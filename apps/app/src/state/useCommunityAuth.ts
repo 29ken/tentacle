@@ -288,16 +288,31 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // below leaves those buckets under this account's own scope, where only this
     // account signing back in can reach them, and the sync then merges and uploads
     // them. Nothing is ever attached to whoever signs in next (audit b3#48). The
-    // shelf module is imported lazily like the purge is, so auth does not pull the
-    // library into its module graph.
+    // shelf and studio modules are imported lazily like the purge is, so auth does
+    // not pull the library or the Studio into its module graph.
+    //
+    // The practice reaches the server by two roads. The snapshot (runs, sheets,
+    // gamify, deep) goes up through usePracticeSync; the Studio's day buckets go up
+    // separately, a PUT per whole minute practised (useStudioStatsSync), and that
+    // PUT swallows failure. A Studio-only session practised offline never changes
+    // the snapshot, so asking the snapshot alone answered "nothing" and the minutes
+    // were purged with no hold — off the leaderboard, the hours ladder and Inky's
+    // growth, while the server kept its last successful total. Either road failing
+    // holds the practice.
     const held: { practice: FlushResult | null; library: FlushResult | null } = { practice: null, library: null };
     if (username && get().token && !opts.purge) {
-      const [{ flushPracticeSync }, { flushShelfSync }] = await Promise.all([
+      const [{ flushPracticeSync }, { flushShelfSync }, { flushStudioMinutes }] = await Promise.all([
         import("./usePracticeSync.ts"),
         import("../library/shelf/shelfSync.ts"),
+        import("./useStudioStatsSync.ts"),
       ]);
-      const [practice, library] = await Promise.all([flushPracticeSync(), flushShelfSync()]);
+      const [practice, library, minutes] = await Promise.all([
+        flushPracticeSync(),
+        flushShelfSync(),
+        flushStudioMinutes(),
+      ]);
       if (flushHeld(practice)) held.practice = practice;
+      else if (flushHeld(minutes)) held.practice = minutes;
       if (flushHeld(library)) held.library = library;
     }
     if (opts.revoke) await opts.revoke().catch(() => undefined);

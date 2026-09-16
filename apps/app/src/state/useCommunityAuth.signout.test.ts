@@ -49,6 +49,12 @@ const shelf = vi.hoisted(() => ({
 vi.mock("../library/shelf/shelfSync.ts", () => shelf);
 const scans = vi.hoisted(() => ({ parkUnsentScans: vi.fn((): boolean => false) }));
 vi.mock("../library/shelf/scanSync.ts", () => scans);
+// The Studio's own flush — stood in for the same way, so the sign-out's wiring of
+// the two roads can be exercised without the studio store's module graph.
+const studio = vi.hoisted(() => ({
+  flushStudioMinutes: vi.fn(async (): Promise<"synced" | "nothing" | "failed" | "blocked"> => "nothing"),
+}));
+vi.mock("./useStudioStatsSync.ts", () => studio);
 
 import { accountScope, scopeSuffix } from "./accountScope.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
@@ -56,6 +62,7 @@ import { _setFlusherForTests, flushPracticeSync } from "./usePracticeSync.ts";
 
 const HISTORY = "tentacle.history.v1" + scopeSuffix("ken");
 const FOLDERS = "tentacle.library.folders" + scopeSuffix("ken");
+const STUDIO = "tentacle.studio.v1" + scopeSuffix("ken");
 
 const KEN_PROFILE = { username: "ken", created_at: "2026-01-01T00:00:00Z", consent_status: "granted" as const };
 const KEN = KEN_PROFILE as never;
@@ -71,6 +78,8 @@ beforeEach(() => {
   accountScope.releaseLibrary("ken");
   shelf.flushShelfSync.mockResolvedValue("nothing");
   scans.parkUnsentScans.mockReturnValue(false);
+  storage.setItem(STUDIO, '{"totals":{"daily":{"2026-09-14":1500000},"lifetimeMs":1500000}}');
+  studio.flushStudioMinutes.mockResolvedValue("nothing");
 });
 
 afterEach(() => {
@@ -89,6 +98,31 @@ describe("flushPracticeSync", () => {
 });
 
 describe("signOut", () => {
+  it("holds the studio minutes too when only THEIR upload failed", async () => {
+    // A Studio-only session practised offline: the snapshot is unchanged, so its
+    // flush has nothing to say — the minutes are what did not reach the server.
+    _setFlusherForTests(async () => "nothing");
+    studio.flushStudioMinutes.mockResolvedValue("failed");
+    await useCommunityAuth.getState().signOut();
+    expect(studio.flushStudioMinutes).toHaveBeenCalledTimes(1);
+    expect(accountScope.practiceHeld("ken")).toBe(true);
+    expect(storage.dump()[STUDIO]).toContain("1500000"); // the day bucket is still there
+    expect(notices.notify).toHaveBeenCalledWith(expect.objectContaining({ key: "practice-held" }));
+  });
+
+  it("flushes the studio minutes while the token is still this account's", async () => {
+    _setFlusherForTests(async () => "nothing");
+    let tokenAtFlush: string | null | undefined;
+    studio.flushStudioMinutes.mockImplementation(async () => {
+      tokenAtFlush = useCommunityAuth.getState().token;
+      return "synced" as const;
+    });
+    await useCommunityAuth.getState().signOut();
+    expect(tokenAtFlush).toBe("t");
+    expect(accountScope.practiceHeld("ken")).toBe(false);
+    expect(storage.dump()[STUDIO]).toBeUndefined();
+  });
+
   it("purges as before when the upload lands", async () => {
     _setFlusherForTests(async () => "synced");
     await useCommunityAuth.getState().signOut();
