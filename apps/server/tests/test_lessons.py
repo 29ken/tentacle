@@ -123,6 +123,31 @@ def test_extract_json_tolerates_fenced_or_noisy_output():
     assert _extract_json("no json here") is None
 
 
+def test_extract_json_accepts_only_an_object():
+    """json.loads is happy to return a list, a string or a number, and each of those
+    is a non-None value the attempt used to count as a success — so the lesson died
+    in _to_summary's .get(), outside the per-attempt try, with the other provider
+    never asked. Valid JSON that is not an object is not a summary."""
+    assert _extract_json('"just a string"') is None
+    assert _extract_json("42") is None
+    assert _extract_json("[1, 2, 3]") is None
+    # A one-element array of the right object is the one shape worth rescuing.
+    assert _extract_json('[{"headline": "h"}]') == {"headline": "h"}
+
+
+def test_a_non_object_answer_falls_through_to_the_other_provider(monkeypatch):
+    """Gemini with response_mime_type=application/json and no schema does answer
+    with a top-level array now and then. That has to be the other provider's turn,
+    not a generic 'something went wrong' after both providers were billed."""
+    _both_keys(monkeypatch)
+    monkeypatch.setattr(summ, "_gemini_summarize", lambda *a, **k: summ.Result(value="[1, 2]"))
+    monkeypatch.setattr(summ, "_claude_summarize", lambda *a, **k: summ.Result(value=_GOOD_JSON))
+
+    s = summ.correct_and_summarize(Transcript(text="a lesson"))
+    assert s.headline == "bow distribution"
+    assert ":claude:" in s.engine
+
+
 def test_to_summary_coerces_lists():
     s = _to_summary({"headline": "Bow distribution",
                      "topics": ["détaché", 123, "  "],
@@ -720,17 +745,118 @@ def test_claude_answering_with_no_text_block_is_a_failure_not_a_summary(monkeypa
         content = []                                    # refusal: no text block at all
         usage = None
 
+    class _Stream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        @staticmethod
+        def get_final_message():
+            return _Msg()
+
     class _Client:
         class messages:
             @staticmethod
-            def create(**k):
-                return _Msg()
+            def stream(**k):
+                return _Stream()
 
     import anthropic
     monkeypatch.setattr(anthropic, "Anthropic", lambda **k: _Client())
     with pytest.raises(summ.SummaryError) as ei:
         summ.correct_and_summarize(Transcript(text="a lesson"))
     assert "empty response" in str(ei.value)
+
+
+def _sse(events: list[dict]) -> bytes:
+    """A Messages stream body, the way the API sends one."""
+    import json as _json
+
+    return "".join(
+        f"event: {e['type']}\ndata: {_json.dumps(e)}\n\n" for e in events
+    ).encode()
+
+
+def _claude_stream_transport(seen: list[dict], text: str):
+    """A transport standing in for api.anthropic.com: records the request body and
+    answers it with a complete streamed message carrying ``text``."""
+    import httpx2
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        import json as _json
+
+        seen.append(_json.loads(request.content))
+        body = _sse([
+            {"type": "message_start", "message": {
+                "id": "msg_1", "type": "message", "role": "assistant",
+                "model": "claude-sonnet-5", "content": [], "stop_reason": None,
+                "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 1},
+            }},
+            {"type": "content_block_start", "index": 0,
+             "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "text_delta", "text": text}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+             "usage": {"output_tokens": 7}},
+            {"type": "message_stop"},
+        ])
+        return httpx2.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    return httpx2.MockTransport(handle)
+
+
+def test_the_claude_leg_can_ask_for_a_long_lessons_output_budget(monkeypatch):
+    """Through the REAL anthropic client, against a fake wire. A non-streaming
+    create() with max_tokens past ~21k never left the process: the SDK worked out
+    such a reply could take over ten minutes and raised ValueError('Streaming is
+    required…') before sending — caught below as 'summarization failed', so the
+    Claude leg was dead for any lesson past forty minutes, primary or fallback.
+    The other tests stub the client, which is how that guard never fired in CI."""
+    import anthropic
+    import httpx2
+
+    seen: list[dict] = []
+    real = anthropic.Anthropic
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")  # the real client refuses an empty key
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **k: real(
+        **k, http_client=httpx2.Client(transport=_claude_stream_transport(seen, _GOOD_JSON))))
+
+    res = summ._claude_summarize("user prompt", "claude-sonnet-5", summ._MAX_OUTPUT_TOKENS)
+    assert _extract_json(res.value)["headline"] == "bow distribution"
+    assert res.tokens_out == 7
+    assert seen and seen[0]["max_tokens"] == summ._MAX_OUTPUT_TOKENS
+    assert seen[0].get("stream") is True, "a reply this long is a long request"
+
+
+def test_the_gemini_call_is_bounded_in_time(monkeypatch):
+    """google-genai's default is NO timeout: its httpx client is built with
+    timeout=None and every request goes out with no connect or read limit, so a
+    request that stalls after the handshake pins the worker thread, its 80 MB of
+    audio and a concurrency permit until the task is restarted."""
+    from google import genai
+    from google.genai import types
+
+    built: list[dict] = []
+
+    class _Models:
+        @staticmethod
+        def generate_content(**k):
+            return "resp"
+
+    class _Client:
+        def __init__(self, **k):
+            built.append(k)
+            self.models = _Models()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr(genai, "Client", _Client)
+    assert summ._gemini_call("u", "m", 100) == "resp"
+    opts = built[0].get("http_options")
+    assert isinstance(opts, types.HttpOptions)
+    assert opts.timeout == summ._PROVIDER_TIMEOUT_MS
+    assert opts.timeout == 600_000, "milliseconds — the unit HttpOptions.timeout is in"
 
 
 # --- Durability, cost, and the per-user spend ceiling -------------------------
@@ -1224,6 +1350,29 @@ def test_a_finished_lesson_leaves_nothing_in_the_ledger(monkeypatch, lessons_db)
     assert retention.outstanding() == [], "a confirmed DELETE strikes the entry"
 
 
+def _age_ledger(seconds: float) -> None:
+    """Backdate every ledger row, as if it had been written ``seconds`` ago.
+
+    The sweep takes only rows older than a live transcription can be — a fresh row
+    is, as far as the sweep can tell, a lesson somebody is in the middle of — so a
+    test of the sweep first lets the rows grow old enough to be orphans.
+    """
+    from app.lessons import db as ldb
+    from app.lessons import retention
+
+    conn = ldb.connect()
+    try:
+        conn.execute("UPDATE provider_objects SET created_at = ?",
+                     (retention.iso_seconds_ago(seconds),))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# Older than any live lesson could be: the sweep's cut plus a margin.
+_ORPHAN_AGE_S = transcribe_mod._LIVE_GRACE_S + 60
+
+
 def test_the_sweep_goes_back_for_what_a_dead_process_left(monkeypatch, lessons_db):
     """A Spot reclaim kills the task mid-poll: the finally never runs, and before
     the ledger nothing could ever name the copy left at Gladia. Now the next boot
@@ -1234,6 +1383,7 @@ def test_the_sweep_goes_back_for_what_a_dead_process_left(monkeypatch, lessons_d
     monkeypatch.setenv("GLADIA_API_KEY", "k")
     monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: _RecordingGladia())
     # The process dies before cleanup: model it as the cleanup simply not happening.
+    real_forget = transcribe_mod._forget
     monkeypatch.setattr(transcribe_mod, "_forget", lambda *a, **k: False)
     assert transcribe_mod.transcribe(b"x", "l.m4a", job_id="job-9").text == "hi"
     left = retention.outstanding()
@@ -1244,16 +1394,121 @@ def test_the_sweep_goes_back_for_what_a_dead_process_left(monkeypatch, lessons_d
     assert {j for _u, j, _t in left} == {"job-9"}
     assert _RecordingGladia.deleted == [], "nothing was deleted — the process was gone"
 
-    # A new process boots. reclaim_orphans is what main.py runs; it sweeps.
-    monkeypatch.undo()  # restore the real _forget
-    monkeypatch.setenv("TENTACLE_LESSONS_DB", lessons_db)
-    monkeypatch.setenv("GLADIA_API_KEY", "k")
-    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: _RecordingGladia())
+    # A new process boots, long enough later that the rows cannot be a live lesson's.
+    # reclaim_orphans is what main.py runs; it sweeps. Only _forget goes back to the
+    # real one: monkeypatch.undo() would also undo the autouse offline guard (the
+    # provider keys, the IMSLP stub) for the rest of the test, and this half must
+    # stay as hermetic as every other.
+    monkeypatch.setattr(transcribe_mod, "_forget", real_forget)
+    _age_ledger(_ORPHAN_AGE_S)
     jobs.reclaim_orphans()
+    jobs.wait_for_sweep()
     assert sorted(_RecordingGladia.deleted) == [
         "https://api.gladia.io/file/aud-1",
         "https://api.gladia.io/v2/pre-recorded/j-1",
     ]
+    assert retention.outstanding() == []
+
+
+def test_the_sweep_leaves_a_live_lessons_objects_alone(monkeypatch, lessons_db):
+    """Three lessons may be in flight at once, and every one of them has its two
+    objects on the books from before they are used until after the poll. A second
+    player's submit runs the sweep — and it used to take EVERY row, deleting the
+    first lesson's audio and transcript at the provider mid-poll: the next poll
+    404'd, the lesson failed, and Gladia had already billed it. Rows younger than a
+    live run can be are not the sweep's to take."""
+    from app.lessons import jobs, retention
+
+    _RecordingGladia.deleted = []
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: _RecordingGladia())
+    # Lesson A, mid-poll: both objects recorded, neither released.
+    retention.remember("https://api.gladia.io/file/aud-A", "job-A")
+    retention.remember("https://api.gladia.io/v2/pre-recorded/j-A", "job-A")
+
+    # Lesson B is submitted while A polls.
+    jobs.create(user_id=2)
+    jobs.wait_for_sweep()
+    assert _RecordingGladia.deleted == [], "a live lesson's objects were retracted under it"
+    assert len(retention.outstanding()) == 2
+
+    # Long after any lesson could still be running, the same rows ARE orphans.
+    _age_ledger(_ORPHAN_AGE_S)
+    jobs.create(user_id=2)
+    jobs.wait_for_sweep()
+    assert sorted(_RecordingGladia.deleted) == [
+        "https://api.gladia.io/file/aud-A",
+        "https://api.gladia.io/v2/pre-recorded/j-A",
+    ]
+    assert retention.outstanding() == []
+
+
+def test_the_sweep_runs_off_the_request_thread_and_backs_off_a_refusal(monkeypatch, lessons_db):
+    """The sweep is network DELETEs, ten seconds of budget each, and it ran inline in
+    jobs.create() — on the request thread of POST /lessons/process, with the
+    concurrency slot held, before the job id went back. A provider refusing its
+    DELETEs turned every submit into a wait through the whole backlog, and a refused
+    row was retried on every submit for ever. Now the request thread only checks
+    whether anything is due; the DELETEs happen elsewhere, and a refusal pushes the
+    row's next try out."""
+    import threading
+
+    from app.lessons import db as ldb
+    from app.lessons import jobs, retention
+
+    on_threads: list[str] = []
+
+    class Refusing(_RecordingGladia):
+        def delete(self, url, headers=None, timeout=None):
+            on_threads.append(threading.current_thread().name)
+            type(self).deleted.append(url)
+            return _FakeResponse(503, {})
+
+    Refusing.deleted = []
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: Refusing())
+    retention.remember("https://api.gladia.io/file/aud-old", "job-old")
+    _age_ledger(_ORPHAN_AGE_S)
+
+    jobs.create(user_id=2)
+    jobs.wait_for_sweep()
+    assert Refusing.deleted == ["https://api.gladia.io/file/aud-old"]
+    assert on_threads and all(n != threading.main_thread().name for n in on_threads), \
+        "the DELETE ran on the request thread"
+
+    conn = ldb.connect()
+    try:
+        row = conn.execute(
+            "SELECT attempts, next_try_at FROM provider_objects WHERE url = ?",
+            ("https://api.gladia.io/file/aud-old",),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row["attempts"] == 1
+    assert row["next_try_at"] > retention._utcnow_iso(), "a refusal must defer the next try"
+
+    # The very next submit does not ask again: the row is not due.
+    jobs.create(user_id=2)
+    jobs.wait_for_sweep()
+    assert Refusing.deleted == ["https://api.gladia.io/file/aud-old"], "retried before it was due"
+    assert retention.outstanding() == [], "a deferred row is not outstanding until its time"
+
+
+def test_a_sweep_takes_a_bounded_batch(monkeypatch, lessons_db):
+    """Two hundred leftovers is two hundred DELETEs; one sweep takes a batch and the
+    next sweep takes the next, so no single run — at boot, say — sits in the
+    provider's queue for half an hour."""
+    from app.lessons import retention
+
+    _RecordingGladia.deleted = []
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: _RecordingGladia())
+    for i in range(transcribe_mod._SWEEP_BATCH + 5):
+        retention.remember(f"https://api.gladia.io/file/aud-{i:03d}", None)
+    _age_ledger(_ORPHAN_AGE_S)
+    assert transcribe_mod.sweep_provider_leftovers() == transcribe_mod._SWEEP_BATCH
+    assert len(retention.outstanding()) == 5
+    assert transcribe_mod.sweep_provider_leftovers() == 5
     assert retention.outstanding() == []
 
 
@@ -1279,6 +1534,7 @@ def test_a_refused_delete_stays_on_the_books(monkeypatch, lessons_db):
             return _FakeResponse(404, {})
 
     monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: Gone())
+    _age_ledger(_ORPHAN_AGE_S)
     assert transcribe_mod.sweep_provider_leftovers() == 2
     assert retention.outstanding() == []
 
@@ -1287,6 +1543,7 @@ def test_the_sweep_needs_a_key_and_says_so(monkeypatch, lessons_db, caplog):
     from app.lessons import retention
 
     retention.remember("https://api.gladia.io/file/aud-x", "job-x")
+    _age_ledger(_ORPHAN_AGE_S)
     monkeypatch.delenv("GLADIA_API_KEY", raising=False)
     with caplog.at_level(logging.WARNING, logger="tentacle"):
         assert transcribe_mod.sweep_provider_leftovers() == 0

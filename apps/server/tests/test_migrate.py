@@ -305,6 +305,55 @@ def test_the_partial_device_token_index_is_replaced_on_a_database_that_has_one(p
     assert _unindexed_user_fks(pg_db) == []
 
 
+# The provider ledger as 0014 built it, before the back-off columns.
+_LEDGER_0014 = """
+CREATE TABLE public.provider_objects (
+    url        TEXT PRIMARY KEY,
+    job_id     TEXT,
+    created_at TEXT NOT NULL
+)
+"""
+
+
+def test_0017_adds_the_backoff_columns_to_a_ledger_that_predates_them(pg_db, monkeypatch):
+    """A database that got the ledger from 0014 (or from the auto-init at the time) has
+    rows in it with no `attempts` and no `next_try_at`; retention.outstanding filters on
+    the second and retention.defer writes both, so a ledger left in 0014's shape would
+    fail every sweep. Both builders have to grow the columns onto an EXISTING table —
+    `CREATE TABLE IF NOT EXISTS` is a no-op there — and an existing row has to come out
+    as never refused and due now.
+    """
+    from app import db_pg
+
+    monkeypatch.setenv("DATABASE_URL", pg_db)
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        c.execute(_LEDGER_0014)
+        c.execute(
+            "INSERT INTO public.provider_objects (url, job_id, created_at)"
+            " VALUES ('https://api.gladia.io/file/aud-old', 'j', '2026-09-01T00:00:00.000Z')"
+        )
+    assert "attempts" not in _columns(pg_db, "provider_objects"), (
+        "the state this test exists for was not set up"
+    )
+
+    migrate.main(["up"])  # 0014 is IF NOT EXISTS and skips the table; 0017 ALTERs it
+    assert {"attempts", "next_try_at"} <= _columns(pg_db, "provider_objects")
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        row = c.execute(
+            "SELECT attempts, next_try_at FROM public.provider_objects"
+        ).fetchone()
+    assert row == (0, None), "an existing row must read as never refused and due now"
+
+    # The boot-time auto-init over the same old shape has to land in the same place.
+    _wipe(pg_db)
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        c.execute(_LEDGER_0014)
+    db_pg.reset_init_cache()
+    monkeypatch.setenv("TENTACLE_LESSONS_DB", pg_db)
+    from app.lessons import db as lessons_db
+
+    lessons_db.connect().close()
+    assert {"attempts", "next_try_at"} <= _columns(pg_db, "provider_objects")
 def test_the_first_login_stamp_is_backfilled_from_what_sign_out_cannot_erase(pg_db, monkeypatch):
     """0016 has to stamp the accounts that were in use BEFORE the stamp existed.
 

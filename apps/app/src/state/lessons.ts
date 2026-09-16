@@ -209,8 +209,21 @@ export function newLessonId(): string {
  * better failure than losing the whole list.
  */
 export async function hydrateLessonsFromMirror(): Promise<void> {
+  // Whose mirror this read is FOR, captured before the await — the same guard
+  // useStudioSession.hydrateFromMirror has, for the same race. readLessonsMirror
+  // resolves the file from the scope at call time, and save() below writes
+  // through scopedKey(KEY) and the mirror named after whoever owns the scope
+  // THEN. A sign-out landing inside the bridge read (a term of transcripts is
+  // several MB) would union the outgoing account's lessons into the anonymous
+  // list, write them under the bare key and the anonymous mirror, and show them
+  // signed out on a shared device until the next sign-in erased them.
+  const owner = accountScope.owner();
   const mirrored = await readLessonsMirror();
   if (!mirrored || mirrored.length === 0) return;
+  // The scope moved while the file was in flight: this read belongs to a scope
+  // that is no longer the one we would write back to. reload() has already
+  // started the incoming scope's own hydrate.
+  if (accountScope.owner() !== owner) return;
   // Read state AFTER the await: a lesson may have landed while the file loaded.
   const cur = useLessons.getState().lessons;
   const have = new Set(cur.map((l) => l.id));
