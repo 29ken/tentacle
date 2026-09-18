@@ -136,6 +136,12 @@ updates:
       # boto3 + pydantic-core down with it. Same floor, same exit: delete with the two above.
       - dependency-name: "scipy"
         versions: [">=1.18"]
+      # contourpy joined them 2026-09-15: 1.4.0 declares Requires-Python >=3.12 (a
+      # matplotlib transitive that lives only in the lock), and as a minor bump it took
+      # the grouped python PR #1044 down with it (boto3, google-genai and anthropic in the
+      # batch were fine). Same floor, same exit: delete with the three above.
+      - dependency-name: "contourpy"
+        versions: [">=1.4"]
       # websockets 17 is not our floor. It is only in requirements.lock.txt, pulled in by
       # uvicorn[standard] (which allows >=13, uncapped) and by google-genai — and every
       # google-genai release through 2.23.0 declares websockets<17.0, so the bump (#1033)
