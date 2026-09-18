@@ -32,7 +32,7 @@ psycopg-pool==3.3.1           # the `pool` extra above resolves this separately 
 music21==10.5.0              # MusicXML parse/normalize (scoring + library timelines)
 google-auth==2.58.0          # verify Google Sign-In ID tokens (/community/oauth/google); lazily imported, only needed when Google sign-in is configured
                              # Floor is set by google-genai below (google-auth[requests]>=2.56), so the two move together.
-boto3==1.43.91               # S3 for imported PDF scans (app/library/scanstore.py); lazily imported, only needed when TENTACLE_SCAN_BUCKET is set
+boto3==1.43.93               # S3 for imported PDF scans (app/library/scanstore.py); lazily imported, only needed when TENTACLE_SCAN_BUCKET is set
 
 # Score-based intonation scoring (adapted from 29ken/main-tentacles)
 librosa==0.11.0              # pYIN pitch detection + onset detection; chroma + DTW (compare)
@@ -57,8 +57,8 @@ numpy==2.4.6                 # array ops for the scoring/compare pipelines
 # settled behaviour in the 1.x line. Now pinned outright, which is the same argument
 # taken to its conclusion — an image rebuild could otherwise resolve to an SDK that
 # handles a truncated/thinking response differently.
-google-genai==2.22.0      # /lessons/process summary via Gemini (default when GEMINI_API_KEY set)
-anthropic==1.4.0        # …or via Claude (when ANTHROPIC_API_KEY set); self-disables without a key
+google-genai==2.23.0      # /lessons/process summary via Gemini (default when GEMINI_API_KEY set)
+anthropic==1.5.0        # …or via Claude (when ANTHROPIC_API_KEY set); self-disables without a key
 
 # Push notifications (APNs). Both are OPTIONAL and probed at runtime — without
 # them app/community/push.py reports is_configured() False and every send is a
