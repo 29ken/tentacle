@@ -89,6 +89,14 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **A re-created provider identity on a bound email is a 409, not a 500 — IMAGE
+      (branch `community`).** `/oauth/firebase` and `/oauth/google` used to INSERT a
+      second verified row for an email already bound to an OLD firebase_uid / google_sub
+      and trip `idx_users_verified_email` on every attempt; they now refuse with
+      "an account already uses this email with a different sign-in". No stack, no
+      migration. **Verify:** sign in with a fresh Firebase uid for an email that already
+      has a Firebase account → `409` with that `detail` (not "something went wrong on
+      our end").
 - [ ] **Upload 400s keep their reason, drop the server's temp path — IMAGE (branch
       `karaoke`, + the `library` search-502 call site).** music21/soundfile/ffmpeg name the
       file they were handed, and that was the API's own `/tmp/tmp….musicxml` path echoed to

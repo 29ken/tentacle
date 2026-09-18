@@ -7,6 +7,33 @@ from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechani
 router = APIRouter()
 
 
+def _refuse_if_email_bound_elsewhere(conn: sqlite3.Connection, email: str | None) -> None:
+    """A provider sign-in for an email a VERIFIED row already holds under some
+    OTHER provider id — the same provider, a different uid: a Firebase account
+    deleted and re-created, a Google account re-issued, a project moved.
+
+    The link step above each caller only adopts a row whose provider column is
+    still empty, so this row is skipped, and the provision step then INSERTs a
+    second verified row with the same email — which idx_users_verified_email
+    refuses, as a 500, on every attempt, forever. Say what is wrong instead. (The
+    caller proved they own the address — the provider verified it — so naming the
+    collision reveals nothing to a stranger.)
+
+    Whether such a row should be RE-BOUND to the new identity is an open ruling
+    (audit re-audit Q5); until then the honest answer is a refusal, not a crash.
+    """
+    if not email:
+        return
+    if conn.execute(
+        "SELECT 1 FROM users WHERE email = ? AND email_verified = 1", (email,)
+    ).fetchone():
+        raise HTTPException(
+            status_code=409,
+            detail="an account already uses this email with a different sign-in — "
+            "sign in the way you first joined",
+        )
+
+
 @router.post("/register")
 def register(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
@@ -380,6 +407,10 @@ def oauth_google(
     # 3) New player — provision an account from the Google profile. Google already
     #    verified the email, so the account starts email-verified (no code needed).
     if user is None:
+        # …unless a verified row already holds the email under another Google id
+        # (see _refuse_if_email_bound_elsewhere): refuse it plainly rather than let
+        # the INSERT below trip the unique index.
+        _refuse_if_email_bound_elsewhere(conn, email)
         # The age gate runs on EVERY account creation (400s if the fields are
         # absent; the client answers with the age screen and retries). New-account
         # branch only — a returning Google user is never re-asked.
@@ -478,6 +509,9 @@ def oauth_firebase(
     #    plus the age gate + Terms acceptance; a bare provider sign-in sends none
     #    and gets a derived handle (mirrors /oauth/google).
     if user is None:
+        # A verified row already bound to a DIFFERENT firebase_uid (the account was
+        # deleted and re-created upstream) is refused here, not crashed on below.
+        _refuse_if_email_bound_elsewhere(conn, email)
         if body.username:
             username = body.username.lower().strip()
             if not USERNAME_RE.match(username):
