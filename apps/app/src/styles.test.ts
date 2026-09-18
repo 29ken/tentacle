@@ -154,15 +154,25 @@ describe("the text-size setting", () => {
 describe("every token a stylesheet asks for", () => {
   const sheets = [CSS, SKINS, DEEP].join("\n");
   const declared = new Set([...sheets.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
-  const walk = (dir: string, out: string[]): string[] => {
+  const walk = (dir: string, out: { file: string; text: string; test: boolean }[]) => {
     for (const name of readdirSync(dir)) {
       const full = join(dir, name);
       if (statSync(full).isDirectory()) walk(full, out);
-      else if (/\.tsx?$/.test(name)) out.push(readFileSync(full, "utf8"));
+      else if (/\.tsx?$/.test(name)) {
+        out.push({
+          file: full.slice(src.length),
+          text: readFileSync(full, "utf8"),
+          test: /\.test\.tsx?$/.test(name),
+        });
+      }
     }
     return out;
   };
-  const components = walk(new URL(".", import.meta.url).pathname, []).join("\n");
+  const src = new URL(".", import.meta.url).pathname;
+  const files = walk(src, []);
+  // A test quoting a name is not a component declaring one — leave tests out, or a
+  // comment in this file naming a dead token would vouch for it.
+  const components = files.filter((f) => !f.test).map((f) => f.text).join("\n");
   for (const m of components.matchAll(/["'`](--[\w-]+)["'`:]/g)) declared.add(m[1]);
 
   it("is declared somewhere", () => {
@@ -171,5 +181,24 @@ describe("every token a stylesheet asks for", () => {
       if (!declared.has(m[1])) orphans.add(m[1]);
     }
     expect([...orphans]).toEqual([]);
+  });
+
+  // The same hole, inline. A `style={{ … }}` in a component is a stylesheet the
+  // scan above never reads, and it is where the community feed's post menu asked
+  // for Material's outline-variant token under Material's own name (md-sys-color),
+  // not this app's, and drew with no border and, its fallback being just as dead,
+  // no background.
+  // Only a bare `var(--x)` is held to this: one with a literal fallback still
+  // paints, so that is a colour choice, not a hole. A NESTED fallback is bare on
+  // the inside, which is exactly the case that shipped.
+  it("is declared when a component asks for it with no fallback", () => {
+    const orphans: string[] = [];
+    for (const { file, text, test } of files) {
+      if (test) continue; // a test quoting a dead name is not a component drawing with one
+      for (const m of text.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)) {
+        if (!declared.has(m[1])) orphans.push(`${m[1]} ← ${file}`);
+      }
+    }
+    expect(orphans).toEqual([]);
   });
 });
