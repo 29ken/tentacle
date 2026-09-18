@@ -819,6 +819,45 @@ def test_firebase_taken_username_rejected(client, firebase):
     assert r.status_code == 409
 
 
+def test_firebase_recreated_identity_on_a_bound_email_is_refused(client, firebase):
+    # Anna joined through Firebase, then her Firebase account was deleted and
+    # re-created upstream (or the project moved): the SAME verified email now
+    # arrives under a NEW uid. Step 1 misses (new uid), step 2 skips the row (its
+    # firebase_uid is not NULL), and step 3's INSERT used to trip
+    # idx_users_verified_email — a 500 on every attempt, forever. It is a refusal.
+    firebase["tok-old"] = _fb_identity("fb-uid-old", email="anna@example.com")
+    first = client.post(
+        "/community/oauth/firebase",
+        json=_adult_gate({"id_token": "tok-old", "username": "anna"}),
+    )
+    assert first.status_code == 200, first.text
+
+    firebase["tok-new"] = _fb_identity("fb-uid-new", email="anna@example.com")
+    r = client.post(
+        "/community/oauth/firebase",
+        json=_adult_gate({"id_token": "tok-new", "username": "anna2"}),
+    )
+    assert r.status_code == 409, r.text
+    assert "different sign-in" in r.json()["detail"]
+    # Nothing was provisioned on the side: the handle she asked for is still free,
+    # and her original account is untouched.
+    assert _username_free(client, "anna2")
+    again = client.post("/community/oauth/firebase", json={"id_token": "tok-old"})
+    assert again.status_code == 200 and again.json()["user"]["username"] == "anna"
+
+
+def test_google_reissued_identity_on_a_bound_email_is_refused(client, google):
+    # The same shape on the Google path: a verified row bound to an OLD google_sub.
+    google["tok-old"] = _identity("google-sub-old", email="anna@gmail.com")
+    first = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok-old"}))
+    assert first.status_code == 200, first.text
+
+    google["tok-new"] = _identity("google-sub-new", email="anna@gmail.com")
+    r = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok-new"}))
+    assert r.status_code == 409, r.text
+    assert "different sign-in" in r.json()["detail"]
+
+
 def test_firebase_signup_requires_terms_with_age(client, firebase):
     # Half an answer to the age/terms gate is rejected, same as register.
     firebase["tok"] = _fb_identity("fb-uid-3", email="kid@example.com")
