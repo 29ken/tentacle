@@ -337,8 +337,11 @@ export function PostCard({
                   minWidth: 180,
                   padding: 4,
                   borderRadius: 10,
-                  background: "var(--md-sys-color-surface-container-high, var(--md-sys-color-surface))",
-                  border: "1px solid var(--md-sys-color-outline-variant)",
+                  // --md-sys-color-* is not a name this app defines (the tokens are
+                  // --md-*), so this menu drew with no background and no border —
+                  // the list floated over the post it belongs to.
+                  background: "var(--md-surface-container-high, var(--md-surface))",
+                  border: "1px solid var(--md-outline-variant)",
                   boxShadow: "0 6px 20px rgba(0,0,0,.22)",
                   display: "flex",
                   flexDirection: "column",
