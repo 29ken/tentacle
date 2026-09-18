@@ -464,6 +464,24 @@ it can actually decide:
       https://api.jointentacle.com/v1/health` returns 200 with a `sha` at or past
       `9f902a7a`; then one Google sign-in, and — if `TENTACLE_SCAN_BUCKET` is set — one
       scanned-PDF import landing in the bucket.
+- [ ] **boto3 1.43.91 → 1.43.93, google-genai 2.22.0 → 2.23.0, anthropic 1.4.0 → 1.5.0
+      (Dependabot #1044, carried on `infra`) — IMAGE.** The python group of 2026-09-15
+      went red on contourpy 1.4.0 (Requires-Python >=3.12 — a lock-only transitive via
+      music21 → matplotlib), so contourpy is floored in `dependabot.yml` and the three
+      good members land in `e42b8957` instead. Three pinned bumps in
+      `apps/server/requirements.txt` with the lock regenerated alongside — this time by
+      the **docker** branch of `scripts/lock_requirements.sh`, so the lock header now
+      reads `python:3.11-slim linux/arm64` (the "regenerate the lock with Docker" entry
+      above is satisfied on the lock side; its `pip check` half is still yours to see in
+      the build log). Eight transitives moved a patch/minor with it (botocore, httpx2,
+      httpcore2, idna, jiter, platformdirs, threadpoolctl, urllib3). google-genai and
+      anthropic are the two `/lessons/process` summarisers, each self-disabling without
+      its key; boto3 is the lazily imported S3 client for scans. Rides the next
+      `./deploy.sh` — no stack, no migration. CI ran the full server suite green.
+      **Verify:** after the roll, `curl -s https://api.jointentacle.com/v1/health`
+      returns 200 with a `sha` at or past `e42b8957`; the `docker build` log shows
+      `No broken requirements found`; then — if `GEMINI_API_KEY` or `ANTHROPIC_API_KEY`
+      is set — one `/v1/lessons/process` run returning a summary.
 - [ ] **Catalog count cache keyed on the file — IMAGE, no behaviour change in prod
       (branch `library`).** `catalog._cached_count` keyed on `id(conn)`, which CPython
       recycles; with one catalog file production could not be bitten, tests were. Rides the
