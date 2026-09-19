@@ -92,10 +92,10 @@ def register(
     try:
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, pass_salt, pass_hash, created_at, "
-            "birth_year, tos_accepted_at, tos_version, consent_status, role, email_verified) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0) RETURNING id",
+            "birth_year, birth_month, tos_accepted_at, tos_version, consent_status, role, "
+            "email_verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0) RETURNING id",
             (username, display, email, salt, pass_hash, now,
-             creds.birth_year, now, TOS_VERSION, consent_status, role),
+             creds.birth_year, creds.birth_month, now, TOS_VERSION, consent_status, role),
         )
         user_id = cur.fetchone()["id"]
     except db_pg.IntegrityError:
@@ -143,10 +143,10 @@ def register(
             raise HTTPException(status_code=409, detail="that username is taken")
         conn.execute(
             "UPDATE users SET display_name = ?, email = ?, pass_salt = ?, pass_hash = ?, "
-            "created_at = ?, birth_year = ?, tos_accepted_at = ?, tos_version = ?, "
-            "consent_status = ?, role = ? WHERE id = ?",
-            (display, email, salt, pass_hash, now, creds.birth_year, now, TOS_VERSION,
-             consent_status, role, existing["id"]),
+            "created_at = ?, birth_year = ?, birth_month = ?, tos_accepted_at = ?, "
+            "tos_version = ?, consent_status = ?, role = ? WHERE id = ?",
+            (display, email, salt, pass_hash, now, creds.birth_year, creds.birth_month, now,
+             TOS_VERSION, consent_status, role, existing["id"]),
         )
         user_id = existing["id"]
     # No session yet: the account is unverified until the emailed code is entered
@@ -433,8 +433,8 @@ def oauth_google(
         salt = cdb.new_salt()
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, google_sub, pass_salt, pass_hash, "
-            "created_at, email_verified, birth_year, tos_accepted_at, tos_version, consent_status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) RETURNING *",
+            "created_at, email_verified, birth_year, birth_month, tos_accepted_at, tos_version, "
+            "consent_status) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?) RETURNING *",
             (
                 username,
                 (identity.name or "").strip() or username,
@@ -444,6 +444,7 @@ def oauth_google(
                 cdb.random_password_hash(),  # no password — Google is the credential
                 cdb.utcnow_iso(),
                 body.birth_year,
+                body.birth_month,
                 cdb.utcnow_iso(),
                 TOS_VERSION,
                 consent_status,
@@ -557,8 +558,8 @@ def oauth_firebase(
         role = _normalize_role(body.role)
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, firebase_uid, pass_salt, "
-            "pass_hash, created_at, email_verified, birth_year, tos_accepted_at, "
-            "tos_version, consent_status, role) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?) "
+            "pass_hash, created_at, email_verified, birth_year, birth_month, tos_accepted_at, "
+            "tos_version, consent_status, role) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?) "
             "RETURNING *",
             (
                 username,
@@ -569,6 +570,7 @@ def oauth_firebase(
                 cdb.random_password_hash(),  # no local password — Firebase is the credential
                 cdb.utcnow_iso(),
                 body.birth_year,
+                body.birth_month,
                 tos_at,
                 tos_ver,
                 consent_status,

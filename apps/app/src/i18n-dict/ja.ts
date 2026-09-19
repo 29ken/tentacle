@@ -6,6 +6,8 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Birth month": "生まれた月",
+ "Choose a month": "月を選択",
  "Your teacher will see how many minutes you practise each day and when you last practised — including practice outside this class.": "先生には、あなたが毎日何分練習したか、最後に練習したのがいつかが表示されます。このクラス以外での練習も含まれます。",
  "Transfer ownership": "所有権を譲渡",
  "Make a co-teacher first — only a co-teacher can take over the class.": "先に共同教師を指名してください。クラスを引き継げるのは共同教師だけです。",

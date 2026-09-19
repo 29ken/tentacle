@@ -140,6 +140,14 @@ it can actually decide:
       migration. **Verify:** sign in with a fresh Firebase uid for an email that already
       has a Firebase account → `409` with that `detail` (not "something went wrong on
       our end").
+- [ ] **Birth month on the age gate — MIGRATION `0018_users_birth_month.sql` + IMAGE
+      (branch `community`).** `users.birth_month SMALLINT NULL`; `/register`, both
+      `/oauth/*` bodies and `/me/age-gate` accept `birth_month` (1–12) and the 13 and 18
+      checks subtract a year until the birth month has passed (the birth month itself
+      counts as not reached). A client that sends no month keeps the year-only rule.
+      Run `migrate up` before the image. **Verify:** `python -m app.migrate status` lists
+      `0018_users_birth_month` as `[x]`; a `/register` with `"birth_month": 13` answers
+      `422`.
 - [ ] **Class ownership transfer — IMAGE (branch `community`).** New
       `POST /community/classrooms/{id}/owner {username}`: the owner hands the class to
       an active co-teacher whose account is a consented teacher's and stays in it as a

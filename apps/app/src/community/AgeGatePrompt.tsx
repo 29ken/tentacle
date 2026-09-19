@@ -23,6 +23,8 @@ import { community, setAgeGateHandler } from "../api/community.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { LegalLinks } from "../ui/legalLinks.tsx";
 import { useAgeGate } from "./ageGate.ts";
+import { BirthMonthSelect } from "./BirthMonthSelect.tsx";
+import type { BirthMonth } from "./birthMonth.ts";
 
 export function AgeGatePrompt() {
   const token = useCommunityAuth((s) => s.token);
@@ -32,6 +34,9 @@ export function AgeGatePrompt() {
   const close = useAgeGate((s) => s.close);
 
   const [birthYear, setBirthYear] = useState("");
+  // Asked alongside the year: on its own the year counts a 12-year-old as 13
+  // from the first of January (see birthMonth.ts).
+  const [birthMonth, setBirthMonth] = useState<BirthMonth | null>(null);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,16 +51,22 @@ export function AgeGatePrompt() {
 
   const yearNow = new Date().getFullYear();
   const yearOk = /^\d{4}$/.test(birthYear) && +birthYear >= 1900 && +birthYear <= yearNow;
+  const dateOk = yearOk && birthMonth !== null;
 
   if (!open || token == null) return null;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!yearOk || !acceptedTerms || busy) return;
+    if (!dateOk || !acceptedTerms || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await community.resolveAgeGate(token, Number(birthYear), acceptedTerms);
+      const res = await community.resolveAgeGate(
+        token,
+        Number(birthYear),
+        acceptedTerms,
+        birthMonth,
+      );
       // 'granted' replays the blocked request; 'pending' (under-13) would only
       // 403 again, so it stops here with an explanation instead.
       close(res.consent_status === "granted" ? "granted" : "pending");
@@ -107,6 +118,7 @@ export function AgeGatePrompt() {
                   autoFocus
                 />
               </label>
+              <BirthMonthSelect value={birthMonth} onChange={setBirthMonth} disabled={busy} />
               <label
                 className="hint"
                 style={{ display: "flex", alignItems: "flex-start", gap: 8, lineHeight: 1.35 }}
@@ -127,7 +139,7 @@ export function AgeGatePrompt() {
                 type="submit"
                 className="primary"
                 style={{ width: "100%" }}
-                disabled={busy || !yearOk || !acceptedTerms}
+                disabled={busy || !dateOk || !acceptedTerms}
               >
                 {busy ? "One moment…" : "Continue"}
               </button>

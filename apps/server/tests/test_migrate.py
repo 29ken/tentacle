@@ -396,6 +396,44 @@ def test_the_first_login_stamp_is_backfilled_from_what_sign_out_cannot_erase(pg_
     assert rows["typo"] is None  # never did anything a token is needed for
 
 
+def test_0018_adds_the_birth_month_to_users_that_predate_it(pg_db, monkeypatch):
+    """The live users table was built without the month. Both builders have to grow
+    the column onto the EXISTING table — `CREATE TABLE IF NOT EXISTS` is a no-op
+    there — and every existing row has to come out with no month, which the age
+    rules read as "judge on the year alone", never as month 0."""
+    from app import db_pg
+
+    monkeypatch.setenv("DATABASE_URL", pg_db)
+    _build_schema_like_boot()
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        c.execute("ALTER TABLE users DROP COLUMN birth_month")
+        c.execute(
+            "INSERT INTO users (id, username, display_name, pass_salt, pass_hash,"
+            " created_at, birth_year) VALUES"
+            " (1, 'min', 'Min', ''::bytea, ''::bytea, '2026-08-03T09:00:00Z', 2013)"
+        )
+    assert "birth_month" not in _columns(pg_db, "users"), (
+        "the state this test exists for was not set up"
+    )
+    migrate.main(["stamp", *(f"{name}.sql" for name in _expected() if name < "0018")])
+
+    migrate.main(["up"])
+
+    assert "birth_month" in _columns(pg_db, "users")
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        assert c.execute("SELECT birth_year, birth_month FROM users").fetchone() == (2013, None)
+
+    # The boot-time auto-init over the same old shape has to land in the same place.
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        c.execute("ALTER TABLE users DROP COLUMN birth_month")
+    db_pg.reset_init_cache()
+    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", pg_db)
+    from app.community import db as cdb
+
+    cdb.connect().close()
+    assert "birth_month" in _columns(pg_db, "users")
+
+
 # ── The restricted database role ──────────────────────────────────────────────
 
 

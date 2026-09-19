@@ -341,6 +341,104 @@ def test_under_13_is_flagged_pending(client):
     assert status == "pending"
 
 
+def test_the_birth_month_decides_the_13_boundary(client, monkeypatch):
+    """A birth YEAR alone counts a 12-year-old as 13 from the first of January —
+    the December-born child skipped the parental-consent path for eleven months.
+    With the month the boundary moves to the month, and inside the birth month
+    itself (the day is unknown) the answer is the younger one."""
+    from app.community import _shared, db as cdb
+
+    monkeypatch.setattr(cdb, "utcnow_iso", lambda: "2026-06-15T12:00:00Z")
+    born = 2013  # turns 13 some time in 2026
+
+    def status(month):
+        return _shared._check_age_and_terms(
+            _shared.AgeGate(birth_year=born, birth_month=month, accepted_terms=True)
+        )
+
+    assert status(3) == "granted"   # birthday already passed this year
+    assert status(6) == "pending"   # this month — day unknown, err towards the child
+    assert status(9) == "pending"   # birthday still to come
+    assert status(None) == "granted"  # a client that predates the month: year only
+    # A year either side is unambiguous whatever the month says.
+    assert _shared._check_age_and_terms(
+        _shared.AgeGate(birth_year=born - 1, birth_month=12, accepted_terms=True)
+    ) == "granted"
+    assert _shared._check_age_and_terms(
+        _shared.AgeGate(birth_year=born + 1, birth_month=1, accepted_terms=True)
+    ) == "pending"
+
+
+def test_register_stores_the_birth_month_and_gates_on_it(client, monkeypatch):
+    from app.community import db as cdb
+
+    # Pinned for the gate only; nothing below needs a session.
+    monkeypatch.setattr(cdb, "utcnow_iso", lambda: "2026-06-15T12:00:00Z")
+    body = {"password": GOOD_PW, "accepted_terms": True, "birth_year": 2013}
+    r = client.post(
+        "/community/register",
+        json={**body, "username": "later", "email": "later@example.com", "birth_month": 11},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/community/register",
+        json={**body, "username": "earlier", "email": "earlier@example.com", "birth_month": 2},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/community/register",
+        json={**body, "username": "yearonly", "email": "yearonly@example.com"},
+    )
+    assert r.status_code == 200, r.text
+    assert client.post(
+        "/community/register",
+        json={**body, "username": "bad", "email": "bad@example.com", "birth_month": 13},
+    ).status_code == 422
+
+    conn = cdb.connect()
+    rows = {
+        r["username"]: (r["birth_month"], r["consent_status"])
+        for r in conn.execute("SELECT username, birth_month, consent_status FROM users")
+    }
+    conn.close()
+    assert rows["later"] == (11, "pending")
+    assert rows["earlier"] == (2, "granted")
+    assert rows["yearonly"] == (None, "granted")
+
+
+def test_is_adult_uses_the_month_when_it_has_one(client, monkeypatch):
+    """With a month, 18 completed years is the answer (still erring young inside
+    the birth month); without one the year-only rule keeps asking for 19."""
+    from app.community import db as cdb
+
+    cases = {
+        "passed": (2008, 3, True),     # 18 in March
+        "same": (2008, 6, False),      # 18 this month — day unknown
+        "ahead": (2008, 9, False),     # 18 in September
+        "yearonly": (2008, None, False),  # could be 17: fail closed, as before
+        "sure": (2007, None, True),    # 19 by the year alone
+    }
+    auths = {}
+    # Sign everyone up on the real clock (a session minted under a pinned June
+    # date would already be past the 90-day cutoff); pin it only for the reads.
+    for name, (year, month, _) in cases.items():
+        r = client.post(
+            "/community/register",
+            json={
+                "username": name, "email": f"{name}@example.com", "password": GOOD_PW,
+                "accepted_terms": True, "birth_year": year, "birth_month": month,
+            },
+        )
+        assert r.status_code == 200, r.text
+        v = client.post(
+            "/community/verify-email", json={"username": name, "code": r.json()["dev_code"]}
+        )
+        auths[name] = {"Authorization": f"Bearer {v.json()['token']}"}
+    monkeypatch.setattr(cdb, "utcnow_iso", lambda: "2026-06-15T12:00:00Z")
+    for name, (_, _, adult) in cases.items():
+        assert client.get("/community/me", headers=auths[name]).json()["is_adult"] is adult, name
+
+
 def test_export_my_data(client):
     auth, _ = register(client, "anna")
     pid = client.post("/community/posts", json={"caption": "scales today"}, headers=auth).json()["id"]

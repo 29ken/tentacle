@@ -6,6 +6,8 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Birth month": "Mese di nascita",
+ "Choose a month": "Scegli un mese",
  "Your teacher will see how many minutes you practise each day and when you last practised — including practice outside this class.": "Il tuo insegnante vedrà quanti minuti ti eserciti ogni giorno e quando ti sei esercitato l'ultima volta — compresa la pratica fuori da questa classe.",
  "Transfer ownership": "Trasferisci la proprietà",
  "Make a co-teacher first — only a co-teacher can take over the class.": "Nomina prima un co-insegnante — solo un co-insegnante può prendere in carico la classe.",

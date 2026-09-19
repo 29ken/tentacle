@@ -65,6 +65,10 @@ def init_db(conn: db_pg.Conn) -> None:
             -- EULA). consent_status: 'none' (legacy / Google), 'granted' (13+),
             -- 'pending' (under-13 — needs verifiable parental consent, owner-built).
             birth_year      INTEGER,
+            -- 1–12, or NULL for a row the client never asked (a build that predates
+            -- the month). With it the age check subtracts a year until the birth
+            -- month has passed, and treats the birth month itself as not reached.
+            birth_month     SMALLINT,
             tos_accepted_at TEXT,
             tos_version     TEXT,
             consent_status  TEXT NOT NULL DEFAULT 'none',
@@ -114,6 +118,8 @@ def init_db(conn: db_pg.Conn) -> None:
         -- Databases created before the first-login stamp existed get the column in
         -- place (migration 0016 does the same for the migration-built path).
         ALTER TABLE users ADD COLUMN IF NOT EXISTS first_login_at TEXT;
+        -- Databases created before the birth month was collected (migration 0018).
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_month SMALLINT;
         CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

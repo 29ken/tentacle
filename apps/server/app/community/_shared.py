@@ -388,8 +388,10 @@ class Credentials(BaseModel):
     # shares this model). Format-validated in the register endpoint, not here.
     email: str | None = Field(default=None, max_length=254)
     # Age gate + EULA acceptance — sent by register (ignored by login, which shares
-    # this model). Enforced in the register endpoint, not here.
+    # this model). Enforced in the register endpoint, not here. The month is
+    # optional so a build that predates it keeps working on the year-only rule.
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    birth_month: int | None = Field(default=None, ge=1, le=12)
     accepted_terms: bool = Field(default=False)
     # Account-wide role chosen at sign-up (student vs teacher). Only teachers can
     # create classes. Anything else (incl. an old client that omits it) normalizes
@@ -412,10 +414,11 @@ class UsernameChange(BaseModel):
 class AgeGate(BaseModel):
     """The age screen's answer, on its own — for POST /me/age-gate.
 
-    ``_check_age_and_terms`` reads exactly these two attributes, so this is all the
+    ``_check_age_and_terms`` reads exactly these three attributes, so this is all the
     shape it needs (Credentials / FirebaseAuth / GoogleAuth each carry them too).
     """
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    birth_month: int | None = Field(default=None, ge=1, le=12)
     accepted_terms: bool = Field(default=False)
 
 
@@ -426,6 +429,7 @@ class GoogleAuth(BaseModel):
     # A *returning* Google user signs in without them (the account already has a
     # consent_status); a *new* one cannot — see the age gate in oauth_google().
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    birth_month: int | None = Field(default=None, ge=1, le=12)
     accepted_terms: bool = Field(default=False)
 
 
@@ -440,6 +444,7 @@ class FirebaseAuth(BaseModel):
     username: str | None = Field(default=None, max_length=80)
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    birth_month: int | None = Field(default=None, ge=1, le=12)
     accepted_terms: bool = Field(default=False)
     # Student vs teacher, read only when this identity has no account yet (mirrors
     # the other sign-up fields above). Normalized in the endpoint.
@@ -964,6 +969,22 @@ def _profile(
     }
 
 
+def _completed_years(birth_year: int, birth_month: int | None, today: str) -> int:
+    """How many birthdays this person has CERTAINLY had by ``today`` (an ISO date).
+
+    With a month: the year difference, less one until the birth month has passed —
+    and the birth month itself counts as not passed, because the day is unknown
+    and the boundary cases below all want the younger answer. Without a month
+    (a client that predates it, or a row from before it was collected) this is
+    the bare year difference, and each caller says what it does about the
+    uncertainty that leaves.
+    """
+    years = int(today[:4]) - birth_year
+    if birth_month is not None and int(today[5:7]) <= birth_month:
+        years -= 1
+    return years
+
+
 def _is_adult(user: sqlite3.Row) -> bool:
     """Is this account holder CERTAINLY 18 or over?
 
@@ -973,20 +994,24 @@ def _is_adult(user: sqlite3.Row) -> bool:
     account with no birth year (a provider sign-in that predates the age gate) is
     not an adult, it is an unknown.
 
-    The stored birth YEAR can't distinguish an 18-year-old from a 17-year-old whose
-    birthday hasn't come round yet, so this asks for the difference that makes 18+
-    true either way. That's a year late for a genuine 18-year-old; being early for
-    a 17-year-old is the error that would actually matter, and this can't make it.
-    (``_check_age_and_terms`` uses the looser year difference for its 13 boundary,
-    where the consequence of the edge is the opposite way round: it hands a child
-    MORE protection, not less.)
+    Two rules, by what the row holds. With a birth MONTH, ``_completed_years`` is
+    exact to the month and already errs young inside the birth month, so 18
+    completed years is the answer. With a YEAR only, the year difference can't
+    distinguish an 18-year-old from a 17-year-old whose birthday hasn't come round
+    yet, so this asks for the difference that makes 18+ true either way (19).
+    That's a year late for a genuine 18-year-old; being early for a 17-year-old is
+    the error that would actually matter, and neither rule can make it.
     """
-    if "birth_year" not in user.keys():
+    keys = user.keys()
+    if "birth_year" not in keys:
         return False
     by = user["birth_year"]
     if not isinstance(by, int):
         return False
-    return (int(cdb.utcnow_iso()[:4]) - by) >= 19
+    bm = user["birth_month"] if "birth_month" in keys else None
+    bm = bm if isinstance(bm, int) else None
+    years = _completed_years(by, bm, cdb.utcnow_iso())
+    return years >= (18 if bm is not None else 19)
 
 
 def _parse_badges(raw: str | None) -> list[str]:
@@ -1198,7 +1223,8 @@ def _check_age_and_terms(creds: Credentials) -> str:
             detail="please accept the Terms to create an account",
             headers={"X-Consent-Required": "age_unknown"},
         )
-    year_now = int(cdb.utcnow_iso()[:4])
+    today = cdb.utcnow_iso()
+    year_now = int(today[:4])
     by = creds.birth_year
     if by is None or not (1900 <= by <= year_now):
         raise HTTPException(
@@ -1206,7 +1232,10 @@ def _check_age_and_terms(creds: Credentials) -> str:
             detail="enter the year you were born",
             headers={"X-Consent-Required": "age_unknown"},
         )
-    return "pending" if (year_now - by) < 13 else "granted"
+    # With a month the boundary is exact (and errs towards the child inside the
+    # birth month); a client that sends none is judged on the year alone, which
+    # counts a 12-year-old as 13 from January — the reason the month is asked for.
+    return "pending" if _completed_years(by, creds.birth_month, today) < 13 else "granted"
 
 
 def _require_consent(user: sqlite3.Row) -> None:

@@ -41,9 +41,10 @@ def resolve_age_gate(
 
     consent_status = _check_age_and_terms(body)  # 400s on a missing/absurd year
     conn.execute(
-        "UPDATE users SET birth_year = ?, tos_accepted_at = ?, tos_version = ?, "
-        "consent_status = ? WHERE id = ?",
-        (body.birth_year, cdb.utcnow_iso(), TOS_VERSION, consent_status, user["id"]),
+        "UPDATE users SET birth_year = ?, birth_month = ?, tos_accepted_at = ?, "
+        "tos_version = ?, consent_status = ? WHERE id = ?",
+        (body.birth_year, body.birth_month, cdb.utcnow_iso(), TOS_VERSION, consent_status,
+         user["id"]),
     )
     return {"consent_status": consent_status, "changed": True}
 

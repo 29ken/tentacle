@@ -1009,6 +1009,10 @@ export const community = {
     // the sign-up form always passes it, and the server defaults a missing value to
     // 'student' anyway.
     role: ClassRole = "student",
+    // 1–12. The sign-up form always passes it; the server judges a missing month
+    // on the year alone, which is the December-born 12-year-old the month exists
+    // to catch — so a caller that can ask for it must.
+    birthMonth?: number,
   ): Promise<RegisterResponse> {
     return request<RegisterResponse>("/community/register", null, {
       method: "POST",
@@ -1018,6 +1022,7 @@ export const community = {
         password,
         display_name: displayName || null,
         birth_year: birthYear,
+        birth_month: birthMonth ?? null,
         accepted_terms: acceptedTerms,
         role,
       },
@@ -1057,13 +1062,14 @@ export const community = {
    *  passes nothing and is never re-asked. */
   loginWithGoogle(
     idToken: string,
-    gate?: { birthYear?: number; acceptedTerms?: boolean },
+    gate?: { birthYear?: number; birthMonth?: number; acceptedTerms?: boolean },
   ): Promise<AuthResponse> {
     return request<AuthResponse>("/community/oauth/google", null, {
       method: "POST",
       body: {
         id_token: idToken,
         birth_year: gate?.birthYear ?? null,
+        birth_month: gate?.birthMonth ?? null,
         accepted_terms: gate?.acceptedTerms ?? false,
       },
     });
@@ -1076,12 +1082,20 @@ export const community = {
     token: string,
     birthYear: number,
     acceptedTerms: boolean,
+    birthMonth?: number,
   ): Promise<{ consent_status: string; changed: boolean }> {
     return request<{ consent_status: string; changed: boolean }>(
       // The constant the interceptor exempts — same string, so they can't drift.
       AGE_GATE_PATH,
       token,
-      { method: "POST", body: { birth_year: birthYear, accepted_terms: acceptedTerms } },
+      {
+        method: "POST",
+        body: {
+          birth_year: birthYear,
+          birth_month: birthMonth ?? null,
+          accepted_terms: acceptedTerms,
+        },
+      },
     );
   },
 
@@ -1096,6 +1110,7 @@ export const community = {
       username?: string;
       displayName?: string;
       birthYear?: number;
+      birthMonth?: number;
       acceptedTerms?: boolean;
       /** Student vs teacher, for a brand-new account (ignored when the identity
        *  already has one). */
@@ -1109,6 +1124,7 @@ export const community = {
         username: opts?.username || null,
         display_name: opts?.displayName || null,
         birth_year: opts?.birthYear ?? null,
+        birth_month: opts?.birthMonth ?? null,
         accepted_terms: opts?.acceptedTerms ?? false,
         role: opts?.role ?? null,
       },
