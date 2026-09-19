@@ -52,6 +52,13 @@ function parseRuns(raw: string | null): PracticeRun[] {
   }
 }
 
+/** The run list a scope's raw reader holds — for the gamification store, which
+ *  takes the anonymous bucket in after this one and needs to know which of the
+ *  runs now in the list were the bucket's (useGamification.absorbAnonGamify). */
+export function readRunsBucket(read: (base: string) => string | null): PracticeRun[] {
+  return parseRuns(read(KEY));
+}
+
 function load(): PracticeRun[] {
   if (!canStore()) return [];
   try {

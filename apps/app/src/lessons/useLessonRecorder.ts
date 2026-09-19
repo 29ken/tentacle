@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getMicStream } from "../audio/mic.ts";
 import { markPresence } from "../studio/activitySignal.ts";
+import { ASSUMED_TAKE_KBPS } from "./oversizedTake.ts";
 import { createStopGate } from "./stopGate.ts";
 
 export type RecorderStatus = "idle" | "recording" | "error";
@@ -32,6 +33,30 @@ function pickMime(): { mime: string; ext: string } {
     if (!supported || MediaRecorder.isTypeSupported(c.mime)) return c;
   }
   return { mime: "", ext: "m4a" }; // let the browser choose a default
+}
+
+/**
+ * What the MediaRecorder is asked for: the device's container, and a bitrate.
+ *
+ * The bitrate is REQUESTED rather than left to the platform because the platform
+ * default is not what a lesson can afford. On iOS an unrequested take is 192 kbit/s
+ * AAC (WebKit's AudioSampleBufferConverter picks that for anything sampled at
+ * 44.1 kHz or above, and a WKWebView mic runs at 44.1/48), which puts the 80 MiB
+ * upload cap at about 58 minutes — shorter than an ordinary lesson. At 64 kbit/s
+ * mono the same cap holds close to three hours, and it is the rate the native
+ * video-import path already pins (AVEncoderBitRateKey in TentacleViewController)
+ * for exactly this reason. The number is oversizedTake.ASSUMED_TAKE_KBPS, not a
+ * literal here, because the recording screen warns by elapsed time against that
+ * same constant: if the request and the estimate ever disagreed, the warning
+ * would be timed for a take that is not the one being made.
+ *
+ * Exported so a test can pin the two to each other without a DOM.
+ */
+export function lessonRecorderOptions(mime: string): MediaRecorderOptions {
+  return {
+    ...(mime ? { mimeType: mime } : {}),
+    audioBitsPerSecond: ASSUMED_TAKE_KBPS * 1000,
+  };
 }
 
 export interface LessonRecorderOptions {
@@ -116,7 +141,7 @@ export function useLessonRecorder(opts: LessonRecorderOptions = {}): LessonRecor
       streamRef.current = stream;
       const { mime, ext } = pickMime();
       extRef.current = ext;
-      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      const rec = new MediaRecorder(stream, lessonRecorderOptions(mime));
       chunksRef.current = [];
       stoppingRef.current = false;
       gate.reset(); // a new take: the next stop() settles it, not the last one

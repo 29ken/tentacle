@@ -123,6 +123,14 @@ it can actually decide:
       everything else, so `UNLICENSED`, `SEE LICENSE IN …` and any id it had not heard
       of went through; every shipped package must now carry an SPDX id from `ALLOWED`
       (any `OR` arm; every `AND` arm). **Verify:** nothing to run.
+- [ ] **A lesson upload that lands off `api.gladia.io` fails before transcription — IMAGE
+      (branch `studio`).** The Gladia client now requires the `/upload` reply's `audio_url`
+      host to be in `transcribe.PROVIDER_HOSTS` before the (billed) transcription request;
+      a CDN or tampered address is a `failed` job (take stays pending), a warning naming
+      the host, and the ledger row is kept for the sweep. No stack, no migration.
+      **Verify:** a real lesson still transcribes; if EVERY lesson fails with "stored the
+      upload somewhere unexpected", the provider moved uploads — add its host to
+      `PROVIDER_HOSTS`. Logs: `grep "landed off the provider"` should be empty.
 - [ ] **A re-created provider identity on a bound email is a 409, not a 500 — IMAGE
       (branch `community`).** `/oauth/firebase` and `/oauth/google` used to INSERT a
       second verified row for an email already bound to an OLD firebase_uid / google_sub

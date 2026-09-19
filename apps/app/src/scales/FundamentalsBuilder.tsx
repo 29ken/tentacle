@@ -700,7 +700,7 @@ function ShapingControls({
           <button
             type="button"
             className="tonal"
-            style={{ fontSize: 12, marginLeft: "auto" }}
+            style={{ fontSize: "0.75rem", marginLeft: "auto" }}
             onClick={() => onChange({})}
           >
             Reset

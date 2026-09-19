@@ -85,9 +85,75 @@ export function applyRunToTotals(totals: LifetimeTotals, run: PracticeRun): Life
 }
 
 /**
+ * The counters that grow by one (or by a run's greens) with every run — the
+ * part of the totals two devices can both add to. The flags and the key lists
+ * merge cleanly as unions and maxes; these six do not: a max of two copies that
+ * both practised since they last met keeps only the busier one. useGamification
+ * therefore carries them as a checkpointed base plus a fold over the runs the
+ * history still holds (see runsBase / runsThrough there); this is the fold.
+ */
+export const RUN_COUNTERS = ["runs", "greens", "perfects", "liveRuns", "reportRuns", "greatRuns"] as const;
+export type RunCounter = (typeof RUN_COUNTERS)[number];
+export type RunCounters = Record<RunCounter, number>;
+
+export function emptyCounters(): RunCounters {
+  return { runs: 0, greens: 0, perfects: 0, liveRuns: 0, reportRuns: 0, greatRuns: 0 };
+}
+
+export function pickCounters(t: LifetimeTotals): RunCounters {
+  return {
+    runs: t.runs,
+    greens: t.greens,
+    perfects: t.perfects,
+    liveRuns: t.liveRuns,
+    reportRuns: t.reportRuns,
+    greatRuns: t.greatRuns,
+  };
+}
+
+/** What a set of runs adds to the counters — the same rules applyRunToTotals
+ *  uses, applied once, so the two can never disagree about what a "perfect" is. */
+export function countRuns(runs: Iterable<PracticeRun>): RunCounters {
+  let t = emptyTotals();
+  for (const r of runs) t = applyRunToTotals(t, r);
+  return pickCounters(t);
+}
+
+export function addCounters(a: RunCounters, b: RunCounters): RunCounters {
+  const out = emptyCounters();
+  for (const k of RUN_COUNTERS) out[k] = a[k] + b[k];
+  return out;
+}
+
+/** `a` less `b`, never below zero — a fold subtracted from a count that came
+ *  from a hand-edited or truncated snapshot must not go negative and shrink a
+ *  purse. */
+export function subCounters(a: RunCounters, b: RunCounters): RunCounters {
+  const out = emptyCounters();
+  for (const k of RUN_COUNTERS) out[k] = Math.max(0, a[k] - b[k]);
+  return out;
+}
+
+export function maxCounters(a: RunCounters, b: RunCounters): RunCounters {
+  const out = emptyCounters();
+  for (const k of RUN_COUNTERS) out[k] = Math.max(a[k], b[k]);
+  return out;
+}
+
+/** The totals with the six counters replaced. */
+export function withCounters(t: LifetimeTotals, c: RunCounters): LifetimeTotals {
+  return { ...t, ...c };
+}
+
+/**
  * Merge two lifetime-totals snapshots (device + account backup). Every counter
  * is monotonic, so the larger/either-true value is the right reconciliation; the
  * distinct-key lists union (bounded). Used by account sync on sign-in.
+ *
+ * The six run counters come out as the larger too, which is only right when one
+ * copy last synced from the other: useGamification.mergePersisted overwrites
+ * them from the checkpointed base and the merged run list, and this is the
+ * fallback for a merge that has no run list to fold.
  */
 export function mergeTotals(a: LifetimeTotals, b: LifetimeTotals): LifetimeTotals {
   const union = (x: string[], y: string[]) => [...new Set([...x, ...y])].slice(0, MAX_KEYS);
