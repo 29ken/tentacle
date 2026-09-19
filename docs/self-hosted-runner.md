@@ -231,6 +231,16 @@ threat, but esbuild and playwright fetch their binaries in `postinstall`, so the
 and the browser probes stop working. It would also do nothing about `npm run build`
 and `pytest`, which are the PR's own code either way.
 
+**What is done instead is to keep the list of install scripts short.** `gl`
+(headless-gl), which opensheetmusicdisplay lists as an optional dependency for a
+server-side WebGL backend this app never loads, used to be the worst of them: a
+node-gyp build with a prebuilt-binary download, running on every `npm ci` for code
+nothing here imports. The root `package.json` overrides it with the empty stub in
+`infra/npm-stubs/gl`, so the lock carries no install script for it and the runner
+never runs one; `apps/server/tests/test_ci_workflow.py` fails if an OSMD bump ever
+drops the override. Each remaining install script is a package whose script the
+build actually needs.
+
 ## When it breaks
 
 **Checks sit queued and never start.** The runner is offline. It's a Mac: check

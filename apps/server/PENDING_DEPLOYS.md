@@ -89,6 +89,11 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **OSMD's optional native `gl` module is an empty stub — NO DEPLOY NEEDED.** Client
+      tooling: the root `package.json` overrides `opensheetmusicdisplay`'s `gl` with
+      `infra/npm-stubs/gl`, so `npm ci` no longer runs headless-gl's node-gyp install
+      script on the runner for a backend the app never loads; `tests/test_ci_workflow.py`
+      holds the lock to it. **Verify:** nothing to run.
 - [ ] **Old catalog copies expire after 30 days — STACK `tentacle-storage`
       (`infra/aws/storage.yaml`) + the publish script.** `publish_catalog.sh` now keeps its
       by-content copy under `catalog/versions/` and a lifecycle rule on the scores bucket

@@ -21,6 +21,11 @@
   "engines": {
     "node": ">=22.12"
   },
+  "overrides": {
+    "opensheetmusicdisplay": {
+      "gl": "file:../../infra/npm-stubs/gl"
+    }
+  },
   "dependencies": {
     "@types/three": "0.186.0",
     "three": "0.186.0"

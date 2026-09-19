@@ -312,6 +312,44 @@ def test_the_declared_node_floor_is_one_the_toolchain_actually_supports():
         assert floor >= lowest, f"{name} needs Node {engines}; package.json promises {floor}"
 
 
+def test_the_notation_library_s_native_webgl_backend_stays_stubbed():
+    """opensheetmusicdisplay lists `gl` (headless-gl, a compiled WebGL binding) as an
+    optional dependency for a server-side canvas backend this app never uses. Left
+    alone it brought node-gyp and a prebuilt binary into the lock and ran an install
+    script on every `npm ci` — on the self-hosted runner, as the account that owns
+    the machine, for code the build never loads. The root package.json overrides it
+    with infra/npm-stubs/gl. An OSMD bump that drops the override (or a stub that
+    grows an install script) puts the native module straight back, so this reads the
+    lock rather than package.json: the lock is what `npm ci` obeys."""
+    import json
+
+    lock = json.loads((REPO / "package-lock.json").read_text())["packages"]
+    root = json.loads((REPO / "package.json").read_text())
+    assert "gl" in root.get("overrides", {}).get("opensheetmusicdisplay", {}), (
+        "package.json no longer overrides opensheetmusicdisplay's `gl`"
+    )
+
+    stub = lock.get("infra/npm-stubs/gl")
+    assert stub, "the lock has no infra/npm-stubs/gl entry — the override was added without an npm install"
+    assert not stub.get("hasInstallScript"), stub
+    assert stub.get("license"), "the stub must declare a licence the allow-list accepts"
+
+    resolved = [
+        (path, meta) for path, meta in lock.items()
+        if path.endswith("node_modules/gl")
+    ]
+    assert resolved, "no `gl` in the lock at all — did OSMD drop the optional dependency?"
+    for path, meta in resolved:
+        assert meta.get("link") and meta.get("resolved") == "infra/npm-stubs/gl", (
+            f"{path} resolves to something other than the stub: {meta}"
+        )
+        assert "hasInstallScript" not in meta, path
+    for name in ("node-gyp", "prebuild-install", "nan", "bindings"):
+        assert f"node_modules/{name}" not in lock, (
+            f"{name} is back in the lock — the real `gl` (or another native module) got in"
+        )
+
+
 def test_the_advisory_job_takes_node_from_the_runner_not_a_named_keg():
     """The gate prepended /opt/homebrew/opt/node@20/bin — the formula setup.sh had
     already replaced and Homebrew deletes once it is dead. When that directory goes
