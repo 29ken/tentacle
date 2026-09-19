@@ -201,6 +201,40 @@ export function firebaseKeysToClear(allKeys: readonly string[]): string[] {
   return allKeys.filter((k) => k.startsWith("firebase:"));
 }
 
+/**
+ * Discard the Firebase identity a provider sign-in just created, because no
+ * account will be made from it.
+ *
+ * The one-tap creates the Firebase user — the child's Google address, under a
+ * fresh uid — BEFORE the server is asked whether an account may be made from
+ * it, and for an under-13 the answer is no: their sign-up collects a parent's
+ * email and never their own. Left alone, that record would sit in the Firebase
+ * project holding exactly the address the parent path exists not to collect,
+ * with nothing on the server to ever point at it. So the user is deleted here,
+ * while the sign-in is fresh enough for Firebase to allow it without a
+ * re-authentication, and the SDK is signed out either way.
+ *
+ * Best effort, never throws: the caller is moving the child on to the username
+ * sign-up and nothing here may stand in the way of that. A delete Firebase
+ * refuses (auth/requires-recent-login on a sign-in that lingered on the age
+ * screen, or no network) is logged and falls back to the sign-out, so the
+ * token is at least dropped; the record then outlives this run, and the
+ * server's account-erasure path — which deletes the Firebase user by uid — is
+ * the backstop that can still reach it.
+ */
+export async function firebaseDiscardIdentity(): Promise<void> {
+  if (isFirebaseAuthEnabled() && cachedAuth) {
+    try {
+      const a = await auth();
+      const user: User | null = a.currentUser;
+      if (user) await user.delete();
+    } catch (err) {
+      console.warn("[tentacle] discarding the Firebase identity failed; signing out instead", err);
+    }
+  }
+  await firebaseSignOut();
+}
+
 /** Best-effort Firebase sign-out, for the app's sign-out path. Never throws —
  *  the Tentacle session is already gone; a Firebase hiccup must not block it.
  *
