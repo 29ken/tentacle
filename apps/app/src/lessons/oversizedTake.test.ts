@@ -107,6 +107,17 @@ describe("the view", () => {
     expect(VIEW).toMatch(/\{nearingCap\(recorder\.elapsedS\) && \([\s\S]*?Takes over about \{minutes\} minutes may be too big to save/);
     expect(VIEW).toMatch(/minutes: estimatedMaxMinutes\(\)/);
   });
+
+  it("says that line in the live language", () => {
+    // Through the component's own `tf` from useTf(), bound in the hook block
+    // before the recording branch — not the module function. The screen happens
+    // to re-render every second from elapsedS, which would repaint a stale
+    // locale by accident; a subscription is what makes it not an accident, and
+    // the module function cannot see a dictionary that lands after a switch.
+    expect(VIEW).toMatch(
+      /export function LessonsView\(\) \{[\s\S]*?const tf = useTf\(\);[\s\S]*?if \(recorder\.status === "recording"\)/,
+    );
+  });
 });
 
 describe("nearing the cap by elapsed time", () => {

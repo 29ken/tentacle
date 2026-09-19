@@ -33,7 +33,7 @@ import {
   wholeMb,
   type TakeSource,
 } from "./oversizedTake.ts";
-import { LOCALES, appLocale, tf, useLocale } from "../i18n.ts";
+import { LOCALES, appLocale, tf, useLocale, useTf } from "../i18n.ts";
 
 function fmtClock(s: number): string {
   const m = Math.floor(s / 60);
@@ -246,6 +246,12 @@ export function LessonsView() {
   // what language the teacher taught in (transcription still follows `langs`).
   const locale = useLocale((s) => s.locale);
   const localeName = LOCALES.find((l) => l.code === locale)?.name ?? "English";
+  // Shadows the module `tf` for everything this component RENDERS (the cap warning,
+  // the card's "Recorded {when}."): the hook re-renders on a locale change and again
+  // when that locale's dictionary lands, which the module function cannot. The
+  // helpers above the component keep the module one — they build a banner at event
+  // time, not during a render.
+  const tf = useTf();
   // A take that ended without anyone asking — a phone call or Siri taking the audio
   // session, or this view being unmounted mid-recording by Back / the edge swipe. It
   // is saved rather than transcribed on the spot: the screen may already be gone, and
@@ -557,7 +563,8 @@ export function LessonsView() {
         {nearingCap(recorder.elapsedS) && (
           // Advisory, and only that: the recorder cannot know the take's size
           // until Stop (one Blob, no timeslice), so this is the elapsed time
-          // against an assumed bitrate (oversizedTake.ASSUMED_TAKE_KBPS). The
+          // against the bitrate the recorder asked for
+          // (oversizedTake.ASSUMED_TAKE_KBPS, which is also the request). The
           // take goes on; the player now knows to stop and start a second one
           // while there is still room, rather than learn at Stop that a
           // three-hour lesson can never be sent.
