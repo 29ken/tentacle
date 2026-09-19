@@ -132,14 +132,16 @@ it can actually decide:
       upload somewhere unexpected", the provider moved uploads — add its host to
       `PROVIDER_HOSTS`. Logs: `grep "landed off the provider"` should be empty.
 - [ ] **Sessions carry the device's zone; the stats say which clock the streak is on — IMAGE (branch `student-model`).** `POST /student/sessions` takes an optional IANA `tz` beside `local_day` (session `schema_version` 1 → 2; the reader takes both shapes, old rows keep folding on UTC days), the fold records the newest zone on the stats row, and `GET /student/model` `stats` gains `streak_tz`. No migration. **Verify:** `curl -s -X POST $API/v1/student/sessions -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"tz":"not a zone","duration_minutes":1}'` → 422 naming `tz` (was 201, the field ignored; nothing is written), and after the app has posted one session from a device, `curl -s $API/v1/student/model -H "Authorization: Bearer $TOKEN" | jq .stats.streak_tz` → that device's zone, e.g. `"Asia/Seoul"` (was absent).
-- [ ] **A re-created provider identity on a bound email is a 409, not a 500 — IMAGE
-      (branch `community`).** `/oauth/firebase` and `/oauth/google` used to INSERT a
-      second verified row for an email already bound to an OLD firebase_uid / google_sub
-      and trip `idx_users_verified_email` on every attempt; they now refuse with
-      "an account already uses this email with a different sign-in". No stack, no
-      migration. **Verify:** sign in with a fresh Firebase uid for an email that already
-      has a Firebase account → `409` with that `detail` (not "something went wrong on
-      our end").
+- [ ] **A re-created provider identity on a bound email RE-BINDS the account — IMAGE
+      (branch `community`; replaces a plain 409 refusal that was merged for this
+      collision and taken out again before it shipped — its entry is gone from here).**
+      `/oauth/firebase` and `/oauth/google` used to INSERT a second verified row for an
+      email already bound to an OLD firebase_uid / google_sub and trip
+      `idx_users_verified_email` on every attempt; the row is now re-bound to the new
+      provider id, its sessions are deleted, and one `auth.rebind user_id=… provider=…`
+      line is logged. No stack, no migration. **Verify:** sign in with a fresh Firebase
+      uid for an email that already has a Firebase account → `200` with the ORIGINAL
+      username, and the previous device's token answers `401` on `GET /community/me`.
 - [ ] **Under-13 sign-up takes a PARENT's email — MIGRATION `0019_parent_consent.sql` +
       IMAGE (branch `community`).** `users.parent_email` / `users.parent_consented_at` and
       a `parent_consents` code table. `/register` with an under-13 birth date and
