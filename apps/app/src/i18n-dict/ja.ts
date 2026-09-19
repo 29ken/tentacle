@@ -6,6 +6,7 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "update Tentacle to keep your markings in sync": "Tentacle を更新すると、書き込みの同期を続けられます",
  "This notice is currently available in English only.": "この注意事項は現在英語のみで提供されています。",
  "Takes over about {minutes} minutes may be too big to save": "約{minutes}分を超える録音は大きすぎて保存できない場合があります",
  "An unfinished lesson recording will be deleted — finish it first?": "未完了のレッスン録音が削除されます — 先に仕上げますか？",

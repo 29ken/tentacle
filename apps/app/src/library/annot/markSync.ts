@@ -33,10 +33,11 @@
  * merge is a union, correct.
  */
 
-import { MarksConflict, fetchMarks, pushMarks } from "../../api/marks.ts";
+import { MarksConflict, MarksUpgradeRequired, fetchMarks, pushMarks } from "../../api/marks.ts";
 import { createSaver, parseDoc, serializeDoc, type Saver } from "./markDoc.ts";
 import { mergeDocs } from "./markMerge.ts";
 import { clearPending, isPending, notePending } from "./markPending.ts";
+import { marksUpgradeRequired, noteMarksUpgradeRequired } from "./markUpgrade.ts";
 import type { MarkDoc } from "./types.ts";
 
 export interface MarkSync {
@@ -212,6 +213,9 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
    */
   const upload = async ({ doc, owner: mine }: Queued): Promise<void> => {
     if (owner() !== mine) return; // queued by an account that is no longer the one signed in
+    // The server has refused this build once already; every push would get the same 426,
+    // so none is sent. The document is still listed as unsynced — see markUpgrade.ts.
+    if (marksUpgradeRequired()) return;
     const key = revKey(mine, doc.scoreId);
     try {
       const base = await guardFor(key, doc.scoreId, mine);
@@ -228,6 +232,12 @@ export function createMarkSync(deps: MarkSyncDeps): MarkSync {
         acknowledged(mine, doc);
       }
     } catch (e) {
+      if (e instanceof MarksUpgradeRequired) {
+        // Not a soft failure: this build is done pushing until it is updated. Say so
+        // once, stop the lane, and leave the document listed as unsynced.
+        noteMarksUpgradeRequired(e.detail);
+        return;
+      }
       if (!(e instanceof MarksConflict)) return; // soft failure — the next push retries
       serverRev.set(key, e.rev); // what beat us is what the account holds
       if (e.doc === null) return;
