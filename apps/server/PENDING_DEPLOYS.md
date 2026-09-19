@@ -149,7 +149,8 @@ it can actually decide:
       `POST /community/consent/parent {code}` grants, `POST /community/consent/parent/request
       {parent_email?}` (re)sends. This is the one password sign-up/sign-in that stays open
       with Firebase configured; `/login` now answers `401` (not `403`) to a wrong password
-      for any username. Run `migrate up` before the image. **Verify:**
+      for any username, and a legacy account's correct password still gets the `403`
+      without spending a brake slot. Run `migrate up` before the image. **Verify:**
       `python -m app.migrate status` lists `0019_parent_consent` as `[x]`; a `/register`
       with `"birth_year": <this year − 9>, "parent_email": "…"` answers `200` with
       `parent_consent_required: true` and `user.email: null`.

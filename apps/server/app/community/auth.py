@@ -285,17 +285,23 @@ def login(
     if not ok:
         # One message for both cases — don't confirm which usernames exist.
         raise HTTPException(status_code=401, detail="wrong username or password")
+    _rate_refund(ip_key)  # a good password isn't a failed attempt — give the slot back
+    _rate_clear(user_key)  # ...and it clears this account's failure streak outright
+    _rate_clear(account_key)  # (the same, for the account-wide backstop)
     # Classic password login is CLOSED when Firebase is the identity provider — this
     # is what stops an old account (or old-build client) from bypassing Firebase
     # and its email verification. An under-13's account (parent_email set) never
     # had an email to verify, so it is the one shape that stays open. Judged AFTER
     # the password, and only for its rightful owner: answered before it, the 403
-    # would have told a stranger which usernames are children's.
+    # would have told a stranger which usernames are children's. (That puts a
+    # password-validity oracle behind the brakes for legacy accounts — a 403 to the
+    # right password, a 401 to a wrong one — which is the accepted cost of not
+    # naming the children's accounts.) The slots are given back first: this is the
+    # rightful owner typing the right password, not a guess, and counting it would
+    # have an old account's owner, retrying the sign-in the app tells them to
+    # update for, refused as a guesser after eight taps.
     if firebase_oauth.is_configured() and user["parent_email"] is None:
         raise HTTPException(status_code=403, detail="Sign-in has moved — please update to the latest app.")
-    _rate_refund(ip_key)  # a good password isn't a failed attempt — give the slot back
-    _rate_clear(user_key)  # ...and it clears this account's failure streak outright
-    _rate_clear(account_key)  # (the same, for the account-wide backstop)
     token = cdb.new_token()
     now = cdb.utcnow_iso()
     conn.execute(

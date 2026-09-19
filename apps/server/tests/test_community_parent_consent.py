@@ -233,6 +233,27 @@ def test_a_pre_firebase_account_is_still_told_sign_in_has_moved(client, mailer, 
     assert client.post("/community/login", json={"username": "oldtimer", "password": "wrong-wrong-wrong"}).status_code == 401
 
 
+def test_a_correct_password_told_sign_in_has_moved_is_not_a_failed_attempt(client, mailer, monkeypatch):
+    """The brake's slot is reserved before the password is checked and handed back
+    when the password is right. The closure answers a RIGHT password with 403, so
+    it has to hand the slot back the way the success path does — or an old
+    account's owner, retrying the sign-in the app tells them to update for, spends
+    their own eight slots and is refused as a guesser, and their school's shared
+    address bleeds a slot per tap."""
+    from app.community import _shared as capi
+
+    register(client, "oldtimer", birth_year=ADULT_YEAR)
+    monkeypatch.setenv("TENTACLE_FIREBASE_PROJECT_ID", "test-project")
+    # One more than the per-(account, source) cap: on a path that counted the
+    # attempt, the last of these would be a 429.
+    for _ in range(capi._LOGIN_MAX_FAILS + 1):
+        r = client.post("/community/login", json={"username": "oldtimer", "password": GOOD_PW})
+        assert r.status_code == 403, r.text
+    # …and nothing is left on any of the three brakes: refunded and cleared, as a
+    # sign-in that succeeded would have been.
+    assert not any(k.startswith("login:") for k in capi._rl_hits), sorted(capi._rl_hits)
+
+
 def test_a_parents_address_can_also_own_an_adult_account_and_a_second_child(client, mailer):
     """No uniqueness on parent_email, and none between a parent's own verified
     account and the children who name it: a family shares one address."""
