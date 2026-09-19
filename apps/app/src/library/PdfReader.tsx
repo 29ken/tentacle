@@ -120,6 +120,9 @@ import {
 } from "./reader/readerMenu.tsx";
 import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/sheetTools.tsx";
 import { PedalSettingsPanel } from "./reader/PedalSetup.tsx";
+import { accountHasScan, sendRowState, sendScanFromReader, wholeMb } from "./shelf/scanSync.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
 import { PEDAL_CHAIN_MS, usePagePedal, usePedalPrefs } from "./reader/usePagePedal.ts";
 import {
   fingerDrawLock,
@@ -1364,6 +1367,42 @@ export function PdfReader({
   const recordingCount = useRecordings((s) => (s.scoreId === importId ? s.list.length : 0));
   const setDirection = useSheetPrefs((s) => s.setDirection);
   const drawing = tool !== "select";
+
+  /**
+   * "Send to your account" — the ⚙ menu row for a scan the sweep will never send by itself.
+   *
+   * Anything over `AUTO_UPLOAD_MAX` waits to be asked (library/shelf/scanSync): a sixty-page
+   * scan is a long upload and a school's wifi is not the place to start one unbidden. But
+   * "waits to be asked" used to mean nothing ever asked — the sweep noted the oversize ids
+   * and the shelf sync dropped them — so the scan simply never reached the account, and the
+   * other device's alert about it pointed at an action that did not exist. This row is that
+   * action. Shown only while it is true (over the threshold, signed in, not on the account),
+   * disabled offline and while it is on its way; the outcome lands as a notice, since the
+   * menu is closed by then. `sent` is this mount's memory of a landed send: `accountHasScan`
+   * is read at render, and the row must vanish on the very next open of the menu rather than
+   * offer to send the same file again.
+   */
+  const openScan = useImports((s) => s.list.find((d) => d.id === importId) ?? null);
+  const signedIn = useCommunityAuth((s) => s.token !== null);
+  const online = useConnectivity((s) => s.online);
+  const [sendPhase, setSendPhase] = useState<"idle" | "sending" | "sent">("idle");
+  const sendRow = sendRowState(
+    openScan,
+    signedIn,
+    accountHasScan(importId) || sendPhase === "sent",
+    online,
+    sendPhase === "sending",
+  );
+  const sendToAccount = () => {
+    if (!openScan || !sendRow.enabled) return;
+    setSendPhase("sending");
+    void sendScanFromReader(openScan).then((result) => {
+      setSendPhase(result === "ok" ? "sent" : "idle");
+    });
+  };
+  // The reader is re-pointed at another scan in place (see `importId` below), and one scan's
+  // landed send says nothing about the next.
+  useEffect(() => setSendPhase("idle"), [importId]);
   /** Latest tool + open state, for the double-tap handler (subscribed once) to read without going
    *  stale. Assigned in render — a plain "current value" mirror, like `pageRef`. */
   const latestToolRef = useRef<{ tool: Tool; toolsOpen: boolean }>({ tool, toolsOpen });
@@ -6656,6 +6695,32 @@ export function PdfReader({
               {exporting ? `${exporting.done}/${exporting.total}` : <ChevronRightIcon size={18} />}
             </span>
           </button>
+
+          {/* Only for a scan the sweep leaves alone — see `sendRow`. The size is in the label so
+              the player knows what they are agreeing to start on their connection. */}
+          {sendRow.visible && openScan && (
+            <button
+              style={sendRow.enabled ? menuActionRowStyle : { ...menuActionRowStyle, opacity: 0.45 }}
+              disabled={!sendRow.enabled}
+              onClick={() => {
+                setSettingsOpen(false);
+                sendToAccount();
+              }}
+            >
+              <span style={menuActionLabelStyle}>
+                {tf("Send to your account ({size} MB)", { size: wholeMb(openScan.byteSize) })}
+              </span>
+              <span style={menuHintStyle}>
+                {sendRow.tooBig
+                  ? "over 100 MB — can’t be sent"
+                  : sendPhase === "sending"
+                    ? "Sending…"
+                    : !online
+                      ? "Offline"
+                      : ""}
+              </span>
+            </button>
+          )}
 
           <button style={menuActionRowStyle} onClick={() => setSettingsView("pedal")}>
             <span style={menuActionLabelStyle}>Page-turner pedal</span>

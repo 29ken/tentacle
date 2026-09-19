@@ -36,18 +36,23 @@ vi.mock("../../api/scans.ts", () => ({
 }));
 vi.mock("./shelfPieces.ts", () => ({ notePiece: vi.fn(), pieceManifest: () => ({ pieces: {} }) }));
 
-import { listScans } from "../../api/scans.ts";
+import { listScans, uploadScan } from "../../api/scans.ts";
 import { accountScope } from "../../state/accountScope.ts";
 import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
 import { parkedScans, useImports, type SavedImport } from "../../state/useImports.ts";
+import { clearNotices, peekNotices } from "../../ui/notices.ts";
 import {
   AUTO_UPLOAD_MAX,
+  SERVER_SCAN_MAX,
   accountHasScan,
   knownScans,
   parkUnsentScans,
   planSweep,
+  sendRowState,
+  sendScanFromReader,
   sweepScans,
   unsentScans,
+  wholeMb,
 } from "./scanSync.ts";
 
 const scan = (id: string, byteSize: number): SavedImport => ({
@@ -182,5 +187,93 @@ describe("what the account is known to hold is one session's knowledge", () => {
     answer(index("a"));
     await sweep;
     expect(accountHasScan("a")).toBe(false);
+  });
+});
+
+describe("the reader's 'Send to your account' row", () => {
+  // The sweep holds back anything over the threshold and used to tell nobody, so an
+  // oversize scan simply never reached the account. The row is the missing ask: shown
+  // for exactly the scans the sweep leaves, and only while sending them is possible.
+  const big = scan("big", 40 * MB);
+  const row = (
+    s: SavedImport | null,
+    o: Partial<{ signedIn: boolean; onAccount: boolean; online: boolean; sending: boolean }> = {},
+  ) => sendRowState(s, o.signedIn ?? true, o.onAccount ?? false, o.online ?? true, o.sending ?? false);
+
+  it("appears for a scan over the auto-upload threshold that the account lacks", () => {
+    expect(row(big)).toEqual({ visible: true, tooBig: false, enabled: true });
+  });
+
+  it("stays away for a scan the sweep sends by itself", () => {
+    expect(row(scan("small", AUTO_UPLOAD_MAX)).visible).toBe(false);
+  });
+
+  it("stays away signed out, once the account holds it, and with no scan open", () => {
+    expect(row(big, { signedIn: false }).visible).toBe(false);
+    expect(row(big, { onAccount: true }).visible).toBe(false);
+    expect(row(null).visible).toBe(false);
+  });
+
+  it("is disabled offline and while the send is on its way", () => {
+    expect(row(big, { online: false })).toEqual({ visible: true, tooBig: false, enabled: false });
+    expect(row(big, { sending: true })).toEqual({ visible: true, tooBig: false, enabled: false });
+  });
+
+  it("explains instead of offering past the server's ceiling", () => {
+    const huge = scan("huge", SERVER_SCAN_MAX + 1);
+    expect(row(huge)).toEqual({ visible: true, tooBig: true, enabled: false });
+    expect(row(scan("atMax", SERVER_SCAN_MAX)).tooBig).toBe(false);
+  });
+
+  it("names the size in whole megabytes, rounded up", () => {
+    expect(wholeMb(40 * MB)).toBe(40);
+    expect(wholeMb(25 * MB + 1)).toBe(26); // never "25 MB" beside a rule that sends 25 MB alone
+  });
+
+  describe("tapping it", () => {
+    let session = 0;
+    beforeEach(async () => {
+      storage.clear();
+      clearNotices();
+      vi.mocked(uploadScan).mockReset();
+      vi.mocked(uploadScan).mockResolvedValue("ok");
+      // A fresh session each time, learned by one empty sweep — what the account is known
+      // to hold is per token, and a landed send only counts for a session a sweep has seen.
+      useCommunityAuth.setState({ token: `send-${session++}`, user: null });
+      useImports.setState({ list: [big], readBytes: async (id) => (id === "big" ? new Uint8Array([1, 2, 3]) : null) });
+      vi.mocked(listScans).mockResolvedValueOnce({ scans: [], used_bytes: 0, quota_bytes: 0 });
+      await sweepScans();
+      expect(vi.mocked(uploadScan)).not.toHaveBeenCalled(); // over the threshold: the sweep left it
+    });
+
+    it("uploads THAT scan's bytes, marks it as on the account, and says so", async () => {
+      expect(await sendScanFromReader(big)).toBe("ok");
+      expect(vi.mocked(uploadScan)).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(uploadScan).mock.calls[0][0]).toBe("big");
+      expect([...vi.mocked(uploadScan).mock.calls[0][1]]).toEqual([1, 2, 3]);
+      expect(accountHasScan("big")).toBe(true); // the row goes on the next open of the menu
+      expect(peekNotices().map((n) => n.text)).toEqual(["Sent to your account."]);
+    });
+
+    it("tells the player what they can act on: out of room is not 'try again'", async () => {
+      vi.mocked(uploadScan).mockResolvedValue("quota");
+      expect(await sendScanFromReader(big)).toBe("quota");
+      expect(accountHasScan("big")).toBe(false);
+      expect(peekNotices().map((n) => n.text)).toEqual(["Your account is out of room for scans."]);
+    });
+
+    it("reports a dead network as something to wait out", async () => {
+      vi.mocked(uploadScan).mockResolvedValue("failed");
+      await sendScanFromReader(big);
+      expect(peekNotices().map((n) => n.text)).toEqual([
+        "Couldn't send that scan — check your connection and try again.",
+      ]);
+    });
+
+    it("says nothing for a file that is not on the device beyond that it is gone", async () => {
+      await sendScanFromReader(scan("gone", 40 * MB));
+      expect(vi.mocked(uploadScan)).not.toHaveBeenCalled();
+      expect(peekNotices().map((n) => n.text)).toEqual(["That scan is no longer on this device."]);
+    });
   });
 });

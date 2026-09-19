@@ -6,6 +6,14 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Send to your account ({size} MB)": "내 계정으로 보내기 ({size} MB)",
+ "over 100 MB — can’t be sent": "100 MB 초과 — 보낼 수 없음",
+ "Sent to your account.": "내 계정으로 보냈습니다.",
+ "Your account is out of room for scans.": "계정에 스캔을 저장할 공간이 없습니다.",
+ "That scan is too large for your account.": "그 스캔은 너무 커서 계정에 저장할 수 없습니다.",
+ "That scan is no longer on this device.": "그 스캔은 더 이상 이 기기에 없습니다.",
+ "Couldn't send that scan — check your connection and try again.": "그 스캔을 보내지 못했습니다 — 연결을 확인하고 다시 시도하세요.",
+ "Scans that haven't reached your account stay on this device until they do.": "아직 계정에 전송되지 않은 스캔은 전송될 때까지 이 기기에 남아 있습니다.",
  "update Tentacle to keep your markings in sync": "Tentacle을 업데이트하면 표시가 계속 동기화됩니다",
  "This notice is currently available in English only.": "이 안내는 현재 영어로만 제공됩니다.",
  "Takes over about {minutes} minutes may be too big to save": "약 {minutes}분을 넘는 녹음은 너무 커서 저장하지 못할 수 있습니다",
