@@ -214,16 +214,27 @@ export function sendOutcomeCopy(result: SendResult, hold: ConsentRequirement | n
   }
 }
 
+/** The progress line for a send under way. Fixed English, like the outcomes above. */
+export const SENDING_COPY = "Sending that scan to your account…";
+
 /**
- * The reader's deliberate send: upload, then tell the player how it went through the
- * app-wide notice. Progress is the row's own "Sending…" hint while this is pending; the
- * result is a sentence because the menu is closed by then and the player may have
- * turned pages. Never rejects — `sendScan` already folds every failure into a result.
+ * The reader's deliberate send: say it has started, upload, then tell the player how
+ * it went — all through the app-wide notice, under one key per scan so each line takes
+ * the last one's place. The tap closes the menu, and a 40 MB upload can take minutes;
+ * the row's own "Sending…" hint sits behind that closed menu, so without the first
+ * notice nothing on screen said anything was happening. It stays until the outcome
+ * replaces it (no lifetime of its own — a long upload must not outlast its progress
+ * line), and a second tap that finds the upload already on its way re-shows it rather
+ * than saying nothing: the in-flight send reports for both. Never rejects — `sendScan`
+ * already folds every failure into a result.
  */
 export async function sendScanFromReader(scan: SavedImport): Promise<SendResult> {
+  const key = `scan-send:${scan.id}`;
+  notify({ text: SENDING_COPY, key, ttlMs: null });
   const result = await sendScan(scan);
+  if (result === "busy") return result;
   const text = sendOutcomeCopy(result);
-  if (text) notify({ text, key: `scan-send:${scan.id}` });
+  if (text) notify({ text, key });
   return result;
 }
 

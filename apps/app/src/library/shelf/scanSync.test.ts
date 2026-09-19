@@ -40,10 +40,11 @@ import { listScans, uploadScan } from "../../api/scans.ts";
 import { accountScope } from "../../state/accountScope.ts";
 import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
 import { parkedScans, useImports, type SavedImport } from "../../state/useImports.ts";
-import { clearNotices, peekNotices } from "../../ui/notices.ts";
+import { clearNotices, dismissNotice, peekNotices } from "../../ui/notices.ts";
 import { noteLibraryPush, resetLibraryHold } from "../syncHold.ts";
 import {
   AUTO_UPLOAD_MAX,
+  SENDING_COPY,
   SERVER_SCAN_MAX,
   accountHasScan,
   knownScans,
@@ -267,6 +268,42 @@ describe("the reader's 'Send to your account' row", () => {
       expect(peekNotices().map((n) => n.text)).toEqual(["Sent to your account."]);
     });
 
+    it("shows progress from the tap, and the outcome takes its place", async () => {
+      // The tap closes the menu, and a 40 MB upload can take minutes: with the row's
+      // "Sending…" hint behind a closed menu, nothing on screen said anything was
+      // happening. The notice is the one place progress and result both go.
+      let land: (r: "ok") => void = () => {};
+      vi.mocked(uploadScan).mockImplementation(() => new Promise((resolve) => (land = resolve)));
+      const send = sendScanFromReader(big);
+      try {
+        await Promise.resolve();
+        expect(peekNotices().map((n) => [n.text, n.ttlMs])).toEqual([["Sending that scan to your account…", null]]);
+      } finally {
+        land("ok"); // whatever the assertion said, the upload lands, or the next test finds it in flight
+      }
+      expect(await send).toBe("ok");
+      expect(peekNotices().map((n) => n.text)).toEqual(["Sent to your account."]);
+    });
+
+    it("re-shows the progress on a second tap while the send is on its way, and says nothing else", async () => {
+      let land: (r: "ok") => void = () => {};
+      vi.mocked(uploadScan).mockImplementation(() => new Promise((resolve) => (land = resolve)));
+      const first = sendScanFromReader(big);
+      try {
+        await Promise.resolve();
+        dismissNotice(peekNotices()[0].id); // the player swiped it away, then wondered
+        expect(peekNotices()).toEqual([]);
+        expect(await sendScanFromReader(big)).toBe("busy");
+        expect(peekNotices().map((n) => n.text)).toEqual(["Sending that scan to your account…"]);
+      } finally {
+        land("ok");
+      }
+      await first;
+      // One outcome, for both taps — the second never started an upload of its own.
+      expect(vi.mocked(uploadScan)).toHaveBeenCalledTimes(1);
+      expect(peekNotices().map((n) => n.text)).toEqual(["Sent to your account."]);
+    });
+
     it("tells the player what they can act on: out of room is not 'try again'", async () => {
       vi.mocked(uploadScan).mockResolvedValue("quota");
       expect(await sendScanFromReader(big)).toBe("quota");
@@ -306,6 +343,7 @@ describe("the reader's 'Send to your account' row", () => {
 
     it("has every outcome sentence and hold hint in every locale", async () => {
       const strings = [
+        SENDING_COPY,
         sendOutcomeCopy("unavailable")!,
         sendOutcomeCopy("consent", "age_unknown")!,
         sendOutcomeCopy("consent", "parental_consent_required")!,
