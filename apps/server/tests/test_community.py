@@ -1085,9 +1085,13 @@ _MAY_WRITE_WITHOUT_CONSENT = {
     # school consent, and a child who cannot ask to be admitted can never be approved
     # (see join_classroom's docstring).
     ("POST", "/community/classrooms/join"): "the request a teacher then approves",
-    # Teacher-side classwork. The class can only exist because a consented account
-    # created it (POST /community/classrooms is consent-gated), and each of these is
-    # checked against that teacher's ownership inside the handler.
+    # Teacher-side classwork. Each of these is gated on the caller's CLASS ROLE
+    # inside the handler (_require_teacher, or the owner check for the ones only an
+    # owner may do) — not on the caller's account consent. The consent check sits
+    # one step earlier, where that role is handed out: the class can only exist
+    # because a consented teacher account created it (POST /community/classrooms
+    # is consent-gated), and set_member_role only promotes a consented teacher
+    # account. Anyone holding the role already passed that door.
     ("PATCH", "/community/classrooms/{class_id}"): "teacher edits the class",
     ("DELETE", "/community/classrooms/{class_id}"): "teacher deletes the class",
     ("POST", "/community/classrooms/{class_id}/code"): "teacher rerolls the join code",
