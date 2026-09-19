@@ -135,4 +135,23 @@ describe("the carry", () => {
     expect(s.freezes).toBe(2);
     expect(s.freezeMonth).toBe("2026-09");
   });
+
+  it("carries a bank and the charges it stands beside, so a refill after a potion charge survives the roll", () => {
+    // May 2025's grant and two rest days — the second paid by an Anchor — then
+    // June and July refill the bank: two banked, one charged, as of the cutoff.
+    const w = wallet({ freezeMonths: ["2025-05", "2025-06", "2025-07"], frozenDays: ["2025-05-11", "2025-05-10"] });
+    expect(foldFreezes(w)).toEqual({ bank: 2, charged: 1 });
+    expect(freezeBalance(w, [anchor("a", "2025-05-01T10:00:00.000Z")])).toBe(4);
+    useGamification.getState().hydrate(w);
+    useGamification.getState().sync([], new Date(2026, 8, 19, 12));
+    const s = useGamification.getState();
+    expect(s.freezeSince).toBe("2025-09-01");
+    expect(s.freezeCarry).toBe(2);
+    expect(s.freezeCharged).toBe(1);
+    // …and the fold reads on from both: September's grant fills the bank, the
+    // charge still stands against the Anchor.
+    expect(foldFreezes(s)).toEqual({ bank: 3, charged: 1 });
+    expect(s.freezes).toBe(3);
+    expect(freezeBalance(s, [anchor("a", "2025-05-01T10:00:00.000Z")])).toBe(5);
+  });
 });

@@ -55,8 +55,10 @@ export type { FlushResult } from "./syncFlush.ts";
 // field is normalized defensively — it's here to date a blob when debugging.
 // v5 replaced the won set with the Hatchery's append-only draw log.
 // v6 gave gamify a quest ledger and run-counter checkpoints (questsBanked,
-// questsFrom, runsBase, runsThrough); a v5 reader strips them and echoes the
-// totals, which normalizePersisted knows how to read back.
+// questsFrom, runsBase, runsThrough) and made the freeze wallet a fold
+// (freezeCarry, freezeCharged, freezeSince, freezeMonths); a v5 reader strips
+// them and echoes the totals and the balance, which normalizePersisted knows
+// how to read back.
 const SNAPSHOT_VERSION = 6;
 /** This module's restore channel — anything gated on "the account has landed"
  *  waits for it (see syncStatus). Registered at module load, so a reader that

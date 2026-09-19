@@ -172,10 +172,19 @@ export interface Persisted {
   freezes: number;
   /**
    * The grant bank as of `freezeSince`, everything on or before that day
-   * folded in; negative when the grants had run out and that many spends came
-   * out of potion charges (see the wallet's header comment).
+   * folded in. Never negative and never above the cap — it is one half of a
+   * FreezeFold, the other being `freezeCharged` (see the wallet's header
+   * comment for why the two are stored apart).
    */
   freezeCarry: number;
+  /**
+   * The spends up to `freezeSince` that the grants could not cover — what the
+   * potion charges have paid so far. Stored beside the bank rather than folded
+   * into one signed number, because the two coexist: a bank refilled by later
+   * grants stands next to the charges that were consumed before them, and a
+   * carry that could only say one or the other lost the bank at every roll.
+   */
+  freezeCharged: number;
   /** YYYY-MM-DD the carry stands at; "" when nothing has been folded. */
   freezeSince: string;
   /** YYYY-MM months a grant was drawn after the carry — a set, unioned. */
@@ -211,6 +220,7 @@ function emptyPersisted(): Persisted {
     lastSync: "",
     freezes: 0,
     freezeCarry: 0,
+    freezeCharged: 0,
     freezeSince: "",
     freezeMonths: [],
     freezesSpentAt: "",
@@ -230,13 +240,13 @@ function emptyPersisted(): Persisted {
  * the iPad is a rest day bought. What is left of the fold is what the player
  * can spend; a spend appends a day and the fold moves on its own.
  *
- * `freezeCarry` / `freezeSince` are the fold's starting point: the grant bank
- * as of that day, with everything on or before it already folded in. A copy
- * from before the sets existed carried a balance and a last-grant month; that
- * balance becomes the carry (less the one grant its month re-plays) and its
- * last spend the day, so the fold reads back exactly what the balance said and
- * counts on from there. A negative carry means the grants ran out by then and
- * that many spends came out of potion charges.
+ * `freezeCarry` / `freezeCharged` / `freezeSince` are the fold's starting
+ * point: the grant bank and the charges consumed as of that day, with
+ * everything on or before it already folded in. A copy from before the sets
+ * existed carried a balance and a last-grant month; that balance becomes the
+ * carry (less the one grant its month re-plays) and its last spend the day, so
+ * the fold reads back exactly what the balance said and counts on from there;
+ * such a copy never charged a potion, so its charges start at zero.
  *
  * The cap is on the GRANT STREAM ALONE: a month's grant lands only if the bank
  * is below MAX_FREEZES, exactly as the monthly top-up always worked, and potion
@@ -270,7 +280,7 @@ export function foldFreezes(p: Persisted, upTo = "9999"): FreezeFold {
   for (const d of p.frozenDays) if (d > p.freezeSince && d <= upTo) events.push(`${d}:1`);
   events.sort();
   let bank = Math.max(0, Math.min(MAX_FREEZES, p.freezeCarry));
-  let charged = Math.max(0, -p.freezeCarry);
+  let charged = Math.max(0, p.freezeCharged);
   for (const e of events) {
     if (e.endsWith(":0")) bank = Math.min(MAX_FREEZES, bank + MONTHLY_FREEZE);
     else if (bank > 0) bank -= 1;
@@ -286,8 +296,8 @@ export function freezeBalance(p: Persisted, draws: DrawRec[]): number {
   return f.bank + Math.max(0, chargesOf(draws, "rest") - f.charged);
 }
 
-/** The carry a fold's state reads back as (see freezeCarry). */
-const carryOf = (f: FreezeFold): number => (f.charged > 0 ? -f.charged : f.bank);
+/** The carry's fields as they read back from a fold's state. */
+type FreezeCarry = Pick<Persisted, "freezeCarry" | "freezeCharged" | "freezeSince" | "freezeMonths">;
 
 /** How many months of records the fold keeps behind it before rolling them
  *  into the carry. A year: long past any device's time between syncs, and
@@ -296,11 +306,15 @@ const FREEZE_FOLD_MONTHS = 12;
 
 /** The carry's fields as of `cutoff` (the first of a month), with the records
  *  that fell behind it folded in; unchanged when the carry is already there. */
-function rollFreezes(p: Persisted, cutoff: string): Pick<Persisted, "freezeCarry" | "freezeSince" | "freezeMonths"> {
-  if (cutoff <= p.freezeSince) return { freezeCarry: p.freezeCarry, freezeSince: p.freezeSince, freezeMonths: p.freezeMonths };
+function rollFreezes(p: Persisted, cutoff: string): FreezeCarry {
+  if (cutoff <= p.freezeSince) {
+    return { freezeCarry: p.freezeCarry, freezeCharged: p.freezeCharged, freezeSince: p.freezeSince, freezeMonths: p.freezeMonths };
+  }
   const month = cutoff.slice(0, 7);
+  const f = foldFreezes(p, cutoff);
   return {
-    freezeCarry: carryOf(foldFreezes(p, cutoff)),
+    freezeCarry: f.bank,
+    freezeCharged: f.charged,
     freezeSince: cutoff,
     freezeMonths: p.freezeMonths.filter((m) => m > month),
   };
@@ -325,11 +339,18 @@ const MAX_FREEZE_MONTHS = 60;
  * both buying a streak back before either synced both pay, and a copy that
  * never saw a spend cannot refund it by having drawn a newer grant.
  */
-function mergeWallet(late: Persisted, early: Persisted): Pick<Persisted, "freezeCarry" | "freezeSince" | "freezeMonths" | "freezes"> {
+function mergeWallet(late: Persisted, early: Persisted): FreezeCarry & Pick<Persisted, "freezes"> {
   const freezeSince = late.freezeSince;
   const seen = new Set(late.frozenDays);
   const unseen = early.frozenDays.filter((d) => d <= freezeSince && !seen.has(d)).length;
-  const carry = (late.freezeSince === early.freezeSince ? Math.max(late.freezeCarry, early.freezeCarry) : late.freezeCarry) - unseen;
+  const same = late.freezeSince === early.freezeSince;
+  let bank = same ? Math.max(late.freezeCarry, early.freezeCarry) : late.freezeCarry;
+  let charged = same ? Math.max(late.freezeCharged, early.freezeCharged) : late.freezeCharged;
+  // The unseen days are spends like any other: out of the bank while it lasts,
+  // then out of the charges.
+  const overflow = Math.max(0, unseen - bank);
+  bank = Math.max(0, bank - unseen);
+  charged += overflow;
   const month = freezeSince.slice(0, 7);
   const freezeMonths = [...new Set([...late.freezeMonths, ...early.freezeMonths])]
     .filter((m) => m > month)
@@ -337,14 +358,15 @@ function mergeWallet(late: Persisted, early: Persisted): Pick<Persisted, "freeze
     .slice(-MAX_FREEZE_MONTHS);
   const merged: Persisted = {
     ...late,
-    freezeCarry: carry,
+    freezeCarry: bank,
+    freezeCharged: charged,
     freezeSince,
     freezeMonths,
     frozenDays: [...new Set([...late.frozenDays, ...early.frozenDays])]
       .sort((x, y) => (x < y ? 1 : -1))
       .slice(0, MAX_FROZEN_DAYS),
   };
-  return { freezeCarry: carry, freezeSince, freezeMonths, freezes: foldFreezes(merged).bank };
+  return { freezeCarry: bank, freezeCharged: charged, freezeSince, freezeMonths, freezes: foldFreezes(merged).bank };
 }
 
 /* ---- the quest ledger and the run window ---------------------------------- */
@@ -588,6 +610,7 @@ function adoptBookkeeping(account: Persisted, anon: Persisted): Persisted {
     runsThrough: account.runsThrough,
     freezes: account.freezes,
     freezeCarry: account.freezeCarry,
+    freezeCharged: account.freezeCharged,
     freezeSince: account.freezeSince,
     freezeMonths: account.freezeMonths,
     freezesSpentAt: account.freezesSpentAt,
@@ -763,10 +786,12 @@ function coercePersisted(p: Partial<Persisted>): Persisted {
     // the fold will play again, so it comes off the carry first — unless it
     // fell in or before the month of that spend, in which case it is behind
     // the carry and the fold will not see it. No grant month: nothing to play.
+    // Such a build spent from the grants alone, so nothing has been charged.
     out.freezeSince = out.freezesSpentAt ? dayOf(out.freezesSpentAt) : "";
     out.freezeMonths = out.freezeMonth ? [out.freezeMonth] : [];
     const replayed = out.freezeMonth > out.freezeSince.slice(0, 7) ? MONTHLY_FREEZE : 0;
     out.freezeCarry = Math.max(0, Math.min(MAX_FREEZES, Math.floor(out.freezes)) - replayed);
+    out.freezeCharged = 0;
     out.freezes = foldFreezes(out).bank;
   }
   return out;
@@ -837,6 +862,7 @@ export function gamifySnapshot(s: Persisted): Persisted {
     lastSync: s.lastSync,
     freezes: s.freezes,
     freezeCarry: s.freezeCarry,
+    freezeCharged: s.freezeCharged,
     freezeSince: s.freezeSince,
     freezeMonths: s.freezeMonths,
     freezesSpentAt: s.freezesSpentAt,
@@ -1015,6 +1041,7 @@ export const useGamification = create<GamifyState>((set, get) => ({
       lastSync,
       freezes,
       freezeCarry: rolled.freezeCarry,
+      freezeCharged: rolled.freezeCharged,
       freezeSince: rolled.freezeSince,
       freezeMonths,
       freezesSpentAt: s.freezesSpentAt,
@@ -1160,12 +1187,13 @@ export function standingRestoreOffer(
  */
 export function useFreezeBalance(): number {
   const carry = useGamification((s) => s.freezeCarry);
+  const charged = useGamification((s) => s.freezeCharged);
   const since = useGamification((s) => s.freezeSince);
   const months = useGamification((s) => s.freezeMonths);
   const frozenDays = useGamification((s) => s.frozenDays);
   const draws = useGacha((s) => s.draws);
   return freezeBalance(
-    { ...emptyPersisted(), freezeCarry: carry, freezeSince: since, freezeMonths: months, frozenDays },
+    { ...emptyPersisted(), freezeCarry: carry, freezeCharged: charged, freezeSince: since, freezeMonths: months, frozenDays },
     draws,
   );
 }
