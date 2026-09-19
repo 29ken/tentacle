@@ -6,6 +6,7 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Your teacher will see how many minutes you practise each day and when you last practised — including practice outside this class.": "Votre enseignant verra combien de minutes vous travaillez chaque jour et la date de votre dernière séance — y compris le travail en dehors de cette classe.",
  "Transfer ownership": "Transférer la propriété",
  "Make a co-teacher first — only a co-teacher can take over the class.": "Nommez d'abord un co-enseignant — seul un co-enseignant peut reprendre la classe.",
  "Hand this class to a co-teacher. You stay in it as a teacher.": "Confiez cette classe à un co-enseignant. Vous y restez en tant qu'enseignant.",
