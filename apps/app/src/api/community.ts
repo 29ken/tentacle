@@ -2111,15 +2111,19 @@ export const community = {
   },
 
   /** Claim this device's APNs token for the signed-in account. `push_configured`
-   *  reports whether the server can actually deliver yet (APNs credentials set). */
+   *  reports whether the server can actually deliver yet (APNs credentials set).
+   *  `locale` is the app's UI language: lock-screen pushes are composed on the
+   *  server, in the language the device registered with (English when omitted),
+   *  and every foreground re-registers, so a language change reaches it. */
   registerPushToken(
     token: string,
     deviceToken: string,
     platform = "ios",
+    locale?: string,
   ): Promise<{ ok: boolean; push_configured: boolean }> {
     return request<{ ok: boolean; push_configured: boolean }>("/community/push/register", token, {
       method: "POST",
-      body: { token: deviceToken, platform },
+      body: { token: deviceToken, platform, locale: locale ?? null },
     });
   },
 

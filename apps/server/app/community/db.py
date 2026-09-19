@@ -546,8 +546,14 @@ def init_db(conn: db_pg.Conn) -> None:
             platform   TEXT NOT NULL DEFAULT 'ios',
             enabled    INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL,
-            seen_at    TEXT NOT NULL
+            seen_at    TEXT NOT NULL,
+            -- The app's UI language when it registered (one of the languages the
+            -- app ships, or NULL for a row that predates the column): pushes to this
+            -- device are composed in it (push_i18n.py). NULL reads English.
+            locale     TEXT
         );
+        -- Databases created before the locale was stored (migration 0020).
+        ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS locale TEXT;
         -- Not partial, though the send path only ever wants enabled rows: this index
         -- is also what Postgres uses to enforce the user_id foreign key when an
         -- account is deleted, and a partial one leaves the disabled rows to a

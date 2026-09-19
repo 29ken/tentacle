@@ -5,7 +5,7 @@ import datetime as _dt
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
-from . import notifications
+from . import notifications, push_i18n
 
 router = APIRouter()
 
@@ -161,7 +161,7 @@ def join_classroom(
         actor_id=user["id"],
         ref=f"class:{classroom['id']}",
         meta={"class": classroom["name"], "class_id": classroom["id"]},
-        push_text=("Join request", f"{who} wants to join {classroom['name']}"),
+        alert=push_i18n.Message("join_request", {"who": who, "cls": classroom["name"]}),
     )
     return _classroom_summary(conn, classroom, "student", "pending")
 
@@ -343,7 +343,7 @@ def approve_member(
             actor_id=user["id"],
             ref=f"class:{class_id}",
             meta={"class": classroom["name"], "class_id": class_id},
-            push_text=("You're in", f"You've joined {classroom['name']}"),
+            alert=push_i18n.Message("joined", {"cls": classroom["name"]}),
         )
     return _classroom_detail(conn, classroom, user)
 
@@ -617,7 +617,9 @@ def add_assignment(
             "due_at": due or "",
             "piece": piece_title or "",
         },
-        push_text=(f"New homework · {classroom['name']}", title[:MAX_ASSIGN_TITLE]),
+        alert=push_i18n.Message(
+            "homework", {"cls": classroom["name"], "title": title[:MAX_ASSIGN_TITLE]}
+        ),
     )
     # The whole class comes back (the caller re-renders Classwork from it), plus the
     # id of the assignment just created. Without that echo a client attaching a part
@@ -803,7 +805,7 @@ def add_class_post(
         actor_id=user["id"],
         ref=f"class:{class_id}:post:{post_id}",
         meta={"class": classroom["name"], "class_id": class_id, "text": text[:140]},
-        push_text=(f"{classroom['name']}", text[:140]),
+        alert=push_i18n.Message("class_post", {"cls": classroom["name"], "text": text[:140]}),
     )
     return _classroom_detail(conn, classroom, user)
 
@@ -1159,10 +1161,13 @@ def submit_assignment_take(
             "title": assignment["title"],
             **({"score": round(score)} if graded else {}),
         },
-        push_text=(
-            "Homework turned in",
-            f"{who} submitted {assignment['title']}"
-            + (f" · {round(score)}" if graded else " — ready to mark"),
+        alert=push_i18n.Message(
+            "submission_graded" if graded else "submission_unmarked",
+            {
+                "who": who,
+                "title": assignment["title"],
+                **({"score": str(round(score))} if graded else {}),
+            },
         ),
     )
     stats = _run_stats(conn, assignment_id, user["id"])

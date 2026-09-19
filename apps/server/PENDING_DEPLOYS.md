@@ -140,6 +140,15 @@ it can actually decide:
       migration. **Verify:** sign in with a fresh Firebase uid for an email that already
       has a Firebase account → `409` with that `detail` (not "something went wrong on
       our end").
+- [ ] **Pushes in the device's language — MIGRATION `0020_device_tokens_locale.sql` +
+      IMAGE (branch `community`).** `device_tokens.locale TEXT NULL`; `POST /push/register`
+      takes an optional `locale` (BCP-47, reduced to one of the nine the app ships, else
+      `en`) and every lock-screen push is rendered per device from
+      `app/community/push_i18n.py`. Rows without a locale — every device until it
+      re-registers — read English as before. Run `migrate up` before the image.
+      **Verify:** `python -m app.migrate status` lists `0020_device_tokens_locale` as
+      `[x]`; register with `{"token": …, "locale": "ko-KR"}` and
+      `SELECT locale FROM device_tokens WHERE token = …` reads `ko`.
 - [ ] **Birth month on the age gate — MIGRATION `0018_users_birth_month.sql` + IMAGE
       (branch `community`).** `users.birth_month SMALLINT NULL`; `/register`, both
       `/oauth/*` bodies and `/me/age-gate` accept `birth_month` (1–12) and the 13 and 18

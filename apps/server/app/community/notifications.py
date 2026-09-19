@@ -26,7 +26,7 @@ import logging
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers
 from . import db as cdb
-from . import push
+from . import push, push_i18n
 
 log = logging.getLogger("tentacle.notifications")
 
@@ -77,6 +77,9 @@ class DeviceRegistration(BaseModel):
     # be a caller-chosen URL against Apple's host. Real ones are hex.
     token: str = Field(min_length=64, max_length=200, pattern=r"^[0-9a-fA-F]+$")
     platform: str = Field(default="ios", max_length=16)
+    # The app's UI language, a BCP-47 tag. Normalised to one of the languages the
+    # app ships (or 'en') before it is stored — see push_i18n.normalize_locale.
+    locale: str | None = Field(default=None, max_length=35)
 
 
 # --- Write side ----------------------------------------------------------------
@@ -90,7 +93,7 @@ def notify(
     actor_id: int | None = None,
     ref: str = "",
     meta: dict | None = None,
-    push_text: tuple[str, str] | None = None,
+    alert: push_i18n.Message | None = None,
 ) -> None:
     """Record that ``kind`` happened to ``user_id``, and push it to their devices.
 
@@ -140,10 +143,11 @@ def notify(
     except Exception:  # pragma: no cover - defensive; the act itself must survive
         log.exception("failed to record a %s notification for user %s", kind, user_id)
         return
-    if push_text is not None:
+    if alert is not None:
         # Delivery is best-effort and off the request's critical path (push.send
-        # hands off to a worker thread and returns immediately).
-        push.send_to_user(conn, user_id, push_text[0], push_text[1], ref=ref, kind=kind)
+        # hands off to a worker thread and returns immediately). The words are
+        # chosen per device, in the language each one registered with.
+        push.send_to_user(conn, user_id, alert, ref=ref, kind=kind)
 
 
 def notify_many(
@@ -154,11 +158,11 @@ def notify_many(
     actor_id: int | None = None,
     ref: str = "",
     meta: dict | None = None,
-    push_text: tuple[str, str] | None = None,
+    alert: push_i18n.Message | None = None,
 ) -> None:
     """``notify`` for a whole roster (a class getting new homework)."""
     for uid in user_ids:
-        notify(conn, uid, kind, actor_id=actor_id, ref=ref, meta=meta, push_text=push_text)
+        notify(conn, uid, kind, actor_id=actor_id, ref=ref, meta=meta, alert=alert)
 
 
 def _blocked(conn: sqlite3.Connection, a: int, b: int) -> bool:
@@ -330,12 +334,17 @@ def register_device(
     if not token:
         raise HTTPException(status_code=400, detail="missing device token")
     now = cdb.utcnow_iso()
+    # Stored already reduced to a language the server has templates for, so the
+    # send path never has to interpret a tag; the app re-registers on every
+    # foreground, which is how a language change in Settings reaches the row.
+    locale = push_i18n.normalize_locale(body.locale)
     conn.execute(
-        "INSERT INTO device_tokens (token, user_id, platform, enabled, created_at, seen_at) "
-        "VALUES (?, ?, ?, 1, ?, ?) "
+        "INSERT INTO device_tokens (token, user_id, platform, enabled, created_at, seen_at, "
+        "locale) VALUES (?, ?, ?, 1, ?, ?, ?) "
         "ON CONFLICT (token) DO UPDATE SET user_id = EXCLUDED.user_id, "
-        "platform = EXCLUDED.platform, enabled = 1, seen_at = EXCLUDED.seen_at",
-        (token, user["id"], (body.platform or "ios")[:16], now, now),
+        "platform = EXCLUDED.platform, enabled = 1, seen_at = EXCLUDED.seen_at, "
+        "locale = EXCLUDED.locale",
+        (token, user["id"], (body.platform or "ios")[:16], now, now, locale),
     )
     return {"ok": True, "push_configured": push.is_configured()}
 
