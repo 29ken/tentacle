@@ -118,6 +118,28 @@ describe("quests cleared on two devices", () => {
     expect(unmet.questsDone).toBe(2);
   });
 
+  it("bounds a snapshot from before the ledger that has a count but no keys", () => {
+    // The phone's ledger had emptied (no quest in forty days) with five banked,
+    // and an older build echoed the count with the empty list and no bound. A
+    // quest needs the day's runs, so the count can cover no key dated after
+    // the echo's last run: the bound sits just past that day — never below
+    // every key, which would read the count as older than keys the other
+    // device still holds in its ledger and pay them twice.
+    const echo = normalizePersisted({ questsDone: 5, awarded: [], lastSync: "2026-09-19T12:00:00.000Z" });
+    expect(echo.questsFrom).toBe("2026-09-20");
+    expect(echo.questsBanked).toBe(5);
+    expect(echo.questsDone).toBe(5);
+    // The other device still holds two of those five in its ledger: bounded,
+    // they are compared with the count, not added on top of it.
+    const device = normalizePersisted({
+      questsBanked: 3, questsFrom: "2026-08-10", awarded: ["2026-09-18:warmup", "2026-09-19:warmup"], questsDone: 5,
+    });
+    bothWays(echo, device, (m) => expect(m.questsDone).toBe(5));
+    // A count with no last run has paid no quest: nothing to bound by, and no
+    // key it could double-pay.
+    expect(normalizePersisted({ questsDone: 12 }).questsFrom).toBe("");
+  });
+
   it("does not let an echo from a build without the ledger erase or double the newer device's quests", () => {
     // The phone (this build) pushed ten banked; the iPad (an older build) pulled
     // that, and each then cleared one quest apart. The iPad echoes its count as

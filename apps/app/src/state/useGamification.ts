@@ -320,6 +320,15 @@ function rollFreezes(p: Persisted, cutoff: string): FreezeCarry {
   };
 }
 
+/** The calendar day after the one `iso` falls on, as YYYY-MM-DD — stepped
+ *  through the local date the way history.ts walks days, so a DST change
+ *  cannot land it on the same day. */
+function dayAfter(iso: string): string {
+  const d = new Date(iso);
+  d.setDate(d.getDate() + 1);
+  return dayOf(d.toISOString());
+}
+
 /** A calendar month `back` months before `now`'s, as YYYY-MM. */
 function monthsBefore(now: Date, back: number): string {
   const d = new Date(now.getFullYear(), now.getMonth() - back, 1);
@@ -776,10 +785,15 @@ export function _pendingAbsorbForTests(): Persisted | null {
  *   · quests: its count is honest for every key it ever paid, and its list is
  *     the newest of them (the old cap sliced from the old end), so the keys it
  *     no longer holds are exactly those below the oldest it does. That key is
- *     the bound; the count less the list is what sits behind it. Never the
- *     empty string: a bound below every key would have the merge read the
- *     banked count as older than keys the OTHER device still holds in its
- *     ledger, and pay them twice.
+ *     the bound; the count less the list is what sits behind it. A count with
+ *     no keys at all (a ledger that had emptied before an older build echoed
+ *     it) is bounded by the day after its last run instead: a quest needs the
+ *     day's runs, so no key the count covers can be dated later. Never the
+ *     empty string while there is a count: a bound below every key would
+ *     have the merge read the banked count as older than keys the OTHER
+ *     device still holds in its ledger, and pay them twice. Only a count with
+ *     no keys and no last run keeps "" — it has paid no quest, so there is
+ *     nothing it could double-pay and nothing to bound it by.
  *   · runs: its totals cover every run up to `lastSync` (that is what the
  *     engine folds), so that instant is the checkpoint and the totals are the
  *     base. Anything in its list after it is the window.
@@ -796,7 +810,7 @@ function coercePersisted(p: Partial<Persisted>): Persisted {
   };
   if (p.questsFrom === undefined) {
     const keys = [...new Set(out.awarded)].sort();
-    out.questsFrom = keys[0] ?? "";
+    out.questsFrom = keys[0] ?? (out.lastSync ? dayAfter(out.lastSync) : "");
     out.questsBanked = Math.max(0, Math.floor(out.questsDone) - keys.length);
     out.awarded = keys.slice(-MAX_AWARD_KEYS);
     out.questsDone = out.questsBanked + out.awarded.length;
