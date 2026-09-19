@@ -41,6 +41,7 @@ import { accountScope } from "../../state/accountScope.ts";
 import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
 import { parkedScans, useImports, type SavedImport } from "../../state/useImports.ts";
 import { clearNotices, peekNotices } from "../../ui/notices.ts";
+import { noteLibraryPush, resetLibraryHold } from "../syncHold.ts";
 import {
   AUTO_UPLOAD_MAX,
   SERVER_SCAN_MAX,
@@ -48,6 +49,8 @@ import {
   knownScans,
   parkUnsentScans,
   planSweep,
+  sendHoldHint,
+  sendOutcomeCopy,
   sendRowState,
   sendScanFromReader,
   sweepScans,
@@ -197,11 +200,20 @@ describe("the reader's 'Send to your account' row", () => {
   const big = scan("big", 40 * MB);
   const row = (
     s: SavedImport | null,
-    o: Partial<{ signedIn: boolean; onAccount: boolean; online: boolean; sending: boolean }> = {},
-  ) => sendRowState(s, o.signedIn ?? true, o.onAccount ?? false, o.online ?? true, o.sending ?? false);
+    o: Partial<{ signedIn: boolean; onAccount: boolean; online: boolean; sending: boolean; held: boolean }> = {},
+  ) =>
+    sendRowState(s, o.signedIn ?? true, o.onAccount ?? false, o.online ?? true, o.sending ?? false, o.held ?? false);
 
   it("appears for a scan over the auto-upload threshold that the account lacks", () => {
-    expect(row(big)).toEqual({ visible: true, tooBig: false, enabled: true });
+    expect(row(big)).toEqual({ visible: true, tooBig: false, held: false, enabled: true });
+  });
+
+  it("explains instead of offering while the server refuses the account's library until consent lands", () => {
+    // A tap here would be a 40 MB upload ending in the same 403 the sweep already got;
+    // the row says why it is not offering, in the words the Library uses for the hold.
+    expect(row(big, { held: true })).toEqual({ visible: true, tooBig: false, held: true, enabled: false });
+    expect(sendHoldHint("parental_consent_required")).toBe("until a parent approves");
+    expect(sendHoldHint("age_unknown")).toBe("needs your birth year");
   });
 
   it("stays away for a scan the sweep sends by itself", () => {
@@ -215,13 +227,13 @@ describe("the reader's 'Send to your account' row", () => {
   });
 
   it("is disabled offline and while the send is on its way", () => {
-    expect(row(big, { online: false })).toEqual({ visible: true, tooBig: false, enabled: false });
-    expect(row(big, { sending: true })).toEqual({ visible: true, tooBig: false, enabled: false });
+    expect(row(big, { online: false })).toEqual({ visible: true, tooBig: false, held: false, enabled: false });
+    expect(row(big, { sending: true })).toEqual({ visible: true, tooBig: false, held: false, enabled: false });
   });
 
   it("explains instead of offering past the server's ceiling", () => {
     const huge = scan("huge", SERVER_SCAN_MAX + 1);
-    expect(row(huge)).toEqual({ visible: true, tooBig: true, enabled: false });
+    expect(row(huge)).toEqual({ visible: true, tooBig: true, held: false, enabled: false });
     expect(row(scan("atMax", SERVER_SCAN_MAX)).tooBig).toBe(false);
   });
 
@@ -268,6 +280,45 @@ describe("the reader's 'Send to your account' row", () => {
       expect(peekNotices().map((n) => n.text)).toEqual([
         "Couldn't send that scan — check your connection and try again.",
       ]);
+    });
+
+    it("names the consent hold, not the connection, when the server refuses the account's library", async () => {
+      // An under-13 whose parent has not approved gets a 403 with X-Consent-Required on a
+      // perfectly good connection. "Check your connection" sent them to the wifi settings;
+      // the hold's own sentence says what is actually being waited on.
+      vi.mocked(uploadScan).mockImplementation(async () => {
+        noteLibraryPush(new Response(null, { status: 403, headers: { "X-Consent-Required": "parental_consent_required" } }));
+        return "consent";
+      });
+      expect(await sendScanFromReader(big)).toBe("consent");
+      expect(accountHasScan("big")).toBe(false);
+      expect(peekNotices().map((n) => n.text)).toEqual([
+        "Your library stays on this device until a parent approves your account.",
+      ]);
+      resetLibraryHold();
+    });
+
+    it("says the store is down, not the connection, when the server has no room for scans at all", async () => {
+      vi.mocked(uploadScan).mockResolvedValue("unavailable");
+      await sendScanFromReader(big);
+      expect(peekNotices().map((n) => n.text)).toEqual(["Scan storage isn't available right now — try again later."]);
+    });
+
+    it("has every outcome sentence and hold hint in every locale", async () => {
+      const strings = [
+        sendOutcomeCopy("unavailable")!,
+        sendOutcomeCopy("consent", "age_unknown")!,
+        sendOutcomeCopy("consent", "parental_consent_required")!,
+        sendHoldHint("age_unknown"),
+        sendHoldHint("parental_consent_required"),
+      ];
+      for (const loc of ["es", "fr", "de", "it", "ru", "zh", "ja", "ko"]) {
+        const dict = (await import(`../../i18n-dict/${loc}.ts`)).default as Record<string, string>;
+        for (const s of strings) {
+          expect(dict[s], `${loc}: ${s}`).toBeTruthy();
+          expect(dict[s], `${loc} must not ship English`).not.toBe(s);
+        }
+      }
     });
 
     it("says nothing for a file that is not on the device beyond that it is gone", async () => {

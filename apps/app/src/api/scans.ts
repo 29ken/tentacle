@@ -1,6 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
-import { noteLibraryPush } from "../library/syncHold.ts";
+import { consentRequirementOf, noteLibraryPush } from "../library/syncHold.ts";
 import { REQUEST_TIMEOUT_MS, UPLOAD_TIMEOUT_MS, apiBaseUrl, authToken, requestDeadline } from "./client.ts";
 
 /**
@@ -85,9 +85,11 @@ export async function listScans(): Promise<ScanIndex | null> {
   }
 }
 
-/** Why an upload didn't happen, when it matters to the caller. `quota` is the only one
- *  worth telling the player about — the rest are "try again later". */
-export type UploadResult = "ok" | "quota" | "too-big" | "unavailable" | "failed";
+/** Why an upload didn't happen, when it matters to the caller. `quota` is the one the
+ *  player can act on; `consent` is the server refusing this account's library until a
+ *  parent (or a birth year) answers for it — not "try again", and not the connection,
+ *  which is what `failed` means; `unavailable` is the store itself being down. */
+export type UploadResult = "ok" | "quota" | "too-big" | "consent" | "unavailable" | "failed";
 
 /**
  * Store this account's copy of one scan.
@@ -116,6 +118,9 @@ export async function uploadScan(scanId: string, bytes: Uint8Array): Promise<Upl
     });
     noteLibraryPush(res);
     if (res.ok) return "ok";
+    // The consent refusal arrives on a perfectly good connection; folded into `failed`
+    // it was reported as one, and the player was sent to check the wifi.
+    if (consentRequirementOf(res)) return "consent";
     if (res.status === 503) return "unavailable";
     if (res.status === 413) {
       // The server distinguishes "this file is too big" from "you are out of room"; the

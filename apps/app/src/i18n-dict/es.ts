@@ -6,6 +6,9 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Scan storage isn't available right now — try again later.": "El almacenamiento de escaneos no está disponible ahora — inténtalo más tarde.",
+ "until a parent approves": "hasta que un padre o madre lo apruebe",
+ "needs your birth year": "necesita tu año de nacimiento",
  "Send to your account ({size} MB)": "Enviar a tu cuenta ({size} MB)",
  "over 100 MB — can’t be sent": "más de 100 MB — no se puede enviar",
  "Sent to your account.": "Enviado a tu cuenta.",

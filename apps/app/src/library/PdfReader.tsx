@@ -120,7 +120,8 @@ import {
 } from "./reader/readerMenu.tsx";
 import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/sheetTools.tsx";
 import { PedalSettingsPanel } from "./reader/PedalSetup.tsx";
-import { accountHasScan, sendRowState, sendScanFromReader, wholeMb } from "./shelf/scanSync.ts";
+import { accountHasScan, sendHoldHint, sendRowState, sendScanFromReader, wholeMb } from "./shelf/scanSync.ts";
+import { useLibraryHold } from "./syncHold.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
 import { PEDAL_CHAIN_MS, usePagePedal, usePedalPrefs } from "./reader/usePagePedal.ts";
@@ -1377,14 +1378,17 @@ export function PdfReader({
    * and the shelf sync dropped them — so the scan simply never reached the account, and the
    * other device's alert about it pointed at an action that did not exist. This row is that
    * action. Shown only while it is true (over the threshold, signed in, not on the account),
-   * disabled offline and while it is on its way; the outcome lands as a notice, since the
-   * menu is closed by then. `sent` is this mount's memory of a landed send: `accountHasScan`
-   * is read at render, and the row must vanish on the very next open of the menu rather than
-   * offer to send the same file again.
+   * disabled offline, while it is on its way, and while the server refuses this account's
+   * library until consent lands (`libraryHold` — a tap would be a long upload ending in the
+   * same 403 the sweep already got, so the row says what is being waited on instead); the
+   * outcome lands as a notice, since the menu is closed by then. `sent` is this mount's
+   * memory of a landed send: `accountHasScan` is read at render, and the row must vanish on
+   * the very next open of the menu rather than offer to send the same file again.
    */
   const openScan = useImports((s) => s.list.find((d) => d.id === importId) ?? null);
   const signedIn = useCommunityAuth((s) => s.token !== null);
   const online = useConnectivity((s) => s.online);
+  const libraryHold = useLibraryHold();
   const [sendPhase, setSendPhase] = useState<"idle" | "sending" | "sent">("idle");
   const sendRow = sendRowState(
     openScan,
@@ -1392,6 +1396,7 @@ export function PdfReader({
     accountHasScan(importId) || sendPhase === "sent",
     online,
     sendPhase === "sending",
+    libraryHold !== null,
   );
   const sendToAccount = () => {
     if (!openScan || !sendRow.enabled) return;
@@ -6714,11 +6719,13 @@ export function PdfReader({
               <span style={menuHintStyle}>
                 {sendRow.tooBig
                   ? "over 100 MB — can’t be sent"
-                  : sendPhase === "sending"
-                    ? "Sending…"
-                    : !online
-                      ? "Offline"
-                      : ""}
+                  : sendRow.held && libraryHold
+                    ? sendHoldHint(libraryHold)
+                    : sendPhase === "sending"
+                      ? "Sending…"
+                      : !online
+                        ? "Offline"
+                        : ""}
               </span>
             </button>
           )}

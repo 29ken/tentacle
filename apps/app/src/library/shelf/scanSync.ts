@@ -6,10 +6,12 @@ import {
   uploadScan,
   type UploadResult,
 } from "../../api/scans.ts";
+import type { ConsentRequirement } from "../../api/community.ts";
 import { accountScope } from "../../state/accountScope.ts";
 import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
 import { parkedScans, useImports, type SavedImport } from "../../state/useImports.ts";
 import { notify } from "../../ui/notices.ts";
+import { libraryHold, libraryHoldCopy } from "../syncHold.ts";
 import { notePiece, pieceManifest } from "./shelfPieces.ts";
 import type { ShelfPiece } from "./shelfDoc.ts";
 
@@ -56,7 +58,10 @@ export interface SendRowState {
   visible: boolean;
   /** Over the server's ceiling: the row explains instead of offering. */
   tooBig: boolean;
-  /** Tappable: visible, sendable, online, and not already on its way. */
+  /** The server refuses this account's library until consent lands (library/syncHold):
+   *  the row explains instead of offering, in the hold's own words (`sendHoldHint`). */
+  held: boolean;
+  /** Tappable: visible, sendable, online, not held, and not already on its way. */
   enabled: boolean;
 }
 
@@ -64,7 +69,9 @@ export interface SendRowState {
  * The row's visibility and state, as a pure decision so the rule is testable without
  * mounting the reader. `online` is the app's reachability signal (state/useConnectivity),
  * not merely the link: a row that starts a 40 MB upload on a captive portal would sit
- * at "Sending…" until the deadline.
+ * at "Sending…" until the deadline. `held` is `libraryHold() !== null`: the sweep's own
+ * pushes have already been refused until a parent (or a birth year) answers for the
+ * account, so a tap here would be a 40 MB upload ending in the same 403.
  */
 export function sendRowState(
   scan: { byteSize: number } | null | undefined,
@@ -72,12 +79,24 @@ export function sendRowState(
   onAccount: boolean,
   online: boolean,
   sending: boolean,
+  held = false,
   max: number = AUTO_UPLOAD_MAX,
   ceiling: number = SERVER_SCAN_MAX,
 ): SendRowState {
   const visible = !!scan && scan.byteSize > max && signedIn && !onAccount;
   const tooBig = visible && scan.byteSize > ceiling;
-  return { visible, tooBig, enabled: visible && !tooBig && online && !sending };
+  return { visible, tooBig, held: visible && held, enabled: visible && !tooBig && !held && online && !sending };
+}
+
+/**
+ * The row's hint while the account's library is on hold — a phrase, not the Library's
+ * full sentence (`libraryHoldCopy`), because the hint sits beside the row's label in a
+ * menu that has no room for a line of prose. The Library, one tap away, has the sentence
+ * and the birth-year button. Fixed English strings on purpose, like every other hint in
+ * that menu: each has a dictionary entry in every locale.
+ */
+export function sendHoldHint(hold: ConsentRequirement): string {
+  return hold === "age_unknown" ? "needs your birth year" : "until a parent approves";
 }
 
 /** The size the row names, in whole megabytes — rounded up, so a 25.2 MB scan never
@@ -167,9 +186,14 @@ export async function pushScan(scan: SavedImport): Promise<boolean> {
  * The one line the player sees after tapping "Send to your account", per outcome.
  * Fixed English sentences on purpose (ui/notices.ts): each has a dictionary entry in
  * every locale, so the notice bar's exact-match translator renders it. `busy` says
- * nothing — the upload it collided with will report for both.
+ * nothing — the upload it collided with will report for both. `consent` is the hold's
+ * own sentence (library/syncHold): the server refused on a good connection, and "check
+ * your connection" sent the player to the wifi settings for something a parent has to
+ * answer. `hold` is what the server said it is waiting on — `libraryHold()`, which the
+ * upload that just came back has set; a refusal with no hold on record is read as the
+ * parental one, the answer the server gives an under-13 it knows the age of.
  */
-export function sendOutcomeCopy(result: SendResult): string | null {
+export function sendOutcomeCopy(result: SendResult, hold: ConsentRequirement | null = libraryHold()): string | null {
   switch (result) {
     case "ok":
       return "Sent to your account.";
@@ -177,6 +201,10 @@ export function sendOutcomeCopy(result: SendResult): string | null {
       return "Your account is out of room for scans.";
     case "too-big":
       return "That scan is too large for your account.";
+    case "consent":
+      return libraryHoldCopy(hold ?? "parental_consent_required");
+    case "unavailable":
+      return "Scan storage isn't available right now — try again later.";
     case "missing":
       return "That scan is no longer on this device.";
     case "busy":
