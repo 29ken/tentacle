@@ -6,6 +6,19 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Sending that scan to your account…": "スキャンをアカウントに送信しています…",
+ "Scan storage isn't available right now — try again later.": "スキャンの保存先が現在利用できません — 後でもう一度お試しください。",
+ "until a parent approves": "保護者の承認まで",
+ "needs your birth year": "生まれた年の入力が必要です",
+ "Send to your account ({size} MB)": "アカウントに送る（{size} MB）",
+ "over 100 MB — can’t be sent": "100 MB 超 — 送れません",
+ "Sent to your account.": "アカウントに送りました。",
+ "Your account is out of room for scans.": "アカウントにスキャンの空き容量がありません。",
+ "That scan is too large for your account.": "そのスキャンは大きすぎてアカウントに保存できません。",
+ "That scan is no longer on this device.": "そのスキャンはもうこの端末にありません。",
+ "Couldn't send that scan — check your connection and try again.": "そのスキャンを送れませんでした — 接続を確認してもう一度お試しください。",
+ "Scans that haven't reached your account stay on this device until they do.": "アカウントにまだ届いていないスキャンは、届くまでこの端末に残ります。",
+ "update Tentacle to keep your markings in sync": "Tentacle を更新すると、書き込みの同期を続けられます",
  "parent@example.com": "parent@example.com",
  "(we'll send them a code to give their OK)": "(承認用のコードをお送りします)",
  "Because you're under 13, a parent or guardian gets an email to approve the account. We don't ask for your own email.": "13歳未満のため、保護者にアカウント承認のメールが届きます。あなた自身のメールアドレスは求めません。",

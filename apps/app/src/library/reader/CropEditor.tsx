@@ -280,12 +280,12 @@ const headerStyle: CSSProperties = {
   padding: "10px 14px",
 };
 
-const headerTitleStyle: CSSProperties = { flex: "1 1 auto", textAlign: "center", fontWeight: 600, fontSize: 16 };
+const headerTitleStyle: CSSProperties = { flex: "1 1 auto", textAlign: "center", fontWeight: 600, fontSize: "1rem" };
 
 const tipStyle: CSSProperties = {
   margin: 0,
   padding: "0 14px",
-  fontSize: 12,
+  fontSize: "0.75rem",
   color: "rgba(255,255,255,.5)",
   textAlign: "center",
 };
@@ -368,7 +368,7 @@ const primaryBtnStyle: CSSProperties = {
   border: "none",
   background: "#4c9aff",
   color: "#fff",
-  fontSize: 15,
+  fontSize: "0.9375rem",
   fontWeight: 600,
   cursor: "pointer",
 };
@@ -379,7 +379,7 @@ const ghostBtnStyle: CSSProperties = {
   border: "none",
   background: "transparent",
   color: "#4c9aff",
-  fontSize: 15,
+  fontSize: "0.9375rem",
   fontWeight: 600,
   cursor: "pointer",
 };

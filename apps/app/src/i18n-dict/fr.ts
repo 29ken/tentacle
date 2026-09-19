@@ -6,6 +6,19 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Sending that scan to your account…": "Envoi de ce scan vers ton compte…",
+ "Scan storage isn't available right now — try again later.": "Le stockage des scans n’est pas disponible pour le moment — réessaie plus tard.",
+ "until a parent approves": "en attendant l’accord d’un parent",
+ "needs your birth year": "il manque ton année de naissance",
+ "Send to your account ({size} MB)": "Envoyer à ton compte ({size} Mo)",
+ "over 100 MB — can’t be sent": "plus de 100 Mo — impossible à envoyer",
+ "Sent to your account.": "Envoyé à ton compte.",
+ "Your account is out of room for scans.": "Ton compte n’a plus de place pour les scans.",
+ "That scan is too large for your account.": "Ce scan est trop volumineux pour ton compte.",
+ "That scan is no longer on this device.": "Ce scan n’est plus sur cet appareil.",
+ "Couldn't send that scan — check your connection and try again.": "Impossible d’envoyer ce scan — vérifie ta connexion et réessaie.",
+ "Scans that haven't reached your account stay on this device until they do.": "Les scans qui n'ont pas encore atteint ton compte restent sur cet appareil jusqu'à ce qu'ils y arrivent.",
+ "update Tentacle to keep your markings in sync": "Mets à jour Tentacle pour que tes annotations restent synchronisées",
  "parent@example.com": "parent@example.com",
  "(we'll send them a code to give their OK)": "(nous lui enverrons un code pour donner son accord)",
  "Because you're under 13, a parent or guardian gets an email to approve the account. We don't ask for your own email.": "Comme vous avez moins de 13 ans, un parent ou tuteur reçoit un e-mail pour approuver le compte. Nous ne demandons pas votre propre e-mail.",

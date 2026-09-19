@@ -37,6 +37,18 @@ accountScope.register({
 });
 
 /**
+ * The consent the server says it is waiting on, read off one refused write — the
+ * `X-Consent-Required` header on a 403, and nothing else. Null for every other answer,
+ * including a bare 403. Exported so a write that wants to report the refusal as what it
+ * is (the reader's deliberate scan send) reads the header the one way this module does.
+ */
+export function consentRequirementOf(res: Response): ConsentRequirement | null {
+  if (res.status !== 403) return null;
+  const h = res.headers.get("X-Consent-Required");
+  return h === "age_unknown" || h === "parental_consent_required" ? h : null;
+}
+
+/**
  * Record what a library write came back with. Call on every response to a library
  * write, successful or not: a success clears the hold (consent has landed), a
  * consent refusal sets it, and anything else leaves it alone — an offline failure
@@ -45,10 +57,7 @@ accountScope.register({
 export function noteLibraryPush(res: Response): void {
   let next: ConsentRequirement | null | undefined;
   if (res.ok) next = null;
-  else if (res.status === 403) {
-    const h = res.headers.get("X-Consent-Required");
-    if (h === "age_unknown" || h === "parental_consent_required") next = h;
-  }
+  else next = consentRequirementOf(res) ?? undefined;
   if (next === undefined || next === hold) return;
   hold = next;
   emit();

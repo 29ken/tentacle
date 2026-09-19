@@ -127,7 +127,7 @@ export function BreakEditor({
   return (
     <div style={panelStyle} onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Page turns">
       <div style={headerStyle}>
-        <strong style={{ fontSize: 15 }}>Page turns</strong>
+        <strong style={{ fontSize: "0.9375rem" }}>Page turns</strong>
         <button type="button" aria-label="Close page turns" style={iconBtn} onClick={onClose}>
           <CloseIcon size={20} />
         </button>
@@ -291,7 +291,7 @@ const headerStyle: CSSProperties = {
   marginBottom: 6,
 };
 
-const noteStyle: CSSProperties = { fontSize: 12, opacity: 0.75, margin: "6px 0" };
+const noteStyle: CSSProperties = { fontSize: "0.75rem", opacity: 0.75, margin: "6px 0" };
 
 const listStyle: CSSProperties = { listStyle: "none", padding: 0, margin: "8px 0" };
 
@@ -300,12 +300,12 @@ const rowStyle: CSSProperties = {
   alignItems: "center",
   gap: 8,
   padding: "4px 0",
-  fontSize: 13,
+  fontSize: "0.8125rem",
   borderTop: "1px solid rgba(255,255,255,.12)",
 };
 
 const chipStyle: CSSProperties = {
-  fontSize: 11,
+  fontSize: "0.6875rem",
   padding: "2px 8px",
   borderRadius: 999,
   border: "1px solid",
@@ -328,7 +328,7 @@ const inputStyle: CSSProperties = {
   border: "1px solid rgba(255,255,255,.3)",
   background: "rgba(255,255,255,.08)",
   color: "#fff",
-  fontSize: 16,
+  fontSize: 16, // px on purpose: 16px keeps iOS from zooming the page on focus
 };
 
 const iconBtn: CSSProperties = {
@@ -341,7 +341,7 @@ const iconBtn: CSSProperties = {
   border: "none",
   background: "transparent",
   color: "#fff",
-  fontSize: 16,
+  fontSize: 16, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   cursor: "pointer",
   flex: "0 0 auto",
 };
@@ -354,7 +354,7 @@ const primaryBtn: CSSProperties = {
   border: "none",
   background: "#fff",
   color: "#111",
-  fontSize: 15,
+  fontSize: "0.9375rem",
   fontWeight: 600,
   cursor: "pointer",
 };
@@ -366,6 +366,6 @@ const secondaryBtn: CSSProperties = {
   border: "1px solid rgba(255,255,255,.3)",
   background: "transparent",
   color: "#fff",
-  fontSize: 13,
+  fontSize: "0.8125rem",
   cursor: "pointer",
 };

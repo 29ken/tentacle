@@ -6,6 +6,19 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Sending that scan to your account…": "Отправляем скан в ваш аккаунт…",
+ "Scan storage isn't available right now — try again later.": "Хранилище сканов сейчас недоступно — попробуйте позже.",
+ "until a parent approves": "пока родитель не одобрит",
+ "needs your birth year": "нужен год рождения",
+ "Send to your account ({size} MB)": "Отправить в аккаунт ({size} МБ)",
+ "over 100 MB — can’t be sent": "больше 100 МБ — отправить нельзя",
+ "Sent to your account.": "Отправлено в аккаунт.",
+ "Your account is out of room for scans.": "В аккаунте закончилось место для сканов.",
+ "That scan is too large for your account.": "Этот скан слишком большой для аккаунта.",
+ "That scan is no longer on this device.": "Этого скана больше нет на этом устройстве.",
+ "Couldn't send that scan — check your connection and try again.": "Не удалось отправить скан — проверь соединение и попробуй ещё раз.",
+ "Scans that haven't reached your account stay on this device until they do.": "Сканы, которые ещё не попали в ваш аккаунт, остаются на этом устройстве, пока не будут отправлены.",
+ "update Tentacle to keep your markings in sync": "Обновите Tentacle, чтобы ваши пометки продолжали синхронизироваться",
  "parent@example.com": "parent@example.com",
  "(we'll send them a code to give their OK)": "(мы отправим им код для согласия)",
  "Because you're under 13, a parent or guardian gets an email to approve the account. We don't ask for your own email.": "Так как вам меньше 13 лет, письмо для одобрения аккаунта получит родитель или опекун. Ваш собственный адрес мы не спрашиваем.",

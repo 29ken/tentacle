@@ -120,6 +120,10 @@ import {
 } from "./reader/readerMenu.tsx";
 import { SheetToolButtons, SheetToolWindows, useSheetTools } from "./reader/sheetTools.tsx";
 import { PedalSettingsPanel } from "./reader/PedalSetup.tsx";
+import { accountHasScan, sendHoldHint, sendRowState, sendScanFromReader, wholeMb } from "./shelf/scanSync.ts";
+import { useLibraryHold } from "./syncHold.ts";
+import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { useConnectivity } from "../state/useConnectivity.ts";
 import { PEDAL_CHAIN_MS, usePagePedal, usePedalPrefs } from "./reader/usePagePedal.ts";
 import {
   fingerDrawLock,
@@ -1364,6 +1368,47 @@ export function PdfReader({
   const recordingCount = useRecordings((s) => (s.scoreId === importId ? s.list.length : 0));
   const setDirection = useSheetPrefs((s) => s.setDirection);
   const drawing = tool !== "select";
+
+  /**
+   * "Send to your account" — the ⚙ menu row for a scan the sweep will never send by itself.
+   *
+   * Anything over `AUTO_UPLOAD_MAX` waits to be asked (library/shelf/scanSync): a sixty-page
+   * scan is a long upload and a school's wifi is not the place to start one unbidden. But
+   * "waits to be asked" used to mean nothing ever asked — the sweep noted the oversize ids
+   * and the shelf sync dropped them — so the scan simply never reached the account, and the
+   * other device's alert about it pointed at an action that did not exist. This row is that
+   * action. Shown only while it is true (over the threshold, signed in, not on the account),
+   * disabled offline, while it is on its way, and while the server refuses this account's
+   * library until consent lands (`libraryHold` — a tap would be a long upload ending in the
+   * same 403 the sweep already got, so the row says what is being waited on instead); the
+   * progress and the outcome both land as notices, since the menu is closed by the time
+   * either matters (sendScanFromReader). `sent` is this mount's memory of a landed send:
+   * `accountHasScan` is read at render, and the row must vanish on the very next open of
+   * the menu rather than offer to send the same file again.
+   */
+  const openScan = useImports((s) => s.list.find((d) => d.id === importId) ?? null);
+  const signedIn = useCommunityAuth((s) => s.token !== null);
+  const online = useConnectivity((s) => s.online);
+  const libraryHold = useLibraryHold();
+  const [sendPhase, setSendPhase] = useState<"idle" | "sending" | "sent">("idle");
+  const sendRow = sendRowState(
+    openScan,
+    signedIn,
+    accountHasScan(importId) || sendPhase === "sent",
+    online,
+    sendPhase === "sending",
+    libraryHold !== null,
+  );
+  const sendToAccount = () => {
+    if (!openScan || !sendRow.enabled) return;
+    setSendPhase("sending");
+    void sendScanFromReader(openScan).then((result) => {
+      setSendPhase(result === "ok" ? "sent" : "idle");
+    });
+  };
+  // The reader is re-pointed at another scan in place (see `importId` below), and one scan's
+  // landed send says nothing about the next.
+  useEffect(() => setSendPhase("idle"), [importId]);
   /** Latest tool + open state, for the double-tap handler (subscribed once) to read without going
    *  stale. Assigned in render — a plain "current value" mirror, like `pageRef`. */
   const latestToolRef = useRef<{ tool: Tool; toolsOpen: boolean }>({ tool, toolsOpen });
@@ -6566,6 +6611,7 @@ export function PdfReader({
           }}
         >
           <RecorderIcon />
+          {/* px: a count inside an icon slot, kept in line with the glyph beside it. */}
           {recordingCount > 0 && <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>}
         </button>
 
@@ -6656,6 +6702,34 @@ export function PdfReader({
               {exporting ? `${exporting.done}/${exporting.total}` : <ChevronRightIcon size={18} />}
             </span>
           </button>
+
+          {/* Only for a scan the sweep leaves alone — see `sendRow`. The size is in the label so
+              the player knows what they are agreeing to start on their connection. */}
+          {sendRow.visible && openScan && (
+            <button
+              style={sendRow.enabled ? menuActionRowStyle : { ...menuActionRowStyle, opacity: 0.45 }}
+              disabled={!sendRow.enabled}
+              onClick={() => {
+                setSettingsOpen(false);
+                sendToAccount();
+              }}
+            >
+              <span style={menuActionLabelStyle}>
+                {tf("Send to your account ({size} MB)", { size: wholeMb(openScan.byteSize) })}
+              </span>
+              <span style={menuHintStyle}>
+                {sendRow.tooBig
+                  ? "over 100 MB — can’t be sent"
+                  : sendRow.held && libraryHold
+                    ? sendHoldHint(libraryHold)
+                    : sendPhase === "sending"
+                      ? "Sending…"
+                      : !online
+                        ? "Offline"
+                        : ""}
+              </span>
+            </button>
+          )}
 
           <button style={menuActionRowStyle} onClick={() => setSettingsView("pedal")}>
             <span style={menuActionLabelStyle}>Page-turner pedal</span>
@@ -7311,7 +7385,7 @@ const exportBtnStyle: CSSProperties = {
   border: "none",
   background: "transparent",
   color: "#fff",
-  fontSize: 17,
+  fontSize: 17, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -7328,7 +7402,7 @@ const toolBtnStyle = (on: boolean): CSSProperties => ({
   border: "none",
   background: on ? "#fff" : "transparent",
   color: on ? "#111" : "#fff",
-  fontSize: 16,
+  fontSize: 16, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -7368,7 +7442,7 @@ const textInputStyle: CSSProperties = {
   border: "1px solid rgba(255,255,255,.3)",
   background: "rgba(255,255,255,.08)",
   color: "#fff",
-  fontSize: 15,
+  fontSize: 16, // px on purpose: 16px keeps iOS from zooming the page on focus
 };
 
 const exportNoteStyle: CSSProperties = {
@@ -7378,7 +7452,7 @@ const exportNoteStyle: CSSProperties = {
   transform: "translateX(-50%)",
   zIndex: 1001,
   maxWidth: "88%",
-  fontSize: 12,
+  fontSize: "0.75rem",
   color: "#fff",
   background: "rgba(0,0,0,.7)",
   padding: "6px 12px",
@@ -7410,7 +7484,7 @@ const renderErrorStyle: CSSProperties = {
   transform: "translateX(-50%)",
   zIndex: 1001,
   maxWidth: "88%",
-  fontSize: 12,
+  fontSize: "0.75rem",
   color: "#fff",
   background: "rgba(140,0,0,.75)",
   padding: "6px 12px",
@@ -7470,7 +7544,7 @@ const thumbTileStyle = (current: boolean, box: PageBox | undefined): CSSProperti
   border: current ? "2px solid #4c9aff" : "1px solid rgba(255,255,255,.25)",
   background: "#fff",
   color: "#555",
-  fontSize: 11,
+  fontSize: "0.6875rem",
   cursor: "pointer",
   overflow: "hidden",
 });
@@ -7487,14 +7561,14 @@ const thumbImgStyle: CSSProperties = {
 /** Shown until the page's thumbnail has been generated, so a tile is never blank. */
 const thumbNumStyle: CSSProperties = {
   color: "#888",
-  fontSize: 12,
+  fontSize: "0.75rem",
 };
 
 const thumbBookmarkStyle: CSSProperties = {
   position: "absolute",
   top: 1,
   right: 2,
-  fontSize: 10,
+  fontSize: 10, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   color: "#f5a623",
   textShadow: "0 0 2px rgba(0,0,0,.6)",
   pointerEvents: "none",
@@ -7541,7 +7615,7 @@ const topBarNameBtnStyle: CSSProperties = {
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
   color: "#fff",
-  fontSize: 14,
+  fontSize: "0.875rem",
   fontFamily: "inherit",
   background: "transparent",
   border: "none",
@@ -7555,7 +7629,7 @@ const topBarNameInputStyle: CSSProperties = {
   maxWidth: "100%",
   width: "min(60vw, 360px)",
   color: "#fff",
-  fontSize: 14,
+  fontSize: 16, // px on purpose: 16px keeps iOS from zooming the page on focus (a control, not a label)
   fontFamily: "inherit",
   textAlign: "center",
   padding: "1px 8px",
@@ -7567,7 +7641,7 @@ const topBarNameInputStyle: CSSProperties = {
 
 const topBarPageStyle: CSSProperties = {
   color: "rgba(255,255,255,.7)",
-  fontSize: 12,
+  fontSize: "0.75rem",
 };
 
 /** Bar buttons. Same white-fill/dark-glyph "on" idiom as `StampPalette`, so a pressed control
@@ -7583,7 +7657,7 @@ const barBtnStyle = (on: boolean): CSSProperties => ({
   border: "none",
   background: on ? "#fff" : "transparent",
   color: on ? "#111" : "#fff",
-  fontSize: 18,
+  fontSize: 18, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -7610,7 +7684,7 @@ const perfExitStyle: CSSProperties = {
   border: "none",
   background: "rgba(0,0,0,.5)",
   color: "#fff",
-  fontSize: 18,
+  fontSize: 18, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
 };

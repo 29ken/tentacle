@@ -11,6 +11,12 @@ vi.mock("../../api/marks.ts", () => ({
       this.name = "MarksConflict";
     }
   },
+  MarksUpgradeRequired: class MarksUpgradeRequired extends Error {
+    constructor(readonly detail: string) {
+      super(detail);
+      this.name = "MarksUpgradeRequired";
+    }
+  },
   fetchMarks: vi.fn(),
   // The factory is hoisted above every top-level binding, so the default lives inline.
   pushMarks: vi.fn(async (_scoreId: string, _doc: string, rev: number): Promise<number | false> => rev),
@@ -19,10 +25,12 @@ vi.mock("../../api/marks.ts", () => ({
 /** What the server answers a push with when nothing was there: the revision it was handed. */
 const echoRev = async (_scoreId: string, _doc: string, rev: number): Promise<number | false> => rev;
 
-import { MarksConflict, fetchMarks, pushMarks } from "../../api/marks.ts";
+import { MarksConflict, MarksUpgradeRequired, fetchMarks, pushMarks } from "../../api/marks.ts";
+import { clearNotices, peekNotices } from "../../ui/notices.ts";
 import { serializeDoc } from "./markDoc.ts";
 import { isPending, notePending } from "./markPending.ts";
 import { createMarkSync } from "./markSync.ts";
+import { marksUpgradeRequired, resetMarksUpgradeRequired } from "./markUpgrade.ts";
 import type { Mark, MarkDoc, StampMark } from "./types.ts";
 
 const stamp = (id: string, at: number): StampMark => ({
@@ -454,5 +462,74 @@ describe("the revision a push is guarded on", () => {
     expect(pushed.mock.calls[1][3]).toBe(5);
     // …and the retry carries BOTH devices' marks, which is the whole point of the 409.
     expect(ids(h.current())).toEqual(["mine", "theirs"]);
+  });
+});
+
+describe("the server refusing this build (426)", () => {
+  /** markPending writes through the global `localStorage`; there is none in a node run. */
+  const memoryLocalStorage = () => {
+    const data = new Map<string, string>();
+    return {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+    };
+  };
+  const SENTENCE = "update Tentacle to keep your markings in sync";
+  const refuse = async (): Promise<number | false> => {
+    throw new MarksUpgradeRequired(SENTENCE);
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", memoryLocalStorage());
+    resetMarksUpgradeRequired();
+    clearNotices();
+    pushed.mockImplementation(refuse);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetMarksUpgradeRequired();
+    clearNotices();
+    pushed.mockReset();
+    pushed.mockImplementation(echoRev);
+  });
+
+  it("shows the server's sentence once and keeps the document listed as unsynced", async () => {
+    const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
+    h.sync.queue(doc("s1", [stamp("a", 100)], 4));
+    await h.sync.flush();
+
+    expect(peekNotices().map((n) => n.text)).toEqual([SENTENCE]);
+    // The badge is the honest state: the account never took this document.
+    expect(isPending("anna", "s1")).toBe(true);
+    expect(marksUpgradeRequired()).toBe(true);
+  });
+
+  it("does not push again this launch — one 426 is every 426", async () => {
+    const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
+    h.sync.queue(doc("s1", [stamp("a", 100)], 4));
+    await h.sync.flush();
+    expect(pushed).toHaveBeenCalledTimes(1);
+
+    // Every later stroke, on this score or another, and every exit-path flush: no request.
+    h.sync.queue(doc("s1", [stamp("a", 100), stamp("b", 200)], 5));
+    await h.sync.flush();
+    h.moveTo("s2");
+    h.sync.queue(doc("s2", [stamp("c", 300)], 1));
+    await h.sync.flush();
+    await h.sync.flush();
+
+    expect(pushed).toHaveBeenCalledTimes(1);
+    expect(peekNotices()).toHaveLength(1);
+    expect(isPending("anna", "s1")).toBe(true);
+    expect(isPending("anna", "s2")).toBe(true);
+  });
+
+  it("stays quiet while the server still accepts pushes", async () => {
+    pushed.mockImplementation(echoRev);
+    const h = harness(doc("s1", [stamp("a", 100)], 4), "anna");
+    h.sync.queue(doc("s1", [stamp("a", 100)], 4));
+    await h.sync.flush();
+    expect(peekNotices()).toHaveLength(0);
+    expect(marksUpgradeRequired()).toBe(false);
   });
 });

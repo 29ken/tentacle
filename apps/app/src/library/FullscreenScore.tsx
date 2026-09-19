@@ -1496,6 +1496,7 @@ export function FullscreenScore({
           >
             <RecorderIcon />
             {recordingCount > 0 && (
+              // px: a count inside an icon slot, kept in line with the glyph beside it.
               <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>
             )}
           </button>
@@ -1969,12 +1970,12 @@ const topBarNameStyle: CSSProperties = {
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
   color: "#fff",
-  fontSize: 14,
+  fontSize: "0.875rem",
 };
 
 const topBarPageStyle: CSSProperties = {
   color: "rgba(255,255,255,.7)",
-  fontSize: 12,
+  fontSize: "0.75rem",
 };
 
 /** The save CTA in the top bar — a labeled white pill, the one control in the bar that
@@ -1989,7 +1990,7 @@ const saveBtnStyle: CSSProperties = {
   border: "none",
   background: "#fff",
   color: "#111",
-  fontSize: 14,
+  fontSize: "0.875rem",
   fontWeight: 700,
   lineHeight: 1,
   cursor: "pointer",
@@ -2009,7 +2010,7 @@ const barBtnStyle = (on: boolean): CSSProperties => ({
   border: "none",
   background: on ? "#fff" : "transparent",
   color: on ? "#111" : "#fff",
-  fontSize: 18,
+  fontSize: 18, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -2031,7 +2032,7 @@ const perfExitStyle: CSSProperties = {
   border: "none",
   background: "rgba(0,0,0,.5)",
   color: "#fff",
-  fontSize: 18,
+  fontSize: 18, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
 };
@@ -2145,7 +2146,7 @@ const thumbImgStyle: CSSProperties = {
 };
 
 /** The page number a tile shows until (or instead of) its thumbnail. PdfReader's placeholder. */
-const thumbNumStyle: CSSProperties = { color: "#888", fontSize: 12 };
+const thumbNumStyle: CSSProperties = { color: "#888", fontSize: "0.75rem" };
 
 const skippedNoticeStyle: CSSProperties = {
   position: "absolute",
