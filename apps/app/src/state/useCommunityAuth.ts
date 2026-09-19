@@ -2,7 +2,10 @@
  * Persisted community session. The bearer token is held in secure storage (iOS
  * Keychain / Android Keystore on device; localStorage on web — see secureToken.ts);
  * the non-sensitive profile stays in localStorage so it can seed the first paint
- * synchronously. Cleared on sign-out.
+ * synchronously, alongside a bare "signed in" marker. On native the token is NOT
+ * in web storage any more, so a cold start knows THAT someone is signed in before
+ * it knows the token: `signedIn` is up from the first render, `token` lands when
+ * hydrate() has heard from the Keychain. Cleared on sign-out.
  *
  * Reconciles two in-flight changes to this store: account-security's secure-token
  * persistence + boot `hydrate()`, and community's resilient-auth strike counter
@@ -17,6 +20,7 @@ import { renamePersisted } from "./offlineCache.ts";
 import { flushHeld, type FlushResult } from "./syncFlush.ts";
 import { clearCache } from "./resourceCache.ts";
 import { canStore } from "./canStore.ts";
+import { useSyncStatus } from "./syncStatus.ts";
 import {
   getToken,
   getTokenSync,
@@ -26,6 +30,9 @@ import {
   getUserBlob,
   setUserBlob,
   clearUserBlob,
+  bootSignedIn,
+  clearSignedInMarker,
+  setSignedInMarker,
 } from "./secureToken.ts";
 
 const USER_KEY = "tentacle.community.v1";
@@ -103,8 +110,21 @@ export function clearAuthStrikes(): void {
 }
 
 interface CommunityAuthState {
+  /** The bearer token — what a request needs. Null while signed out, and ALSO on a
+   *  native cold start until hydrate() has read the Keychain; `signedIn` tells the
+   *  two apart. */
   token: string | null;
   user: Profile | null;
+  /**
+   * Does the device believe an account is signed in? Read synchronously at boot
+   * from the non-secret marker web storage keeps (secureToken.SIGNED_IN_KEY), so
+   * the shell can render signed in at once while the token is still on its way
+   * from the Keychain. It is a belief until `hydrated`: hydrate() confirms it from
+   * the Keychain or, finding nothing there, withdraws it and clears the marker.
+   * Anything that must SEND the token keys on `token`; anything that only needs
+   * to know which shell to draw can key on this.
+   */
+  signedIn: boolean;
   /** False until the token has been read from secure storage at boot. True
    *  immediately on web (the token is read synchronously from localStorage), so
    *  only a native cold start has a brief `!hydrated` window. */
@@ -179,11 +199,13 @@ export function heldNotice(
 }
 
 export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
-  // Seed the token synchronously from localStorage on every platform (native now
-  // mirrors it there too), so a signed-in user isn't flashed the logged-out screen
-  // before hydrate() runs; hydrate() then reconciles with the Keychain.
+  // Web seeds the token synchronously from localStorage. Native cannot — the token
+  // is only in the Keychain, which answers asynchronously — so it seeds null and
+  // relies on `signedIn` (the boot marker) to keep the logged-out screen from
+  // flashing before hydrate() runs; hydrate() then fills the token in.
   token: getTokenSync(),
   user: loadUser(),
+  signedIn: bootSignedIn(),
   hydrated: !Capacitor.isNativePlatform(),
   hydrate: async () => {
     if (get().hydrated) return;
@@ -193,6 +215,37 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // Signed in or out while we were reading: that call settled the store (and
     // marked it hydrated) — what we just read is the state it replaced.
     if (authEpoch !== epoch) return;
+    if (!token) {
+      // Nothing in the Keychain: the marker was a stale belief (the Keychain write
+      // at sign-in never landed, the read failed, or a reinstall wiped the items —
+      // the native first-launch check does that on purpose, since the Keychain
+      // outlives an uninstall and would otherwise hand the next owner of the phone
+      // the last one's session). Withdraw it whole. Leaving the profile up with no
+      // token behind it is the half-signed-in state: the Account tab greets you by
+      // name while every request goes out anonymous, and the next boot resolves
+      // the data scope to an account nobody can act for. The scoped buckets
+      // themselves stay where they are — this is not a sign-out, nothing is
+      // flushed or purged — so signing back in as the same account picks them up.
+      clearSignedInMarker();
+      if (get().user || accountScope.owner()) {
+        // Only the web-storage profile goes; the Keychain's copy stays beside the
+        // token it was written with. A launch whose Keychain read merely FAILED
+        // (device still locked, a plugin hiccup) then recovers both on the next
+        // one — the evicted-boot path below — instead of finding a token it
+        // cannot name and dropping it. A Keychain that was wiped took the blob
+        // with it, so nothing lingers in that case.
+        if (canStore()) {
+          try {
+            localStorage.removeItem(USER_KEY);
+          } catch {
+            /* ignore */
+          }
+        }
+        accountScope.switchTo(null);
+      }
+      set({ token: null, user: null, signedIn: false, hydrated: true });
+      return;
+    }
     let user = get().user;
     let recovered = false;
     if (token && !user) {
@@ -220,7 +273,7 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
       // cannot name is not a session, so let the token go with the profile.
       await clearToken();
       if (authEpoch !== epoch) return;
-      set({ token: null, user: null, hydrated: true });
+      set({ token: null, user: null, signedIn: false, hydrated: true });
       return;
     }
     if (recovered && user) {
@@ -242,7 +295,12 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
       saveUser(user);
       accountScope.switchTo(user.username);
     }
-    set({ token, user, hydrated: true });
+    // The Keychain confirmed the session, so the next launch may believe it
+    // straight away. Re-asserted rather than assumed: the marker was born with
+    // this boot path, so an install that just updated has none, and web storage
+    // can lose it while the Keychain keeps the token.
+    setSignedInMarker();
+    set({ token, user, signedIn: true, hydrated: true });
   },
   signIn: (token, user) => {
     authEpoch++;
@@ -257,7 +315,7 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // practice, and adopting it would upload theirs as this account's.
     accountScope.settleHold(user.username, user.created_at);
     accountScope.switchTo(user.username);
-    set({ token, user, hydrated: true });
+    set({ token, user, signedIn: true, hydrated: true });
   },
   setUser: (user) => {
     // A username change moves the account's on-device data with it — the scoped
@@ -402,6 +460,18 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     setApiBaseUrl(null);
     // Signed out IS a settled boot state: a hydrate() still in flight bails on the
     // epoch, and must not be re-run later to "finish" what it never needed to.
-    set({ token: null, user: null, hydrated: true });
+    set({ token: null, user: null, signedIn: false, hydrated: true });
   },
 }));
+
+// Tell the sync ledger when this store knows whether anyone is signed in. The
+// ledger's "local state is complete" answer is true for a null token — signed out,
+// the device IS the truth — which was right when the token was seeded
+// synchronously and is a trap now that a native cold start holds null for the
+// first milliseconds of every signed-in boot: the once-ever decisions that ask it
+// (The Deep's award backfill, the streak-restore offer) would read a half-restored
+// device as the whole story. The ledger is a leaf that imports nothing, so it
+// cannot ask this store itself; this store tells it. Mirrored, not latched, so a
+// test that resets `hydrated` sees the ledger follow.
+useSyncStatus.getState().setAuthSettled(useCommunityAuth.getState().hydrated);
+useCommunityAuth.subscribe((s) => useSyncStatus.getState().setAuthSettled(s.hydrated));

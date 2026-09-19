@@ -28,18 +28,31 @@ interface SyncStatus {
   /** Channel id → the auth token whose data that channel has finished
    *  restoring. null while a restore is in flight (or nobody is signed in). */
   restored: Record<string, string | null>;
+  /**
+   * Does the auth store know yet whether anyone is signed in? On a native cold
+   * start the token lives only in the Keychain, so the store holds a null token
+   * for the first milliseconds of every boot — signed-in ones included — until
+   * its hydrate() has heard back. A null token is only "nobody is signed in, the
+   * device is the truth" once this is true; before that it is "not yet", and the
+   * local state is no more complete than mid-restore. The auth store sets it
+   * (state/useCommunityAuth), since this leaf must not import it.
+   */
+  authSettled: boolean;
   register: (channel: string) => void;
   markRestored: (channel: string, token: string | null) => void;
+  setAuthSettled: (settled: boolean) => void;
 }
 
 export const useSyncStatus = create<SyncStatus>((set) => ({
   restored: {},
+  authSettled: false,
   register: (channel) =>
     set((s) => (channel in s.restored ? s : { restored: { ...s.restored, [channel]: null } })),
   markRestored: (channel, token) =>
     set((s) =>
       s.restored[channel] === token ? s : { restored: { ...s.restored, [channel]: token } },
     ),
+  setAuthSettled: (settled) => set((s) => (s.authSettled === settled ? s : { authSettled: settled })),
 }));
 
 /** Declare a restore channel up front, so callers wait for it even before its
@@ -50,12 +63,13 @@ export function registerRestoreChannel(channel: string): void {
 
 /**
  * True when local state can be trusted as this player's whole story: either
- * nobody is signed in (the device IS the truth), or every registered channel
- * has finished restoring this account.
+ * nobody is signed in (the device IS the truth — once the auth store has actually
+ * established that, see `authSettled`), or every registered channel has finished
+ * restoring this account.
  */
 export function localStateIsComplete(token: string | null): boolean {
-  if (token == null) return true;
-  const { restored } = useSyncStatus.getState();
+  const { restored, authSettled } = useSyncStatus.getState();
+  if (token == null) return authSettled;
   return Object.values(restored).every((t) => t === token);
 }
 
@@ -63,6 +77,7 @@ export function localStateIsComplete(token: string | null): boolean {
  *  effect the moment the last restore lands. */
 export function useLocalStateComplete(token: string | null): boolean {
   const restored = useSyncStatus((s) => s.restored);
-  if (token == null) return true;
+  const authSettled = useSyncStatus((s) => s.authSettled);
+  if (token == null) return authSettled;
   return Object.values(restored).every((t) => t === token);
 }
