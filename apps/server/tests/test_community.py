@@ -1098,6 +1098,7 @@ _MAY_WRITE_WITHOUT_CONSENT = {
     ("POST", "/community/classrooms/{class_id}/members/{username}/approve"): "teacher admits",
     ("POST", "/community/classrooms/{class_id}/members/{username}/deny"): "teacher declines",
     ("POST", "/community/classrooms/{class_id}/members/{username}/role"): "teacher sets a role",
+    ("POST", "/community/classrooms/{class_id}/owner"): "owner hands the class over",
     ("DELETE", "/community/classrooms/{class_id}/posts/{post_id}"): "teacher removes a post",
     ("DELETE", "/community/classrooms/{class_id}/topics/{topic_id}"): "teacher removes a topic",
     ("POST", "/community/classrooms/{class_id}/assignments/{assignment_id}/attachment"):
@@ -4267,6 +4268,92 @@ def test_only_a_consented_teacher_account_can_be_made_a_co_teacher(client):
     assert client.post(
         f"/community/classrooms/{cid}/members/helper/role", json={"role": "student"}, headers=auth_t
     ).status_code == 200
+
+
+def test_owner_hands_the_class_to_a_co_teacher(client):
+    """Ownership moves to the named co-teacher; the old owner stays in the class as
+    a teacher (nothing they wrote is touched), and the owner-only powers follow
+    the ownership."""
+    auth_t, cid, auth_a, (auth_b,) = _class_with_a_teacher_member(client, "anna", "ben")
+    aid = _piece_assignment(client, auth_t, cid)
+    assert client.post(
+        f"/community/classrooms/{cid}/members/anna/role", json={"role": "teacher"}, headers=auth_t
+    ).status_code == 200
+
+    handed = client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "anna"}, headers=auth_t
+    )
+    assert handed.status_code == 200, handed.text
+    assert handed.json()["owner"]["username"] == "anna"
+    assert handed.json()["is_owner"] is False
+    assert handed.json()["role"] == "teacher"
+    roles = {m["user"]["username"]: m["role"] for m in handed.json()["members"]}
+    assert roles == {"teacher": "teacher", "anna": "teacher", "ben": "student"}
+    # The class's records are exactly as they were.
+    detail = client.get(f"/community/classrooms/{cid}", headers=auth_a)
+    assert detail.json()["is_owner"] is True
+    assert [a["id"] for a in detail.json()["assignments"]] == [aid]
+    assert detail.json()["assignments"][0]["author"]["username"] == "teacher"
+    # Owner-only powers went with it: the new owner sets roles, the old one cannot.
+    assert client.post(
+        f"/community/classrooms/{cid}/members/teacher/role", json={"role": "student"},
+        headers=auth_a,
+    ).status_code == 200
+    assert client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "anna"}, headers=auth_t
+    ).status_code == 403
+
+
+def test_the_class_can_only_be_handed_to_an_eligible_co_teacher(client):
+    """Ownership is the one class power nobody can take back, so the target has to
+    be an active co-teacher whose ACCOUNT is a consented teacher's — not a
+    student, not a pending join, not a child who signed up as a teacher."""
+    auth_t, cid, auth_h, (auth_a,) = _class_with_a_teacher_member(client, "helper", "anna")
+    code = client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"]
+
+    # Not the owner.
+    assert client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "helper"}, headers=auth_a
+    ).status_code == 403
+    # A student (class role) is refused, and so is a teacher-account member who
+    # has not been made a co-teacher yet.
+    r = client.post(f"/community/classrooms/{cid}/owner", json={"username": "anna"}, headers=auth_t)
+    assert r.status_code == 409, r.text
+    assert "co-teachers" in r.json()["detail"]
+    assert client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "helper"}, headers=auth_t
+    ).status_code == 409
+    # Someone not in the class at all.
+    register(client, "stranger", role="teacher")
+    assert client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "stranger"}, headers=auth_t
+    ).status_code == 404
+    # A co-teacher whose account consent is pending: the role was granted before the
+    # promotion rule existed, so it is seeded the way such a roster looks.
+    auth_kid, _ = register(client, "kidteacher", role="teacher", birth_year=_dt.date.today().year - 10)
+    _join(client, auth_kid, code)
+    _approve(client, auth_t, cid, "kidteacher")
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    conn.execute(
+        "UPDATE classroom_members SET role = 'teacher' WHERE classroom_id = ? "
+        "AND user_id = (SELECT id FROM users WHERE username = 'kidteacher')",
+        (cid,),
+    )
+    conn.commit()
+    conn.close()
+    r = client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "kidteacher"}, headers=auth_t
+    )
+    assert r.status_code == 409, r.text
+    assert "consent" in r.json()["detail"]
+    # Yourself.
+    assert client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "teacher"}, headers=auth_t
+    ).status_code == 409
+    # Still the same owner after all of that.
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["is_owner"] is True
 
 
 def test_only_the_owner_can_delete_a_class(client):

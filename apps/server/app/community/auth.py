@@ -714,11 +714,12 @@ def delete_account(
     # "account, posts, comments, follows and practice history".
     #
     # So the erasure is refused while a class is still owned, and the teacher is told
-    # exactly which ones and what to do: hand the class to a co-teacher, or delete it
+    # exactly which ones and what to do: hand the class to a co-teacher (the People
+    # tab's "Transfer ownership", classroom.transfer_ownership), or delete it
     # deliberately (delete_classroom is the endpoint that exists for that and says what
     # it destroys). This delays an erasure request rather than denying it — the account
-    # is deletable the moment the classes are — which is the trade Ken chose over
-    # letting one tap end thirty students' records.
+    # is deletable the moment the classes are — which is the trade chosen over letting
+    # one tap end thirty students' records.
     owned = conn.execute(
         "SELECT name FROM classrooms WHERE owner_id = ? ORDER BY id", (uid,)
     ).fetchall()
@@ -729,8 +730,9 @@ def delete_account(
             detail=(
                 f"You still own {names}. Deleting your account would delete the class "
                 "as well — every assignment in it and every student's grades, feedback "
-                "and turned-in recordings. Hand each class to a co-teacher first, or "
-                "delete it yourself if that is what you want."
+                "and turned-in recordings. Hand each class to a co-teacher first "
+                "(People tab → Transfer ownership), or delete it yourself if that is "
+                "what you want."
             ),
         )
 

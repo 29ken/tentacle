@@ -1536,6 +1536,17 @@ export const community = {
     );
   },
 
+  /** Hand the class to one of its co-teachers; the caller stays in it as a
+   *  teacher. Owner only. The server refuses (409, with a reason) a target
+   *  whose account is not a consented teacher's — the roster does not carry
+   *  that, so the caller shows the detail rather than pre-empting it. */
+  transferOwnership(token: string, id: number, username: string): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(`/community/classrooms/${id}/owner`, token, {
+      method: "POST",
+      body: { username },
+    });
+  },
+
   /** The private feedback thread on one student's work. A teacher names the
    *  student; a student omits it and gets their own (naming anyone else is a
    *  403 — that privacy is the whole point of the channel). */

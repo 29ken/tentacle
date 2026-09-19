@@ -6,6 +6,13 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Transfer ownership": "소유권 이전",
+ "Make a co-teacher first — only a co-teacher can take over the class.": "먼저 공동 교사를 지정하세요. 공동 교사만 수업을 넘겨받을 수 있습니다.",
+ "Hand this class to a co-teacher. You stay in it as a teacher.": "이 수업을 공동 교사에게 넘깁니다. 당신은 교사로 수업에 남습니다.",
+ "New owner": "새 소유자",
+ "Choose a co-teacher": "공동 교사 선택",
+ "Hand this class to {name}? This can't be undone.": "이 수업을 {name}에게 넘길까요? 이 작업은 되돌릴 수 없습니다.",
+ "Hand over": "넘기기",
  "This notice is currently available in English only.": "이 안내는 현재 영어로만 제공됩니다.",
  "Takes over about {minutes} minutes may be too big to save": "약 {minutes}분을 넘는 녹음은 너무 커서 저장하지 못할 수 있습니다",
  "An unfinished lesson recording will be deleted — finish it first?": "완료되지 않은 레슨 녹음이 삭제됩니다 — 먼저 마칠까요?",

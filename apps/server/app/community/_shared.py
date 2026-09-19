@@ -732,6 +732,12 @@ class MemberRoleIn(BaseModel):
     role: str = Field(min_length=1, max_length=20)
 
 
+class OwnerTransferIn(BaseModel):
+    """Hand the class to one of its co-teachers (see transfer_ownership)."""
+
+    username: str = Field(min_length=1, max_length=40)
+
+
 class AssignmentCommentNew(BaseModel):
     """A line in the private feedback thread on one student's work."""
 

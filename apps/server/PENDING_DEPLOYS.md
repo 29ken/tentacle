@@ -140,6 +140,13 @@ it can actually decide:
       migration. **Verify:** sign in with a fresh Firebase uid for an email that already
       has a Firebase account → `409` with that `detail` (not "something went wrong on
       our end").
+- [ ] **Class ownership transfer — IMAGE (branch `community`).** New
+      `POST /community/classrooms/{id}/owner {username}`: the owner hands the class to
+      an active co-teacher whose account is a consented teacher's and stays in it as a
+      teacher; the account-deletion 409 now names the control (People tab → Transfer
+      ownership). No stack, no migration. **Verify:** as an owner with a promoted
+      co-teacher, the POST answers `200` with `owner.username` = the co-teacher; then
+      `DELETE /community/me` as the old owner answers `200` (was `409`).
 - [ ] **Co-teacher promotion needs a consented teacher account — IMAGE (branch
       `community`).** `POST /classrooms/{id}/members/{u}/role` with `teacher` now answers
       `409 "only a teacher account with consent can be made a co-teacher"` unless the

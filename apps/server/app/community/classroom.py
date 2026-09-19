@@ -478,6 +478,61 @@ def set_member_role(
     return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
 
 
+@router.post("/classrooms/{class_id}/owner")
+def transfer_ownership(
+    class_id: int,
+    body: OwnerTransferIn,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Hand the class to one of its co-teachers. The caller stays in the class as
+    a teacher; only who OWNS it changes.
+
+    This exists so a teacher can leave. A class is not the property of whoever
+    made it — it holds thirty students' runs, grades, feedback and recordings —
+    so classrooms.owner_id cascading on account deletion means DELETE /me is
+    refused while a class is still owned. The refusal used to tell the teacher to
+    hand the class to a co-teacher with nothing that could do it; this is that
+    control. Delete the class deliberately, or hand it over and then go.
+
+    The new owner has to be someone the class can be handed to: an ACTIVE member
+    holding the class role `teacher`, whose account is a consented teacher's —
+    the same line set_member_role draws for promotion, checked again here because
+    a role granted before that line existed may sit on a student account, and
+    ownership is the one class power that can never be taken back by anyone.
+
+    What the departing teacher leaves behind is decided by the schema, not here:
+    assignments and attached parts they authored stay with the class (author_id
+    and uploaded_by are SET NULL; the client reads an empty author as "no longer
+    here"), and a grade override keeps its mark (override_by carries no FK). The
+    feedback lines and Stream announcements they wrote go with their account,
+    exactly as their posts and comments do everywhere else — those are their own
+    words, not the students' work.
+    """
+    classroom = _classroom_or_404(conn, class_id)
+    _require_member(conn, class_id, user)
+    if classroom["owner_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="only the class owner can hand it over")
+    member = _member_for_username(conn, class_id, body.username)
+    if member["user_id"] == user["id"]:
+        raise HTTPException(status_code=409, detail="you already own this class")
+    if _member_status(member) != "active" or member["role"] != "teacher":
+        raise HTTPException(
+            status_code=409, detail="the class can only be handed to one of its co-teachers"
+        )
+    target = conn.execute("SELECT * FROM users WHERE id = ?", (member["user_id"],)).fetchone()
+    if target is None or not _is_consented_teacher_account(target):
+        raise HTTPException(
+            status_code=409,
+            detail="the class can only be handed to a teacher account with consent",
+        )
+    conn.execute(
+        "UPDATE classrooms SET owner_id = ?, updated_at = ? WHERE id = ?",
+        (target["id"], cdb.utcnow_iso(), class_id),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
 @router.post("/classrooms/{class_id}/assignments")
 def add_assignment(
     class_id: int,
