@@ -7,8 +7,15 @@
 #
 # Destination is the scores bucket from infra/aws/storage.yaml (the corpus the
 # catalog is built from already lives there), under catalog/. deploy.sh fetches
-# from the same key when it has no local file. The previous object is kept under
-# its sha so a bad catalog can be put back without rebuilding anything.
+# from the same key when it has no local file. Each publish is also kept by
+# content under catalog/versions/ so a bad catalog can be put back without
+# rebuilding anything — for thirty days: the bucket's lifecycle rule expires that
+# prefix (and ONLY that prefix; the live key is outside it), so a rollback older
+# than that is a rebuild from the corpus, the same as an expired image in ECR.
+#
+# The bucket is fronted whole by the CDN, so both keys are world-readable. That is
+# accepted: the catalog is public-domain metadata (see the ScoresBucket comment in
+# storage.yaml). Do not point this script at anything that is not.
 set -euo pipefail
 cd "$(dirname "$0")/.."                    # -> apps/server
 
@@ -39,6 +46,6 @@ fi
 
 SHA="$(shasum -a 256 "$CATALOG" | cut -c1-12)"
 echo "==> publishing $CATALOG ($ROWS scores, $(du -h "$CATALOG" | cut -f1), $SHA)"
-aws s3 cp "$CATALOG" "${DEST%/*}/library_curated.$SHA.db"   # keep this one by content
-aws s3 cp "$CATALOG" "$DEST"                                 # what deploy.sh fetches
+aws s3 cp "$CATALOG" "${DEST%/*}/versions/library_curated.$SHA.db"   # kept by content, 30 days
+aws s3 cp "$CATALOG" "$DEST"                                          # what deploy.sh fetches
 echo "    published — the next ./deploy.sh on any machine will carry it"

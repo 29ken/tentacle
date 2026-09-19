@@ -190,6 +190,53 @@ def test_the_database_access_range_is_required_and_says_so():
         )
 
 
+PUBLISH_CATALOG = INFRA.parents[1] / "apps" / "server" / "scripts" / "publish_catalog.sh"
+LIVE_CATALOG_KEY = "catalog/library_curated.db"
+
+
+def _catalog_expiry_rule() -> dict:
+    bucket = _template("storage")["Resources"]["ScoresBucket"]["Properties"]
+    rules = bucket.get("LifecycleConfiguration", {}).get("Rules", [])
+    matching = [r for r in rules if r.get("Id") == "expire-catalog-versions"]
+    assert matching, "storage.yaml has no expire-catalog-versions lifecycle rule on ScoresBucket"
+    return matching[0]
+
+
+def test_old_catalog_copies_expire_and_the_live_one_never_does():
+    """publish_catalog.sh keeps a by-content copy of every catalog it publishes, and
+    nothing removed them: one more ~5 MB object per publish, for ever. The rule that
+    expires them is keyed on a prefix, and the prefix is the whole safety argument —
+    the live key deploy.sh fetches must sit outside it, or the first month of the rule
+    deletes the catalog every deploy carries. So the test does not just check the rule
+    exists: it checks the live key is not under the prefix, and that the script writes
+    its copies under it (a copy written anywhere else is one that never expires)."""
+    rule = _catalog_expiry_rule()
+    assert rule["Status"] == "Enabled"
+    assert rule["ExpirationInDays"] == 30, rule
+    prefix = rule["Prefix"]
+    assert prefix.endswith("/") and prefix.startswith("catalog/"), prefix
+    assert not LIVE_CATALOG_KEY.startswith(prefix), (
+        f"the lifecycle prefix {prefix!r} covers the live catalog {LIVE_CATALOG_KEY!r} — "
+        "the rule would delete the object deploy.sh fetches"
+    )
+
+    script = PUBLISH_CATALOG.read_text()
+    copies = [
+        line for line in script.splitlines()
+        if line.startswith("aws s3 cp") and "$SHA" in line
+    ]
+    assert copies, "publish_catalog.sh no longer keeps a by-content copy — retire this test"
+    # `${DEST%/*}` is the live key's directory, i.e. `catalog`; the copy has to land
+    # under `${DEST%/*}/<the rest of the prefix>` for the rule to see it.
+    tail = prefix[len("catalog/"):]
+    for line in copies:
+        assert f'"${{DEST%/*}}/{tail}' in line, (
+            f"a catalog copy is written outside the expiring prefix {prefix!r}:\n  {line}"
+        )
+    live = [line for line in script.splitlines() if line.startswith("aws s3 cp") and '"$DEST"' in line]
+    assert live, "publish_catalog.sh no longer writes the live key deploy.sh fetches"
+
+
 def test_the_registry_keeps_a_build_to_roll_back_to():
     """deploy.sh pushes a sha tag so a bad roll has somewhere to go; keep those alive.
 

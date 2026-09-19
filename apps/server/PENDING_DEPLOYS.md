@@ -89,6 +89,18 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **Old catalog copies expire after 30 days — STACK `tentacle-storage`
+      (`infra/aws/storage.yaml`) + the publish script.** `publish_catalog.sh` now keeps its
+      by-content copy under `catalog/versions/` and a lifecycle rule on the scores bucket
+      expires that prefix after 30 days; the live `catalog/library_curated.db` sits outside
+      it and never expires. The bucket being world-readable through the CDN is accepted
+      and written into the template: the catalog is public-domain metadata. Copies
+      published before this sit at the old `catalog/library_curated.<sha>.db` shape,
+      which no rule covers — `aws s3 mv` them under `catalog/versions/` (or delete them)
+      by hand once. No image, no migration. **Verify:** `aws s3api
+      get-bucket-lifecycle-configuration --bucket jointentacle-scores` shows
+      `expire-catalog-versions` on prefix `catalog/versions/`, 30 days, Enabled; and
+      `aws s3 ls s3://jointentacle-scores/catalog/` still lists `library_curated.db`.
 - [x] **`AllowedCidr` has no default in the two DB templates — NO DEPLOY NEEDED.** No
       stack action for existing stacks: `aws cloudformation deploy` sends UsePreviousValue
       for a parameter it is not given, so `tentacle-db` keeps the /32 it has. A FRESH deploy

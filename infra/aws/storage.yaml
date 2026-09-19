@@ -26,7 +26,17 @@ Parameters:
     Description: Wildcard ACM cert (*.jointentacle.com) from the tentacle-cert stack; must be us-east-1.
 
 Resources:
-  # The vault: private, encrypted, nothing public.
+  # The vault: private, encrypted, nothing public — except through the CDN below,
+  # which fronts the WHOLE bucket. Everything placed here is therefore readable by
+  # anyone at https://cdn.jointentacle.com/<key>. That is the intent for the corpus,
+  # and it is accepted for the one other thing that lives here: the curated library
+  # catalog (`catalog/library_curated.db`, published by apps/server/scripts/
+  # publish_catalog.sh, fetched by deploy.sh). It is an index of public-domain
+  # metadata — titles, composers, difficulty — derived from the same public corpus;
+  # nothing in it is a person's data, so being world-readable costs nothing and
+  # moving it to a private bucket would only add a second set of credentials to
+  # the deploy. Anything that is NOT public-domain metadata does not go in this
+  # bucket (UserScansBucket, below, is the pattern for that).
   ScoresBucket:
     Type: AWS::S3::Bucket
     # The 222k-score MusicXML corpus lives here — deleting/replacing the stack must
@@ -45,6 +55,22 @@ Resources:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          # Every publish of the catalog also keeps a by-content copy under
+          # catalog/versions/ so a bad catalog can be put back without the corpus.
+          # Those copies are a rollback window, not an archive: ~5 MB each, one per
+          # publish, and nobody rolls back to a month-old index. Thirty days matches
+          # the spirit of the ECR rule that bounds the image rollback window. The
+          # LIVE key, catalog/library_curated.db, sits outside this prefix on purpose
+          # — a rule keyed on `catalog/` would have expired the one object deploy.sh
+          # fetches. The prefix is the whole guarantee: publish_catalog.sh writes the
+          # copies there and nowhere else, and tests/test_infra_templates.py holds
+          # the two files to each other.
+          - Id: expire-catalog-versions
+            Status: Enabled
+            Prefix: catalog/versions/
+            ExpirationInDays: 30
 
   # Players' own imported PDF scans — a SEPARATE bucket, and deliberately NOT behind the
   # CDN above.
