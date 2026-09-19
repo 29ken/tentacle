@@ -206,6 +206,17 @@ describe("pendingLessonRecordings — what a sign-out would destroy", () => {
     expect(pendingLessonRecordings()).toBe(1);
   });
 
+  it("goes by the marker, synchronously, whether or not the blob is still there", () => {
+    // No audio was ever written under PENDING.id here (lessonAudio is mocked to a
+    // delete and nothing else), and the count is still 1: it is read before a
+    // confirm can open, so it cannot await IndexedDB, and a marker that has
+    // outlived its blob errs toward asking — the harmless side. Clearing such a
+    // marker is the job of whatever finds the blob missing, not of this count.
+    useLessons.getState().setPending(PENDING);
+    const n: number = pendingLessonRecordings();
+    expect(n).toBe(1);
+  });
+
   it("drops back to 0 once the recording is transcribed", () => {
     useLessons.getState().setPending(PENDING);
     // The recorder's success path: the Lesson adopts the id, then the marker is
