@@ -6,6 +6,9 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "An unfinished lesson recording will be deleted — finish it first?": "Se eliminará una grabación de lección sin terminar. ¿Terminarla primero?",
+ "Finish it first": "Terminarla primero",
+ "Sign out anyway": "Cerrar sesión de todos modos",
  "Give a mark between 0 and 100.": "Pon una nota entre 0 y 100.",
  "Nothing was recorded — check the microphone and try again.": "No se grabó nada — comprueba el micrófono e inténtalo de nuevo.",
  "That recording is no longer on this device.": "Esa grabación ya no está en este dispositivo.",

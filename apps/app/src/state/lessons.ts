@@ -357,6 +357,24 @@ export const useLessons = create<LessonsState>((set, get) => ({
   get: (id) => get().lessons.find((l) => l.id === id),
 }));
 
+/**
+ * How many recordings on this device were captured but never transcribed — the
+ * ones signing out would destroy.
+ *
+ * Sign-out purges the scope's pending marker and the audio it names (see the
+ * `reload` hook below), and that recording is the ONLY copy of the lesson: unlike
+ * a practice take, Tuesday's lesson cannot be re-recorded, and it holds a second
+ * person's voice. So the sign-out flow asks first, and this is the number it asks
+ * about. Synchronous and pure on purpose — a confirm dialog decides whether to
+ * open before any await, and a count read from the live marker cannot be stale
+ * the way a bridge read can. Today the store has one pending slot (`pending`), so
+ * this is 0 or 1; it is a count rather than a boolean so the caller's copy does
+ * not have to change if the slot ever becomes a list.
+ */
+export function pendingLessonRecordings(): number {
+  return useLessons.getState().pending ? 1 : 0;
+}
+
 let mirrorOwner: string | null = accountScope.owner();
 
 accountScope.register({
