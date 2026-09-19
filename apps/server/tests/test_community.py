@@ -1,5 +1,6 @@
 """Community API: accounts, profiles, follows, posts, feed, likes, comments."""
 
+import datetime as _dt
 import re
 
 import pytest
@@ -4168,10 +4169,22 @@ def test_teacher_renames_a_class(client):
     ).status_code == 403
 
 
+def _class_with_a_teacher_member(client, helper, *students):
+    """A class whose roster holds an approved TEACHER-account member (`helper`, not
+    yet promoted) plus approved students; returns (auth_t, cid, auth_helper,
+    [student auths]). Promotion to co-teacher is only open to a teacher account
+    with consent, so the tests that exercise co-teacher powers start from one."""
+    auth_t, cid, auths = _class_with_students(client, *students)
+    auth_h, _ = register(client, helper, role="teacher")
+    _join(client, auth_h, client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"])
+    _approve(client, auth_t, cid, helper)
+    return auth_t, cid, auth_h, auths
+
+
 def test_owner_promotes_a_co_teacher(client):
     """A co-teacher gets teacher powers over this class — and only the owner can
     hand them out, so the first co-teacher can't demote the class's owner."""
-    auth_t, cid, (auth_a, auth_b) = _class_with_students(client, "anna", "ben")
+    auth_t, cid, auth_a, (auth_b,) = _class_with_a_teacher_member(client, "anna", "ben")
     aid = _piece_assignment(client, auth_t, cid)
     # Before promotion Anna is a student: no gradebook.
     assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_a).status_code == 403
@@ -4207,11 +4220,52 @@ def test_owner_promotes_a_co_teacher(client):
     ).status_code == 400
 
 
+def test_only_a_consented_teacher_account_can_be_made_a_co_teacher(client):
+    """A co-teacher sees every classmate's recordings, grades and private feedback,
+    so the class role is only handed to an account that signed up as a teacher and
+    has cleared its own consent — the owner's judgement alone is not enough to put
+    a child's audio in front of another child. Demotion stays open."""
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    # A student account, however senior, is refused…
+    r = client.post(
+        f"/community/classrooms/{cid}/members/anna/role", json={"role": "teacher"}, headers=auth_t
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "only a teacher account with consent can be made a co-teacher"
+    assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_a).status_code == 403
+
+    # …and so is a teacher account whose own consent is still pending (an under-13
+    # who picked "teacher" at sign-up).
+    code = client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"]
+    auth_kid, _ = register(client, "kidteacher", role="teacher", birth_year=_dt.date.today().year - 10)
+    _join(client, auth_kid, code)
+    _approve(client, auth_t, cid, "kidteacher")
+    r = client.post(
+        f"/community/classrooms/{cid}/members/kidteacher/role", json={"role": "teacher"},
+        headers=auth_t,
+    )
+    assert r.status_code == 409, r.text
+
+    # A consented teacher account is the allowed case.
+    auth_h, _ = register(client, "helper", role="teacher")
+    _join(client, auth_h, code)
+    _approve(client, auth_t, cid, "helper")
+    ok = client.post(
+        f"/community/classrooms/{cid}/members/helper/role", json={"role": "teacher"}, headers=auth_t
+    )
+    assert ok.status_code == 200, ok.text
+    assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_h).status_code == 200
+    # Demotion is never gated.
+    assert client.post(
+        f"/community/classrooms/{cid}/members/helper/role", json={"role": "student"}, headers=auth_t
+    ).status_code == 200
+
+
 def test_only_the_owner_can_delete_a_class(client):
     """Deleting cascades the roster, every assignment, every grade and every turned-in
-    recording — irreversibly. A co-teacher is a promoted student, so that decision
+    recording — irreversibly. A co-teacher is a promoted member, so that decision
     belongs to whoever's class it is. They can leave instead."""
-    auth_t, cid, (auth_a, auth_b) = _class_with_students(client, "anna", "ben")
+    auth_t, cid, auth_a, (auth_b,) = _class_with_a_teacher_member(client, "anna", "ben")
     client.post(
         f"/community/classrooms/{cid}/members/anna/role", json={"role": "teacher"}, headers=auth_t
     )

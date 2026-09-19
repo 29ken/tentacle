@@ -1536,6 +1536,23 @@ def _require_teacher(conn: sqlite3.Connection, class_id: int, user: sqlite3.Row)
     return classroom
 
 
+def _is_consented_teacher_account(user: sqlite3.Row) -> bool:
+    """Whether this ACCOUNT (not a class role) is a teacher's with consent granted.
+
+    The class role `teacher` is handed out by the owner and, before the check in
+    set_member_role, could land on any active member — a student account, a child
+    whose own consent was still pending. The powers that come with it (every
+    classmate's recordings, grades and private feedback; approving a child into
+    the class, which is the school-consent act itself) are only defensible on an
+    adult who signed up as a teacher, so that is the line both the promotion and
+    the approval draw. Tolerates rows from a DB that predates the columns.
+    """
+    keys = user.keys()
+    role = _normalize_role(user["role"] if "role" in keys else None)
+    consent = user["consent_status"] if "consent_status" in keys else "none"
+    return role == "teacher" and consent == "granted"
+
+
 def _unique_class_code(conn: sqlite3.Connection) -> str:
     """A join code not already taken. Generates and re-rolls on the rare clash so
     the INSERT never trips the UNIQUE constraint."""

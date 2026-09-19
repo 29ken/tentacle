@@ -231,9 +231,10 @@ def test_a_school_consented_child_can_reply_in_their_own_thread(client):
 
 def test_a_co_teacher_on_a_student_account_cannot_vouch_for_a_child(client):
     """Approving IS the school-consent act, so it takes a teacher ACCOUNT — not
-    merely the teacher role in this class. A co-teacher is whoever the owner
-    promoted, which may be a student account and may be a child; consenting on
-    another parent's behalf is not theirs to do."""
+    merely the teacher role in this class. The promotion route now refuses a
+    student account outright, so this guard only meets a role that was granted
+    BEFORE that rule existed; the row is seeded the way such a legacy roster looks,
+    because consenting on another parent's behalf is still not theirs to do."""
     teacher, cls, child = _setup(client)
     helper = register(client, "helper", birth_year=ADULT_YEAR)[0]  # a 'student' account
     _join(client, helper, cls["code"])
@@ -242,7 +243,17 @@ def test_a_co_teacher_on_a_student_account_cannot_vouch_for_a_child(client):
         f"/community/classrooms/{cls['id']}/members/helper/role",
         json={"role": "teacher"},
         headers=teacher,
-    ).status_code == 200
+    ).status_code == 409
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    conn.execute(
+        "UPDATE classroom_members SET role = 'teacher' WHERE classroom_id = ? "
+        "AND user_id = (SELECT id FROM users WHERE username = 'helper')",
+        (cls["id"],),
+    )
+    conn.commit()
+    conn.close()
 
     _join(client, child, cls["code"])
     assert _approve(client, helper, cls["id"], "kid").status_code == 403

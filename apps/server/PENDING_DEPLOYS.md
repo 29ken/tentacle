@@ -140,6 +140,12 @@ it can actually decide:
       migration. **Verify:** sign in with a fresh Firebase uid for an email that already
       has a Firebase account → `409` with that `detail` (not "something went wrong on
       our end").
+- [ ] **Co-teacher promotion needs a consented teacher account — IMAGE (branch
+      `community`).** `POST /classrooms/{id}/members/{u}/role` with `teacher` now answers
+      `409 "only a teacher account with consent can be made a co-teacher"` unless the
+      target's ACCOUNT is `role='teacher'` with `consent_status='granted'`; demotion is
+      untouched. No stack, no migration. **Verify:** as an owner, promote an approved
+      student-account member → `409`; promote an approved teacher-account member → `200`.
 - [ ] **Practice backup takes the school-consent gate — IMAGE (branch `community`).**
       `PUT /community/me/state` sat behind the parent-only gate while practice-minutes,
       the student model and the library had moved to the school gate, so every

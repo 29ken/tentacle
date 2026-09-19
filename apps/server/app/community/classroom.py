@@ -306,10 +306,7 @@ def approve_member(
     promoted — possibly a 'student' account, possibly a child whose own consent is
     still pending. Consenting on another parent's behalf is not theirs to do."""
     _require_teacher(conn, class_id, user)
-    keys = user.keys()
-    approver_role = _normalize_role(user["role"] if "role" in keys else None)
-    approver_consent = user["consent_status"] if "consent_status" in keys else "none"
-    if approver_role != "teacher" or approver_consent != "granted":
+    if not _is_consented_teacher_account(user):
         raise HTTPException(
             status_code=403,
             detail="only a teacher account can approve a student — ask the class owner",
@@ -444,8 +441,13 @@ def set_member_role(
     refused for the same reason: a class always has at least one teacher.
 
     This is scoped to this class. It does not touch the account-level role that
-    decides who may create a class in the first place, so promoting a student here
-    doesn't hand them a teacher account."""
+    decides who may create a class in the first place — but it does READ it: a
+    co-teacher sees every classmate's recordings, grades and private feedback, so
+    only an account that signed up as a teacher and has cleared its own consent
+    can be given the role. That rules out the senior student who used to help
+    post reminders; the price of not handing a child's audio to another child on
+    the strength of the owner's judgement alone. Demotion is never gated — taking
+    the powers away is always safe."""
     _require_teacher(conn, class_id, user)
     classroom = _classroom_or_404(conn, class_id)
     if classroom["owner_id"] != user["id"]:
@@ -460,6 +462,15 @@ def set_member_role(
         raise HTTPException(
             status_code=400, detail="approve their join request before giving them a role"
         )
+    if role == "teacher":
+        target = conn.execute(
+            "SELECT * FROM users WHERE id = ?", (member["user_id"],)
+        ).fetchone()
+        if target is None or not _is_consented_teacher_account(target):
+            raise HTTPException(
+                status_code=409,
+                detail="only a teacher account with consent can be made a co-teacher",
+            )
     conn.execute(
         "UPDATE classroom_members SET role = ? WHERE classroom_id = ? AND user_id = ?",
         (role, class_id, member["user_id"]),
