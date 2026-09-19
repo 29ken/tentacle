@@ -280,6 +280,15 @@ def leaderboard(
 # so signing in (on a fresh install or a new device) restores everything. The
 # client pulls + merges this on sign-in and pushes it on every change; the server
 # just stores and returns the opaque JSON.
+#
+# The write is gated like practice-minutes, the student model and the library —
+# a school's consent is enough. The blob carries Inky, XP and quests alongside
+# the practice history, which is arguably wider than the schoolwork line, but the
+# alternative was worse: the client promised every under-13 in a class that
+# their practice was backed up, then failed the sign-out flush against this
+# route's parent-only gate, silently, on every device. The backup is private to
+# the account (nothing here is shown to another user), so the strict social
+# gate it used to share buys no one anything.
 
 @router.get("/me/state")
 def get_state(
@@ -302,7 +311,7 @@ def get_state(
 @router.put("/me/state")
 def put_state(
     state: StateUpdate,
-    user: sqlite3.Row = Depends(consented_user),
+    user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Replace the player's practice backup with the device's merged snapshot."""

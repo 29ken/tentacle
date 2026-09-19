@@ -140,6 +140,12 @@ it can actually decide:
       migration. **Verify:** sign in with a fresh Firebase uid for an email that already
       has a Firebase account → `409` with that `detail` (not "something went wrong on
       our end").
+- [ ] **Practice backup takes the school-consent gate — IMAGE (branch `community`).**
+      `PUT /community/me/state` sat behind the parent-only gate while practice-minutes,
+      the student model and the library had moved to the school gate, so every
+      school-consented under-13's sign-out flush failed silently. No stack, no migration.
+      **Verify:** as a `pending` student a teacher has approved into a class,
+      `PUT /community/me/state` with `{"data":{}}` answers `200` (was `403`).
 - [ ] **Upload 400s keep their reason, drop the server's temp path — IMAGE (branch
       `karaoke`, + the `library` search-502 call site).** music21/soundfile/ffmpeg name the
       file they were handed, and that was the API's own `/tmp/tmp….musicxml` path echoed to

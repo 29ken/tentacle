@@ -180,6 +180,36 @@ def test_an_unapproved_child_still_cannot_record_minutes(client):
     ).status_code == 403
 
 
+def test_a_school_consented_child_can_back_up_practice_state(client):
+    """The device mirrors its practice blob to the account so a reinstall or a
+    new iPad restores it, and the client promises exactly that on sign-out — but
+    the write sat behind the parent-only gate while practice-minutes, the student
+    model and the library had moved to the school gate. Every school-consented
+    under-13's sign-out flush failed, silently, on every device. The backup is
+    private to the account, so it takes the same gate as the rest of their work."""
+    teacher, cls, child = _setup(client)
+    _join(client, child, cls["code"])
+    _approve(client, teacher, cls["id"], "kid")
+
+    put = client.put(
+        "/community/me/state", json={"data": {"xp": 120, "quests": []}}, headers=child
+    )
+    assert put.status_code == 200, put.text
+    got = client.get("/community/me/state", headers=child)
+    assert got.status_code == 200
+    assert got.json()["data"] == {"xp": 120, "quests": []}
+
+
+def test_an_unapproved_child_still_cannot_back_up_practice_state(client):
+    """The gate moved, it didn't open: a pending child no teacher has vouched for
+    is still refused, with the same consent signal the rest of classwork sends."""
+    teacher, cls, child = _setup(client)
+    _join(client, child, cls["code"])   # asked, not approved
+    r = client.put("/community/me/state", json={"data": {"xp": 1}}, headers=child)
+    assert r.status_code == 403
+    assert r.headers.get("X-Consent-Required") == "parental_consent_required"
+
+
 def test_a_school_consented_child_can_reply_in_their_own_thread(client):
     """The teacher's private feedback loop has to run both ways for exactly the
     population this route exists for. It ran one way: the comment endpoint asked
