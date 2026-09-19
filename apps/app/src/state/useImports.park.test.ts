@@ -7,7 +7,7 @@
  * that account's scope is active again. The scope manager underneath is the real one,
  * on an in-memory localStorage.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { storage } = vi.hoisted(() => {
   const m = new Map<string, string>();
@@ -196,6 +196,73 @@ describe("the parked rows wait for the anonymous claim to be answered", () => {
     expect(useImports.getState().list).toEqual([]);
     accountScope.switchTo("ken");
     expect(useImports.getState().list.map((d) => d.id)).toEqual(["a"]);
+  });
+});
+
+describe("the bytes are one file per hash, shared with every account that has the scan parked", () => {
+  // A scan's id is a hash of its bytes, and its file is pinned once under that id whoever
+  // imports it. Deleting the file when one account removes its row would destroy the only
+  // un-uploaded copy another account had set aside. The web tier is faked here (Cache
+  // Storage in a Map) so the file's presence is something this test can see.
+  const files = new Map<string, Uint8Array<ArrayBuffer>>();
+  const bucket = {
+    put: async (key: string, res: Response) => void files.set(key, new Uint8Array(await res.arrayBuffer())),
+    match: async (key: string) => {
+      const b = files.get(key);
+      return b ? new Response(b) : undefined;
+    },
+    delete: async (key: string) => files.delete(key),
+    keys: async () => [...files.keys()].map((k) => ({ url: `https://tentacle/${k}` })),
+  };
+  const meta = (id: string) => {
+    const { addedAt: _at, ...rest } = scan(id);
+    return rest;
+  };
+  const bytes = (...b: number[]) => btoa(String.fromCharCode(...b));
+
+  beforeEach(() => {
+    files.clear();
+    vi.stubGlobal("caches", { open: async () => bucket });
+    vi.stubGlobal("navigator", {}); // node 20 has none; the store asks it to persist
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the file while another account has the scan parked, and lets it go with the last holder", async () => {
+    // Anna imports S; her upload never lands; she signs out with S parked.
+    accountScope.switchTo("anna");
+    expect(await useImports.getState().add(meta("S"), bytes(1, 2, 3))).not.toBeNull();
+    expect(files.has("S")).toBe(true);
+    useImports.getState().park(new Set(["S"]));
+    accountScope.switchTo(null);
+
+    // Bob signs in, imports the identical file (same hash — one file), then throws it away.
+    accountScope.switchTo("bob");
+    expect(await useImports.getState().add(meta("S"), bytes(1, 2, 3))).not.toBeNull();
+    await useImports.getState().remove("S");
+    expect(useImports.getState().list).toEqual([]);
+    accountScope.switchTo(null);
+
+    // Anna signs back in: S is listed, and it opens — the bytes are still there.
+    accountScope.switchTo("anna");
+    expect(useImports.getState().list.map((d) => d.id)).toEqual(["S"]);
+    expect(await useImports.getState().readBytes("S")).toEqual(new Uint8Array([1, 2, 3]));
+
+    // Nobody else holds it now: Anna removing it takes the file with it, as before.
+    await useImports.getState().remove("S");
+    expect(files.has("S")).toBe(false);
+    expect(await useImports.getState().readBytes("S")).toBeNull();
+  });
+
+  it("does not rewrite a parked scan's file on a re-import, so a failed write cannot take it", async () => {
+    accountScope.switchTo("anna");
+    expect(await useImports.getState().add(meta("S"), bytes(1, 2, 3))).not.toBeNull();
+    useImports.getState().park(new Set(["S"]));
+    accountScope.switchTo(null);
+    accountScope.switchTo("bob");
+    const put = vi.spyOn(bucket, "put");
+    expect(await useImports.getState().add(meta("S"), bytes(1, 2, 3))).not.toBeNull();
+    expect(put).not.toHaveBeenCalled();
+    expect(await useImports.getState().readBytes("S")).toEqual(new Uint8Array([1, 2, 3]));
   });
 });
 

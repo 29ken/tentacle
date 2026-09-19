@@ -477,22 +477,32 @@ export const useImports = create<ImportsState>((set, get) => {
     return row;
   };
 
+  /**
+   * Whether the file for `id` is already on the device — listed here, or set aside for an
+   * account that signed out with it un-uploaded (HELD_KEY, any account's). The file is
+   * content-addressed, one per hash, so in either case the bytes an import would pin are
+   * the bytes already there: pinning again would at best rewrite them and at worst — the
+   * native pin deletes before it copies, because `copy` refuses an occupied destination —
+   * take the only copy another account is waiting on if the write then failed.
+   */
+  const pinned = (id: string): boolean => get().has(id) || allParkedScanIds().has(id);
+
   return {
     list: loadList(),
     has: (id) => get().list.some((d) => d.id === id),
 
     add: async (meta, base64) => {
-      if (!get().has(meta.id) && !(await pinBytes(meta.id, base64))) return null;
+      if (!pinned(meta.id) && !(await pinBytes(meta.id, base64))) return null;
       return record(meta);
     },
 
     addFile: async (meta, srcUri) => {
-      if (!get().has(meta.id) && !(await pinFile(meta.id, srcUri))) return null;
+      if (!pinned(meta.id) && !(await pinFile(meta.id, srcUri))) return null;
       return record(meta);
     },
 
     addCopy: async (meta, fromId) => {
-      if (!get().has(meta.id) && !(await pinCopy(fromId, meta.id))) return null;
+      if (!pinned(meta.id) && !(await pinCopy(fromId, meta.id))) return null;
       return record(meta);
     },
 
@@ -528,7 +538,15 @@ export const useImports = create<ImportsState>((set, get) => {
     },
 
     remove: async (id) => {
-      await deletePinned(id);
+      // The file is one per hash, shared with every account that has this scan parked
+      // (HELD_KEY): for them it is the only copy there is, un-uploaded, waiting for their
+      // next sign-in. Removing the row is this account's business; the bytes go only when
+      // the last account holding them lets go — the purge after a sign-out with nothing
+      // parked for the id, or a remove by the account that had it parked and got it back.
+      // Everything else below is this account's own: its rendered pages and cover (caches,
+      // re-drawn on the next open), and its takes under the bare key (a parked account's
+      // are held under its own name — library/scanHold).
+      if (!allParkedScanIds().has(id)) await deletePinned(id);
       // The reader caches this scan's rendered pages on disk (tens of MB for a big one), keyed
       // by this same content hash. Deleting the score has to take them with it, or the pixels
       // of a document nobody can open any more sit there until the cache's budget evicts them.
