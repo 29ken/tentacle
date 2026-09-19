@@ -114,7 +114,7 @@ describe("the freeze wallet across two devices", () => {
   it("stamps the wallet on a spend, not on a grant", () => {
     useGamification.getState().sync([run()], NOW);
     expect(useGamification.getState().freezesSpentAt).toBe("");
-    useGamification.setState({ freezes: 2 });
+    useGamification.setState({ freezeCarry: 2 });
     const runs = [9, 10].map((d) => run({ date: new Date(2026, 5, d, 19).toISOString() }));
     const offer = restoreOffer(runs, new Set(), 2, NOW)!;
     useGamification.getState().restoreStreak(offer);
@@ -191,14 +191,17 @@ describe("taking the anonymous bucket into the account", () => {
     expect(merged.lastSync).toBe("2026-06-12T15:00:00.000Z");
   });
 
-  it("keeps the account's wallet when the bucket bought a streak back from its own", () => {
-    // Three banked in the account, never spent; the signed-out bucket spent its one
-    // monthly freeze on a rest day. That spend is the bucket's, not the account's.
+  it("charges a rest day the bucket bought against the account's bank, not its own small one", () => {
+    // Three banked in the account; the signed-out bucket spent the month's freeze
+    // on a rest day. A month's grant is one grant whichever copy drew it and a
+    // day protected is a day used, so the player has two left — not the bucket's
+    // post-spend zero (the copy that spent last is not the picture to start
+    // from here), and not three (the day was really taken).
     const restored = normalizePersisted({
       freezes: 0, freezesSpentAt: "2026-06-12T09:00:00.000Z", freezeMonth: "2026-06", frozenDays: ["2026-06-11"],
     });
     const merged = absorbPersisted(normalizePersisted({ freezes: 3, freezeMonth: "2026-06" }), restored);
-    expect(merged.freezes).toBe(3);
+    expect(merged.freezes).toBe(2);
     expect(merged.frozenDays).toEqual(["2026-06-11"]); // the rest day still counts
     // The other way round — an account that never banked, a bucket that has —
     // is the "practise first, sign up later" phone, which keeps its bank.
@@ -259,7 +262,9 @@ describe("taking the anonymous bucket into the account", () => {
       expect(useGamification.getState().freezesSpentAt).toBe("");
       expect(useGamification.getState().frozenDays).toEqual([]);
       const settled = settlePendingAbsorb(restoreThen());
-      expect(settled.freezes).toBe(2);
+      // The account's two, less the one day the bucket took: the day is folded
+      // once the account's copy is here to fold it against.
+      expect(settled.freezes).toBe(1);
       expect(settled.frozenDays).toEqual(["2026-06-11"]);
     });
 
@@ -393,7 +398,7 @@ describe("useGamification.sync", () => {
   it("restoreStreak spends one freeze per day and banks the streak", () => {
     // 2-day streak (9th + 10th), the 11th missed — a 1-freeze restore.
     const runs = [9, 10].map((d) => run({ date: new Date(2026, 5, d, 19).toISOString() }));
-    useGamification.setState({ freezes: 2 });
+    useGamification.setState({ freezeCarry: 2, freezes: 2 });
     const offer = restoreOffer(runs, new Set(), 2, NOW)!;
     expect(offer.days).toEqual(["2026-06-11"]);
 
@@ -406,7 +411,7 @@ describe("useGamification.sync", () => {
   });
 
   it("restoreStreak refuses an offer the bank can't cover", () => {
-    useGamification.setState({ freezes: 1 });
+    useGamification.setState({ freezeCarry: 1, freezes: 1 });
     useGamification.getState().restoreStreak({
       days: ["2026-06-11", "2026-06-10"],
       streak: 4,
@@ -432,9 +437,10 @@ describe("useGamification.sync", () => {
     const offer = standingRestoreOffer(runs, local.frozenDays, local.freezes, local.declinedRestore, true, NOW);
     expect(offer?.days).toEqual(["2026-06-11"]);
 
-    // Why the wait: a restore paid from that one freeze stamps this copy as the last
-    // to spend, and the pull then takes its post-spend zero as the account's balance
-    // — the two the account had banked are gone, on whichever device asks first.
+    // Why the wait: the offer is measured on a fragment — the bucket's two runs
+    // stand in for the account's whole history — and paid from a wallet that is
+    // not yet the account's. The spend itself is safe to merge either way round:
+    // the fold reads it as one day off the account's bank, whichever device asks.
     useGamification.getState().restoreStreak(offer!);
     const spent = gamifySnapshot(useGamification.getState());
     const account = normalizePersisted({
@@ -443,8 +449,8 @@ describe("useGamification.sync", () => {
       freezeMonth: "2026-06",
       frozenDays: ["2026-04-30"],
     });
-    expect(mergePersisted(spent, account).freezes).toBe(0);
-    expect(mergePersisted(account, spent).freezes).toBe(0);
+    expect(mergePersisted(spent, account).freezes).toBe(1);
+    expect(mergePersisted(account, spent).freezes).toBe(1);
   });
 
   it("declineRestore silences the offer for the streak that ended, as the gap widens", () => {

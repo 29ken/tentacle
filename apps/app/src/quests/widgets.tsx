@@ -9,7 +9,7 @@ import { useEffect, useState } from "react";
 import { dayOf, streakDays, type PracticeRun } from "../state/history.ts";
 import { levelFromXp, type Glyph } from "../state/quests.ts";
 import { TIER_GLIMMERS, type AchievementDef, type AchievementProgress } from "../state/achievements.ts";
-import { useGamification } from "../state/useGamification.ts";
+import { useFreezeBalance, useGamification } from "../state/useGamification.ts";
 import { useHistory } from "../state/useHistory.ts";
 import { appLocale, useTf } from "../i18n.ts";
 
@@ -414,7 +414,7 @@ export function StreakWidget() {
   const tf = useTf();
   const runs = useHistory((s) => s.runs);
   const bestStreak = useGamification((s) => s.bestStreak);
-  const freezes = useGamification((s) => s.freezes);
+  const freezes = useFreezeBalance();
   const frozenDays = useGamification((s) => s.frozenDays);
   const frozen = new Set(frozenDays);
   const streak = streakDays(runs, new Date(), frozen);

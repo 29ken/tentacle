@@ -51,6 +51,7 @@ import { usePieceBests } from "./usePieceBests.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 import { canStore } from "./canStore.ts";
+import { chargesOf, useGacha, type DrawRec } from "../skins/deep/gacha.ts";
 
 const KEY = "tentacle.gamify.v1";
 /**
@@ -74,7 +75,14 @@ const MAX_AWARD_KEYS = 150;
  * and anything past the cap is gone from the fold.
  */
 const RUN_WINDOW = MAX_RUNS / 2;
-const MAX_FREEZES = 3; // most streak-freezes you can bank
+/**
+ * The most the MONTHLY GRANTS can bank: a month's freeze lands only while the
+ * bank is below this, so a player who never rests holds three and no more.
+ * The cap is on that stream alone — rest potions from the Hatchery add their
+ * charges on top of it, uncapped, so a player holding an Anchor can have six
+ * rest days in hand (see the wallet's header comment).
+ */
+const MAX_FREEZES = 3;
 const MONTHLY_FREEZE = 1; // free freezes granted each new month
 const MAX_FROZEN_DAYS = 60; // bounded history of protected days
 
@@ -149,16 +157,32 @@ export interface Persisted {
   runsThrough: string;
   bestStreak: number;
   lastSync: string; // ISO date of the newest run already counted
-  /** Streak-freezes on hand (rest days you can bank). */
+  /**
+   * Grant freezes on hand — DERIVED, the bank of foldFreezes, rewritten by
+   * every writer. Stored so a build from before the fold, which reads and
+   * spends from this number, sees the grant bank and nothing it cannot
+   * account for; this build shows and spends from freezeBalance, which adds
+   * the rest potions. Nothing adds to it directly.
+   */
   freezes: number;
   /**
-   * ISO instant of the last restore paid from this wallet. Unlike XP the wallet
-   * is not monotonic — a restore SPENDS from it — so two copies cannot be merged
-   * by taking the larger (see mergeWallet). "" when nothing has been spent, or on
-   * a snapshot written before the stamp existed.
+   * The grant bank as of `freezeSince`, everything on or before that day
+   * folded in; negative when the grants had run out and that many spends came
+   * out of potion charges (see the wallet's header comment).
+   */
+  freezeCarry: number;
+  /** YYYY-MM-DD the carry stands at; "" when nothing has been folded. */
+  freezeSince: string;
+  /** YYYY-MM months a grant was drawn after the carry — a set, unioned. */
+  freezeMonths: string[];
+  /**
+   * ISO instant of the last restore paid from this wallet. Read by builds from
+   * before the fold to tell a spend from a stale picture; kept stamped for
+   * them, and read here only when adopting a snapshot they wrote.
    */
   freezesSpentAt: string;
-  /** YYYY-MM of the last monthly freeze grant (so it grants once per month). */
+  /** YYYY-MM of the last monthly freeze grant. What a build from before the
+   *  fold grants by; here it is the newest of `freezeMonths`. */
   freezeMonth: string;
   /** YYYY-MM-DD days a freeze has protected (bounded, newest first). */
   frozenDays: string[];
@@ -181,6 +205,9 @@ function emptyPersisted(): Persisted {
     bestStreak: 0,
     lastSync: "",
     freezes: 0,
+    freezeCarry: 0,
+    freezeSince: "",
+    freezeMonths: [],
     freezesSpentAt: "",
     freezeMonth: "",
     frozenDays: [],
@@ -188,63 +215,131 @@ function emptyPersisted(): Persisted {
   };
 }
 
+/* ---- the freeze wallet ---------------------------------------------------- */
+
 /**
- * Reconcile the freeze wallet of two copies.
+ * The wallet is a fold, not a balance. Three records feed it — the months a
+ * grant was drawn, the days a freeze protected, and the draw log's rest
+ * potions — each a set that unions between devices, so nothing in it can be
+ * paid twice however many times two copies merge, and a rest day bought on
+ * the iPad is a rest day bought. What is left of the fold is what the player
+ * can spend; a spend appends a day and the fold moves on its own.
  *
- * The wallet is a balance that goes DOWN when a streak is bought back, so "the
- * larger wins" is wrong for it: a second device still holding the pre-spend
- * balance put the spent freezes straight back on the next merge — and the
- * protected days union in regardless, so the player kept both the restore and
- * the freezes it cost, every month, on any two devices. So the copy that SPENT
- * most recently is taken as the balance, and the other is read as a stale
- * picture of it, corrected by the two things it can prove the balance missed:
+ * `freezeCarry` / `freezeSince` are the fold's starting point: the grant bank
+ * as of that day, with everything on or before it already folded in. A copy
+ * from before the sets existed carried a balance and a last-grant month; that
+ * balance becomes the carry (less the one grant its month re-plays) and its
+ * last spend the day, so the fold reads back exactly what the balance said and
+ * counts on from there. A negative carry means the grants ran out by then and
+ * that many spends came out of potion charges.
  *
- *   • restores it made that the balance never saw — each protected day in its
- *     list and not in the balance's cost one freeze (two devices both buying a
- *     streak back before either synced);
- *   • the monthly grant, which lands on whichever device syncs first in a new
- *     month: a `freezeMonth` ahead of the balance's is proof of one such grant.
- *     Only the one is added back — it is the only one known for certain — so a
- *     skipped month in between stays skipped: never doubled, at worst one short.
+ * The cap is on the GRANT STREAM ALONE: a month's grant lands only if the bank
+ * is below MAX_FREEZES, exactly as the monthly top-up always worked, and potion
+ * charges sit beside that bank, uncapped and unexpiring. An Anchor is three
+ * rest days on top of whatever the months have banked — the bank no longer
+ * bounds what a player can hold, only what the calendar hands out.
  *
- * The grant deliberately does NOT stamp the wallet. A stale copy that draws the
- * month's freeze is still stale, and the cap can swallow the grant on it: 3 on
- * a copy that never saw the spend stays 3, and taking that as the balance would
- * refund the spend all over again.
- *
- * Two copies neither of which has ever spent merge the way they always did, so
- * an upgrade changes nothing until a streak is next bought back.
- *
- * The choice of "late" must not depend on which copy is `a`: a merge runs on both
- * devices, each with itself as `a`, and the server carries the result back and
- * forth between them. Two copies stamped by the SAME spend (the stamp is copied on
- * every merge, so both then hold that restore and its days) can still differ by
- * the grants each drew afterwards — an iPad that drew February's and a phone that
- * skipped February and drew March's. Reading whichever was local as the balance
- * gave 2 on one device and 3 on the other, and every sync flipped the backup
- * between them, for ever. So on an equal stamp the copy with the EARLIER grant
- * month is the balance and the other's month proves the one grant it missed,
- * which is also the only reading that credits both months; on an equal month
- * the larger balance has drawn more of the same grants. Either way the result
- * is the same whichever device asks, so the sync settles.
+ * Grants are spent before charges. A grant refills; a charge does not — so a
+ * freeze paid from the bank while a charge waits costs the player nothing,
+ * where the other way round burns the potion for a freeze the next month
+ * would have replaced.
  */
-function mergeWallet(a: Persisted, b: Persisted): number {
-  if (!a.freezesSpentAt && !b.freezesSpentAt) return Math.max(a.freezes, b.freezes);
-  const [late, early] = spentLater(a, b) ? [a, b] : [b, a];
-  const seen = new Set(late.frozenDays);
-  const unseenSpends = early.frozenDays.filter((d) => !seen.has(d)).length;
-  const missedGrant = early.freezeMonth > late.freezeMonth ? MONTHLY_FREEZE : 0;
-  return Math.max(0, Math.min(MAX_FREEZES, late.freezes - unseenSpends + missedGrant));
+export interface FreezeFold {
+  /** Grant freezes on hand. */
+  bank: number;
+  /** Spends the grants could not cover — what the potion charges have paid. */
+  charged: number;
 }
 
-/** Whether `a` is the wallet to read as the balance (see mergeWallet). A strict
- *  total order on the fields the merge reads, so that swapping the copies swaps
- *  the answer — and two copies it cannot tell apart give the same result either
- *  way round. */
-function spentLater(a: Persisted, b: Persisted): boolean {
-  if (a.freezesSpentAt !== b.freezesSpentAt) return a.freezesSpentAt > b.freezesSpentAt;
-  if (a.freezeMonth !== b.freezeMonth) return a.freezeMonth < b.freezeMonth;
-  return a.freezes >= b.freezes;
+/**
+ * Replay the wallet's records up to and including `upTo`: grants on the first
+ * of each month, spends on the day they protected (the restore that paid for
+ * a day comes after it, so a month's grant is always played before that
+ * month's spends). Only months after the carry's and days after the carry's
+ * are events — the carry already holds the rest.
+ */
+export function foldFreezes(p: Persisted, upTo = "9999"): FreezeFold {
+  const events: string[] = [];
+  const sinceMonth = p.freezeSince.slice(0, 7);
+  for (const m of p.freezeMonths) if (m > sinceMonth && `${m}-01` <= upTo) events.push(`${m}-01:0`);
+  for (const d of p.frozenDays) if (d > p.freezeSince && d <= upTo) events.push(`${d}:1`);
+  events.sort();
+  let bank = Math.max(0, Math.min(MAX_FREEZES, p.freezeCarry));
+  let charged = Math.max(0, -p.freezeCarry);
+  for (const e of events) {
+    if (e.endsWith(":0")) bank = Math.min(MAX_FREEZES, bank + MONTHLY_FREEZE);
+    else if (bank > 0) bank -= 1;
+    else charged += 1;
+  }
+  return { bank, charged };
+}
+
+/** Rest days the player can take right now: the grant bank plus whatever rest
+ *  charges the draw log holds that the fold has not already spent. */
+export function freezeBalance(p: Persisted, draws: DrawRec[]): number {
+  const f = foldFreezes(p);
+  return f.bank + Math.max(0, chargesOf(draws, "rest") - f.charged);
+}
+
+/** The carry a fold's state reads back as (see freezeCarry). */
+const carryOf = (f: FreezeFold): number => (f.charged > 0 ? -f.charged : f.bank);
+
+/** How many months of records the fold keeps behind it before rolling them
+ *  into the carry. A year: long past any device's time between syncs, and
+ *  short enough that the month list never grows. */
+const FREEZE_FOLD_MONTHS = 12;
+
+/** The carry's fields as of `cutoff` (the first of a month), with the records
+ *  that fell behind it folded in; unchanged when the carry is already there. */
+function rollFreezes(p: Persisted, cutoff: string): Pick<Persisted, "freezeCarry" | "freezeSince" | "freezeMonths"> {
+  if (cutoff <= p.freezeSince) return { freezeCarry: p.freezeCarry, freezeSince: p.freezeSince, freezeMonths: p.freezeMonths };
+  const month = cutoff.slice(0, 7);
+  return {
+    freezeCarry: carryOf(foldFreezes(p, cutoff)),
+    freezeSince: cutoff,
+    freezeMonths: p.freezeMonths.filter((m) => m > month),
+  };
+}
+
+/** A calendar month `back` months before `now`'s, as YYYY-MM. */
+function monthsBefore(now: Date, back: number): string {
+  const d = new Date(now.getFullYear(), now.getMonth() - back, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/** The month keys are a set; the cap only bites a corrupt or hand-edited
+ *  snapshot — a year of the fold is twelve. */
+const MAX_FREEZE_MONTHS = 60;
+
+/**
+ * Reconcile the wallets of two copies, `late` being the one whose carry is
+ * read as the starting point (the later `freezeSince`; mergePersisted picks it,
+ * absorbPersisted tries both). The other copy's records union in on top — but
+ * a day IT protected that the late copy never saw cannot be in the late
+ * copy's carry, so it is charged as a spend whatever its date: two devices
+ * both buying a streak back before either synced both pay, and a copy that
+ * never saw a spend cannot refund it by having drawn a newer grant.
+ */
+function mergeWallet(late: Persisted, early: Persisted): Pick<Persisted, "freezeCarry" | "freezeSince" | "freezeMonths" | "freezes"> {
+  const freezeSince = late.freezeSince;
+  const seen = new Set(late.frozenDays);
+  const unseen = early.frozenDays.filter((d) => d <= freezeSince && !seen.has(d)).length;
+  const carry = (late.freezeSince === early.freezeSince ? Math.max(late.freezeCarry, early.freezeCarry) : late.freezeCarry) - unseen;
+  const month = freezeSince.slice(0, 7);
+  const freezeMonths = [...new Set([...late.freezeMonths, ...early.freezeMonths])]
+    .filter((m) => m > month)
+    .sort()
+    .slice(-MAX_FREEZE_MONTHS);
+  const merged: Persisted = {
+    ...late,
+    freezeCarry: carry,
+    freezeSince,
+    freezeMonths,
+    frozenDays: [...new Set([...late.frozenDays, ...early.frozenDays])]
+      .sort((x, y) => (x < y ? 1 : -1))
+      .slice(0, MAX_FROZEN_DAYS),
+  };
+  return { freezeCarry: carry, freezeSince, freezeMonths, freezes: foldFreezes(merged).bank };
 }
 
 /* ---- the quest ledger and the run window ---------------------------------- */
@@ -294,8 +389,8 @@ export interface MergeRuns {
 /**
  * Reconcile two gamification snapshots (the device and the account backup) on
  * sign-in. XP is monotonic, so the larger wins; unlocked badges union keeping
- * the earliest unlock date; the protected days union and the freeze wallet
- * follows whichever copy moved last (mergeWallet).
+ * the earliest unlock date; the protected days and the grant months union, and
+ * the freeze bank is folded from them starting at the later carry (mergeWallet).
  *
  * "The larger wins" reads each copy as a picture of the same total, which holds
  * whenever one side last synced from the other. Two copies that both accrued
@@ -341,6 +436,7 @@ export function mergePersisted(a: Persisted, b: Persisted, runs?: MergeRuns): Pe
     ? maxCounters(runsBaseAt(a, runs.a, runsThrough), runsBaseAt(b, runs.b, runsThrough))
     : maxCounters(a.runsBase, b.runsBase);
   const totals = mergeTotals(a.totals, b.totals);
+  const [late, early] = a.freezeSince >= b.freezeSince ? [a, b] : [b, a];
   return {
     xp: Math.max(a.xp, b.xp),
     awarded,
@@ -353,7 +449,7 @@ export function mergePersisted(a: Persisted, b: Persisted, runs?: MergeRuns): Pe
     runsThrough,
     bestStreak: Math.max(a.bestStreak, b.bestStreak),
     lastSync: a.lastSync > b.lastSync ? a.lastSync : b.lastSync,
-    freezes: mergeWallet(a, b),
+    ...mergeWallet(late, early),
     freezesSpentAt: a.freezesSpentAt > b.freezesSpentAt ? a.freezesSpentAt : b.freezesSpentAt,
     freezeMonth: a.freezeMonth > b.freezeMonth ? a.freezeMonth : b.freezeMonth,
     frozenDays: [...new Set([...a.frozenDays, ...b.frozenDays])]
@@ -400,17 +496,21 @@ export interface AbsorbCtx {
  * list to hand, the counts are simply summed, which is right whenever the
  * bucket's runs are not in the list.
  *
- * The freeze wallet is the larger of the two, as the backup merge did before it
- * learned about spends. The bucket's wallet was granted to that copy, one freeze a
- * month, exactly as the account's was — so it is neither an addition (summing would
- * hand the player a second monthly freeze) nor a stale picture of the account's
- * (mergeWallet's premise): a bucket that bought a streak back while signed out
- * spent from its OWN grants, and reading its post-spend balance as the account's
- * emptied a wallet the account never spent. The larger is the most the one player
- * could have banked on either side, and it is bounded by the cap.
+ * The freeze wallet folds like a backup merge — a month's grant is one grant
+ * whichever copy drew it, and a day the bucket protected is a day used — read
+ * from whichever copy makes the better starting point. A bucket that bought a
+ * streak back while signed out is a copy that spent last, and taking it as the
+ * start would read its own small bank as the account's whole one; taking the
+ * account's start and charging the bucket's spend is what the fold is for.
+ * Either side can be the more complete picture (the "practise first, sign up
+ * later" phone is a bucket with a bank and an empty account), so both are
+ * tried and the larger kept, which is what the max of two balances used to
+ * mean here and is still bounded by the cap.
  */
 export function absorbPersisted(account: Persisted, anon: Persisted, ctx?: AbsorbCtx): Persisted {
   const merged = mergePersisted(account, anon);
+  const wallets = [mergeWallet(account, anon), mergeWallet(anon, account)];
+  const wallet = wallets[0].freezes >= wallets[1].freezes ? wallets[0] : wallets[1];
   const questsFrom = account.questsFrom;
   const held = new Set(account.awarded);
   let questsBanked = account.questsBanked + anon.questsBanked;
@@ -434,7 +534,7 @@ export function absorbPersisted(account: Persisted, anon: Persisted, ctx?: Absor
     totals: withCounters(merged.totals, counters),
     runsBase,
     runsThrough,
-    freezes: Math.max(account.freezes, anon.freezes),
+    ...wallet,
   };
 }
 
@@ -458,15 +558,15 @@ export function absorbPersisted(account: Persisted, anon: Persisted, ctx?: Absor
  * before merging (parkedIds), then adds the bucket, so nothing is paid twice.
  *
  * The wallet waits with the numbers, protected days included. Until the pull
- * lands this copy is not the account's, and mergeWallet reads whatever it holds
- * as a picture of the account's: the bucket's spend stamp would make its
- * post-spend balance THE balance, and its protected days alone would be charged
- * to the account as spends it never saw. Either way a wallet the account never
- * spent came back empty. The same goes for a spend made ON this copy in the window
- * — the engine grants the month's freeze to an empty copy at its first sync, and
- * that is enough to buy a day back — which is why there is no offer to spend it on
- * until the pull lands (standingRestoreOffer). The cost of waiting is a few
- * seconds in which a streak bought back while signed out reads as broken.
+ * lands this copy is not the account's, and the merge reads whatever it holds as
+ * a picture of the account's: the bucket's spend day would make its carry the
+ * starting point (it is the copy that spent last), and its protected days alone
+ * would be charged to the account before the account's own bank was here to be
+ * charged against. Folded in once the pull lands (absorbPersisted tries both
+ * starting points), the same day costs the account exactly one freeze. There is
+ * no offer to spend from the fragment in the meantime either
+ * (standingRestoreOffer). The cost of waiting is a few seconds in which a streak
+ * bought back while signed out reads as broken.
  */
 function adoptBookkeeping(account: Persisted, anon: Persisted): Persisted {
   const merged = mergePersisted(account, anon);
@@ -482,6 +582,9 @@ function adoptBookkeeping(account: Persisted, anon: Persisted): Persisted {
     runsBase: account.runsBase,
     runsThrough: account.runsThrough,
     freezes: account.freezes,
+    freezeCarry: account.freezeCarry,
+    freezeSince: account.freezeSince,
+    freezeMonths: account.freezeMonths,
     freezesSpentAt: account.freezesSpentAt,
     freezeMonth: account.freezeMonth,
     frozenDays: account.frozenDays,
@@ -649,6 +752,18 @@ function coercePersisted(p: Partial<Persisted>): Persisted {
     out.runsBase = pickCounters(out.totals);
     out.runsThrough = out.lastSync;
   }
+  if (p.freezeSince === undefined) {
+    // The balance stands at its last spend (a spend stamps the instant; the
+    // days it protected are on or before it). Its last grant is the one month
+    // the fold will play again, so it comes off the carry first — unless it
+    // fell in or before the month of that spend, in which case it is behind
+    // the carry and the fold will not see it. No grant month: nothing to play.
+    out.freezeSince = out.freezesSpentAt ? dayOf(out.freezesSpentAt) : "";
+    out.freezeMonths = out.freezeMonth ? [out.freezeMonth] : [];
+    const replayed = out.freezeMonth > out.freezeSince.slice(0, 7) ? MONTHLY_FREEZE : 0;
+    out.freezeCarry = Math.max(0, Math.min(MAX_FREEZES, Math.floor(out.freezes)) - replayed);
+    out.freezes = foldFreezes(out).bank;
+  }
   return out;
 }
 
@@ -716,6 +831,9 @@ export function gamifySnapshot(s: Persisted): Persisted {
     bestStreak: s.bestStreak,
     lastSync: s.lastSync,
     freezes: s.freezes,
+    freezeCarry: s.freezeCarry,
+    freezeSince: s.freezeSince,
+    freezeMonths: s.freezeMonths,
     freezesSpentAt: s.freezesSpentAt,
     freezeMonth: s.freezeMonth,
     frozenDays: s.frozenDays,
@@ -774,20 +892,24 @@ export const useGamification = create<GamifyState>((set, get) => ({
     if (level > prevLevel)
       fresh.push({ kind: "level", title: "Level up!", detail: `You reached level ${level}.` });
 
-    // Streak freeze / rest day. Grant the free monthly freeze (also seeds the
-    // very first month). Spending is NOT automatic: a broken streak is offered
-    // back to the player (StreakRestorePrompt reads restoreOffer()), so the
-    // bank only ever moves on a yes and the banked count always means what it
-    // says. sync() therefore just keeps the wallet stocked.
+    // Streak freeze / rest day. Record the month's grant (also seeds the very
+    // first month). Spending is NOT automatic: a broken streak is offered back
+    // to the player (StreakRestorePrompt reads restoreOffer()), so the bank
+    // only ever moves on a yes and the banked count always means what it says.
+    // sync() therefore just keeps the wallet's records current: the month
+    // joins the set, records older than a year roll into the carry, and the
+    // bank is whatever the fold says.
     const month = monthOf(now.toISOString());
-    let freezes = s.freezes;
+    const rolled = rollFreezes(s, `${monthsBefore(now, FREEZE_FOLD_MONTHS)}-01`);
+    let freezeMonths = rolled.freezeMonths;
     let freezeMonth = s.freezeMonth;
-    if (freezeMonth !== month) {
-      freezes = Math.min(MAX_FREEZES, freezes + MONTHLY_FREEZE);
-      freezeMonth = month;
+    if (month > rolled.freezeSince.slice(0, 7) && !freezeMonths.includes(month)) {
+      freezeMonths = [...freezeMonths, month].sort().slice(-MAX_FREEZE_MONTHS);
     }
+    if (month > freezeMonth) freezeMonth = month;
     const frozenSet = new Set(s.frozenDays);
     const frozenDays = s.frozenDays;
+    const freezes = foldFreezes({ ...s, ...rolled, freezeMonths }).bank;
 
     // Streak high-water mark + a once-a-day "streak extended" cheer.
     const streak = streakDays(runs, now, frozenSet);
@@ -866,6 +988,8 @@ export const useGamification = create<GamifyState>((set, get) => ({
       Object.keys(unlocked).length !== Object.keys(s.unlocked).length ||
       freezes !== s.freezes ||
       freezeMonth !== s.freezeMonth ||
+      freezeMonths.length !== s.freezeMonths.length ||
+      rolled.freezeSince !== s.freezeSince ||
       frozenDays.length !== s.frozenDays.length;
     if (!changed) return;
 
@@ -882,6 +1006,9 @@ export const useGamification = create<GamifyState>((set, get) => ({
       bestStreak,
       lastSync,
       freezes,
+      freezeCarry: rolled.freezeCarry,
+      freezeSince: rolled.freezeSince,
+      freezeMonths,
       freezesSpentAt: s.freezesSpentAt,
       freezeMonth,
       frozenDays,
@@ -894,19 +1021,20 @@ export const useGamification = create<GamifyState>((set, get) => ({
   restoreStreak: (offer) =>
     set((s) => {
       // Guard the wallet here too, not just in the prompt: one freeze per day,
-      // and never more days than the bank can pay for.
-      if (offer.days.length === 0 || offer.days.length > s.freezes) return {};
-      const next: Persisted = {
+      // and never more days than the bank and the potion charges can pay for.
+      const balance = freezeBalance(gamifySnapshot(s), useGacha.getState().draws);
+      if (offer.days.length === 0 || offer.days.length > balance) return {};
+      const spent: Persisted = {
         ...gamifySnapshot(s),
-        freezes: s.freezes - offer.days.length,
-        // Stamp the spend, so a merge with a copy that never saw it does not put
-        // the freezes back (see mergeWallet).
+        // Stamp the spend for builds that read the stamp (see freezesSpentAt).
         freezesSpentAt: new Date().toISOString(),
+        // The spend IS the days: the fold reads them and the bank follows.
         frozenDays: [...offer.days, ...s.frozenDays].slice(0, MAX_FROZEN_DAYS),
         bestStreak: Math.max(s.bestStreak, offer.streak),
         // A restore answers the standing question, so any old refusal is spent.
         declinedRestore: "",
       };
+      const next: Persisted = { ...spent, freezes: foldFreezes(spent).bank };
       save(next);
       return {
         ...next,
@@ -993,13 +1121,16 @@ export function useGamificationEngine(): void {
  * sign-out purged the wallet is not the account's until usePracticeSync's pull
  * lands: the engine's first sync grants the month's freeze to the empty copy, and
  * the runs history took in from a claimed bucket are enough for a streak to read
- * as broken. A restore paid from that one freeze stamps this copy as the one that
- * spent last, and the pull then reads its post-spend zero as the account's balance
- * (mergeWallet) — the account's whole bank gone, whichever device asks. So there
- * is no offer while the copy is still a fragment; once the pull lands the offer is
- * measured on the account's history and paid from the account's wallet. The
- * prompt belongs to arriving anyway (StreakRestorePrompt), and arriving in an
- * account is the moment its backup is here.
+ * as broken — a streak measured on a fragment, when the account's history may
+ * show it never broke at all, or broke a week earlier and further than the
+ * fragment's one freeze could buy. So there is no offer while the copy is still
+ * a fragment; once the pull lands the offer is measured on the account's history
+ * and paid from the account's wallet. (A spend made on the fragment would fold
+ * honestly — the wallet is a fold over sets now, and a day protected is one day
+ * off the account's bank wherever it was bought — but it would be a spend the
+ * player was never in a position to judge.) The prompt belongs to arriving
+ * anyway (StreakRestorePrompt), and arriving in an account is the moment its
+ * backup is here.
  */
 export function standingRestoreOffer(
   runs: PracticeRun[],
@@ -1014,10 +1145,27 @@ export function standingRestoreOffer(
   return offer && offer.anchor !== declined ? offer : null;
 }
 
+/**
+ * Rest days on hand, as every screen that shows them reads them: the grant
+ * bank plus the rest charges the draw log still holds (freezeBalance). The
+ * store's `freezes` is the bank alone — see its comment for why.
+ */
+export function useFreezeBalance(): number {
+  const carry = useGamification((s) => s.freezeCarry);
+  const since = useGamification((s) => s.freezeSince);
+  const months = useGamification((s) => s.freezeMonths);
+  const frozenDays = useGamification((s) => s.frozenDays);
+  const draws = useGacha((s) => s.draws);
+  return freezeBalance(
+    { ...emptyPersisted(), freezeCarry: carry, freezeSince: since, freezeMonths: months, frozenDays },
+    draws,
+  );
+}
+
 /** Reactive form of standingRestoreOffer, over the live stores. */
 export function useStreakRestoreOffer(): RestoreOffer | null {
   const runs = useHistory((s) => s.runs);
-  const freezes = useGamification((s) => s.freezes);
+  const freezes = useFreezeBalance();
   const frozenDays = useGamification((s) => s.frozenDays);
   const declined = useGamification((s) => s.declinedRestore);
   const landed = useLocalStateComplete(useCommunityAuth((s) => s.token));

@@ -28,14 +28,14 @@
  * it for whatever streak breaks next.
  */
 import { useEffect, useState } from "react";
-import { useGamification, useStreakRestoreOffer } from "../state/useGamification.ts";
+import { useFreezeBalance, useGamification, useStreakRestoreOffer } from "../state/useGamification.ts";
 import { useHomeShowing } from "../state/useHomeShowing.ts";
 import { Mascot } from "./widgets.tsx";
 
 export function StreakRestorePrompt() {
   const offer = useStreakRestoreOffer();
   const onHome = useHomeShowing((s) => s.showing);
-  const freezes = useGamification((s) => s.freezes);
+  const freezes = useFreezeBalance();
   const restore = useGamification((s) => s.restoreStreak);
   const decline = useGamification((s) => s.declineRestore);
   const [open, setOpen] = useState(false);
