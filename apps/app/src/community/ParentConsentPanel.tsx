@@ -15,6 +15,7 @@ import { useState, type FormEvent } from "react";
 import { community, type Profile } from "../api/community.ts";
 import { useTf } from "../i18n.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
+import { FormError } from "../ui/FormError.tsx";
 import { codeReady, consentPanelState, looksLikeEmail } from "./parentConsent.ts";
 
 export function ParentConsentPanel({ token, user }: { token: string; user: Profile }) {
@@ -168,7 +169,7 @@ export function ParentConsentPanel({ token, user }: { token: string; user: Profi
           </details>
         </>
       )}
-      {error && <p className="form-error">{error}</p>}
+      {error && <FormError>{error}</FormError>}
     </div>
   );
 }
