@@ -1436,7 +1436,13 @@ input[type="file"]::file-selector-button {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
 }
 
-/* Segmented buttons */
+/* Segmented buttons. Two spellings of the item: `.segment` / `.segment-active`
+   is the hand-written strip, `.segmented-item` / `.is-selected` is what the
+   shared control (ui/Segmented.tsx) emits — one keyboard pattern for every
+   site, and this is the seam that lets the sites move over one at a time with
+   the screen not changing. The new spelling is scoped under `.segmented` so
+   the same control dressed as a parts grid or an art rail gets none of the
+   pill. */
 .segmented {
   display: flex;
   gap: 4px;
@@ -1445,7 +1451,8 @@ input[type="file"]::file-selector-button {
   border-radius: var(--shape-full);
 }
 
-.segment {
+.segment,
+.segmented > .segmented-item {
   flex: 1;
   min-height: 38px;
   padding: 8px 12px;
@@ -1459,9 +1466,17 @@ input[type="file"]::file-selector-button {
   transition: background 180ms var(--emph), color 180ms;
 }
 
-.segment-active {
+.segment-active,
+.segmented > .segmented-item.is-selected {
   background: var(--md-primary);
   color: var(--md-on-primary);
+}
+/* The compact cut — what `.acct-sub` did by hand; the control asks for it with
+   size="sm". */
+.segmented.is-sm > .segmented-item {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 0.8rem;
 }
 
 /* Settings → Appearance → UI style: the skin picker.
@@ -6833,7 +6848,8 @@ html:not(.dark) .app-shell.shell-account .panel {
 .acct-sub {
   margin-top: 12px;
 }
-.acct-sub .segment {
+.acct-sub .segment,
+.acct-sub .segmented-item {
   min-height: 34px;
   padding: 6px 10px;
   font-size: 0.8rem;
@@ -14449,7 +14465,8 @@ body.lib-dragging .lib-face {
   flex-wrap: wrap;
   border-radius: var(--shape-l);
 }
-.segmented.is-wrap .segment {
+.segmented.is-wrap .segment,
+.segmented.is-wrap .segmented-item {
   flex: 1 1 auto;
   min-width: 88px;
 }
