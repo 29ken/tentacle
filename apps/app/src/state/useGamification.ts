@@ -86,7 +86,19 @@ const RUN_WINDOW = MAX_RUNS / 2;
  */
 const MAX_FREEZES = 3;
 const MONTHLY_FREEZE = 1; // free freezes granted each new month
-const MAX_FROZEN_DAYS = 60; // bounded history of protected days
+/**
+ * The protected days kept, newest first. The list is what the fold replays for
+ * the year behind it and what a merge reads to tell a spend the other copy saw
+ * from one it did not (unseenBy), so this is the most rest days the wallet can
+ * account for in a year: twelve grants and sixteen Anchors. Past it the oldest
+ * spend falls off the list and the fold stops charging for it — a refund, once,
+ * to a player who has bought more than sixty rest days in twelve months. That
+ * is a bound accepted rather than a roll: folding a day that falls off into
+ * the carry would move the carry's day up to it, and the other copy's record
+ * of that same day would then read as unseen and be charged a second time, on
+ * every merge, to the same player.
+ */
+const MAX_FROZEN_DAYS = 60;
 
 export interface Celebration {
   kind: "quest" | "badge" | "streak" | "level";
