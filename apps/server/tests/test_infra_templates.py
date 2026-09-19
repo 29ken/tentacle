@@ -190,6 +190,64 @@ def test_the_database_access_range_is_required_and_says_so():
         )
 
 
+DEPLOY_MD = INFRA.parents[1] / "apps" / "server" / "DEPLOY.md"
+
+
+def _documented_stack_deploys(doc: str) -> list[tuple[str, str]]:
+    """(template name, command) for every `aws cloudformation deploy` inside a fenced
+    block of the runbook, with backslash continuations joined and trailing `# …`
+    comments dropped, so an override on a later line counts and a comment does not."""
+    commands, joined, fenced = [], "", False
+    for raw in doc.splitlines():
+        if raw.strip().startswith("```"):
+            fenced = not fenced
+            continue
+        if not fenced:
+            continue
+        line = re.sub(r"\s+#.*$", "", raw.rstrip())
+        if line.endswith("\\"):
+            joined += line[:-1] + " "
+            continue
+        joined += line
+        m = re.search(r"aws cloudformation deploy\b.*--template-file infra/aws/([\w-]+)\.yaml", joined)
+        if m:
+            commands.append((m.group(1), joined))
+        joined = ""
+    return commands
+
+
+def test_the_documented_fresh_database_deploy_names_every_required_parameter():
+    """DEPLOY.md shows the command for a fresh deploy of a database stack because
+    AllowedCidr lost its Default and a routine update no longer teaches anyone what a
+    first deploy needs. The example then passed AllowedCidr alone — but VpcId and
+    SubnetIds have no Default either, so pasted as written it stopped on a
+    required-parameter error, which is exactly the surprise the paragraph exists to
+    prevent. The template says which parameters a fresh deploy must supply; the runbook
+    has to name each of them, and a subnet list has to be a list (the subnet group
+    needs two AZs), which in `Key=Value` override syntax is a comma with no space."""
+    deploys = [(n, c) for n, c in _documented_stack_deploys(DEPLOY_MD.read_text())
+               if n.startswith("db")]
+    assert deploys, "DEPLOY.md no longer shows a database stack deploy — retire this test"
+    for name, command in deploys:
+        params = _template(name)["Parameters"]
+        required = sorted(p for p, spec in params.items() if "Default" not in spec)
+        overrides = re.search(r"--parameter-overrides\s+(.*)$", command)
+        assert overrides, f"the documented {name}.yaml deploy passes no parameters:\n  {command}"
+        given = dict(
+            item.split("=", 1) for item in overrides.group(1).split() if "=" in item
+        )
+        missing = [p for p in required if p not in given]
+        assert not missing, (
+            f"the documented {name}.yaml deploy omits {missing}, which have no Default — "
+            f"CloudFormation refuses the command as pasted:\n  {command}"
+        )
+        if "SubnetIds" in given:
+            assert "," in given["SubnetIds"], (
+                f"{name}.yaml needs at least two subnets; the example passes one: "
+                f"{given['SubnetIds']!r}"
+            )
+
+
 PUBLISH_CATALOG = INFRA.parents[1] / "apps" / "server" / "scripts" / "publish_catalog.sh"
 LIVE_CATALOG_KEY = "catalog/library_curated.db"
 
