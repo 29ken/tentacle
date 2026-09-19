@@ -17,13 +17,17 @@ Parameters:
     Description: At least two subnets in different AZs (default-VPC subnets).
   AllowedCidr:
     Type: String
-    Default: 116.67.189.108/32
     Description: >
-      The ONLY address allowed to reach Postgres (the developer's current IP).
-      Update when your IP changes; later, replace with the ECS service's
-      security group instead of an IP. Only has any effect while
-      PubliclyAccessible is true — with a private instance there is no route to
-      this address in the first place.
+      Required — your current IP, e.g. 203.0.113.7/32. The ONLY address allowed to
+      reach Postgres. Deliberately has no Default: a residential address committed
+      to the repo is one ISP lease renewal away from handing a stranger a path to
+      the database, and it is nobody's business but the deployer's. An existing
+      stack keeps the value it has (`aws cloudformation deploy` sends
+      UsePreviousValue for every parameter it is not given); a fresh deploy must
+      pass `--parameter-overrides AllowedCidr=...`. Update when your IP changes;
+      later, replace with the ECS service's security group instead of an IP. Only
+      has any effect while PubliclyAccessible is true — with a private instance
+      there is no route to this address in the first place.
   PubliclyAccessible:
     Type: String
     Default: 'false'

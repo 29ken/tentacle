@@ -1,0 +1,7 @@
+{
+  "name": "gl",
+  "version": "9.0.0-tentacle-stub",
+  "description": "Empty stand-in for the headless-gl native module opensheetmusicdisplay lists as optional. See index.js for why.",
+  "license": "MIT",
+  "main": "index.js"
+}

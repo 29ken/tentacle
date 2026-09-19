@@ -21,7 +21,8 @@ Runs **on-device** (never touches the backend):
 
 - the **tuner** and raw **pitch detection** (`pitch/` — pitchy MPM + an owned YIN
   octave veto in `pitch/yin.ts`; the GPL YIN package it replaced is out of the
-  lockfile, and `apps/server/tests/test_licenses.py` keeps copyleft out),
+  lockfile, and `apps/server/tests/test_licenses.py` holds every shipped package to
+  a licence allow-list),
 - the **metronome** and **practice drills**,
 - the **real-time intonation/rhythm grading** during play-along (`live/`,
   `scoring/`) — the green/yellow/red the player sees moment-to-moment.

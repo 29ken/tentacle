@@ -42,6 +42,30 @@ your merged code  ── deploy.sh ─▶   ECR   ──▶   ECS Fargate SPOT t
   `cdn.jointentacle.com`), `cert` (wildcard ACM), `db` (Aurora), `ecr` (registry),
   `ecs` (Fargate Spot task + tunnel). Change infra by editing those and running
   `aws cloudformation deploy`.
+- **`AllowedCidr` has no default** in `db.yaml` and `db-analytics.yaml` — it is the one
+  address allowed to reach Postgres while the instance is public, and a home IP does
+  not belong in the repo. An existing stack keeps the value it has (`deploy` sends
+  UsePreviousValue for any parameter you do not name), so routine updates need nothing.
+  A **fresh** deploy of either stack must pass it — and `VpcId` and `SubnetIds`, which
+  have no default either: the account's default VPC and at least two of its subnets in
+  different AZs. Every stack in this account sits in that one VPC, so read the ids back
+  from a stack that already exists (`tentacle-ecs`, or `tentacle-db` when the fresh
+  stack is the analytics one) rather than asking EC2; the second command is for an
+  account with no stacks yet. `SubnetIds` is a list — comma-separated, no space.
+
+  ```bash
+  aws cloudformation describe-stacks --stack-name tentacle-ecs \
+    --query 'Stacks[0].Parameters[?ParameterKey==`VpcId` || ParameterKey==`SubnetIds`]'
+  aws ec2 describe-subnets --filters Name=default-for-az,Values=true \
+    --query 'Subnets[].[VpcId,SubnetId,AvailabilityZone]' --output text   # empty account
+  aws cloudformation deploy --template-file infra/aws/db.yaml --stack-name tentacle-db \
+    --parameter-overrides AllowedCidr=203.0.113.7/32 PubliclyAccessible=false \
+      VpcId=vpc-0123456789abcdef0 SubnetIds=subnet-0123456789abcdef0,subnet-0fedcba9876543210
+  ```
+
+  `AllowedCidr` is your own current IP. `db-analytics.yaml` takes the same three, plus
+  the `/tentacle/analytics-db-password` SecureString created beforehand (its header
+  says so).
 
 ## Deploy a code change
 

@@ -3,7 +3,7 @@
 <!--
   Apple Privacy Manifest. REVIEW BEFORE SUBMITTING: the collected-data types below
   must match your App Store Connect "App Privacy" answers exactly. Drop any you do
-  not actually collect and add any you do. Crash/Performance assume Sentry is on.
+  not actually collect and add any you do. Crash Data assumes Sentry is on.
   After adding this file, confirm it's a member of the App target in Xcode — the
   Xcode project is regenerated per clone (git-ignored, see CLAUDE.md), so target
   membership does NOT travel with the repo and has to be re-checked on any machine
@@ -68,19 +68,32 @@
       <array><string>NSPrivacyCollectedDataTypePurposeAnalytics</string></array>
     </dict>
     <dict>
+      <!-- The account's username (and the server-side account id it resolves to) —
+           chosen at sign-up, shown on the profile, the leaderboard and in a classroom
+           roster, and sent with every authenticated request. Apple's "User ID" type
+           covers exactly a screen name / account id; "Name" above is the real name from
+           the profile. Linked (it IS the account) and not used for tracking. -->
+      <key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypeUserID</string>
+      <key>NSPrivacyCollectedDataTypeLinked</key><true/>
+      <key>NSPrivacyCollectedDataTypeTracking</key><false/>
+      <key>NSPrivacyCollectedDataTypePurposes</key>
+      <array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
+    </dict>
+    <dict>
       <key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypeCrashData</string>
       <key>NSPrivacyCollectedDataTypeLinked</key><false/>
       <key>NSPrivacyCollectedDataTypeTracking</key><false/>
       <key>NSPrivacyCollectedDataTypePurposes</key>
       <array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
     </dict>
-    <dict>
-      <key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypePerformanceData</string>
-      <key>NSPrivacyCollectedDataTypeLinked</key><false/>
-      <key>NSPrivacyCollectedDataTypeTracking</key><false/>
-      <key>NSPrivacyCollectedDataTypePurposes</key>
-      <array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
-    </dict>
+    <!-- NSPrivacyCollectedDataTypePerformanceData is deliberately ABSENT. Sentry is
+         crash-only here: src/boot/sentry.ts sets tracesSampleRate to 0 and never
+         enables replay or profiling, so no launch-time, hang, or transaction data
+         leaves the device. If tracesSampleRate ever goes above 0 (or profiling /
+         replay is switched on) the Performance Data entry has to come back — linked
+         false, tracking false, purpose AppFunctionality — and the App Store Connect
+         answers with it. apps/server/tests/test_privacy_manifest.py holds the two in
+         step. -->
   </array>
   <key>NSPrivacyAccessedAPITypes</key>
   <array>

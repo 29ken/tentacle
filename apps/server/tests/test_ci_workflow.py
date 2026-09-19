@@ -114,7 +114,7 @@ def test_a_pr_to_prose_the_server_suite_asserts_on_runs_the_server_suite(tmp_pat
     """"Prose can't break a build" is true of the build and false of the suite: tests
     hold PENDING_DEPLOYS.md's counts to its checkboxes, README.md to the server it
     documents, .gitignore to the credential names it must refuse, the npm lockfile to a
-    copyleft gate, and the advisory gate to its own unit tests. A PR touching only one
+    licence allow-list, and the advisory gate to its own unit tests. A PR touching only one
     of those used to run no job at all and merge green (dependabot.yml alone did, in
     #986); the failure then surfaced on the next unrelated server PR, whose author
     debugged the wrong change. The lockfile is the sharpest case: the only PR shape
@@ -290,11 +290,36 @@ def test_the_node_check_refuses_a_version_below_the_declared_floor(tmp_path):
     assert "setup.sh" in below.stdout, below.stdout
 
 
+def _node_range_admits(version: tuple[int, int], engines: str) -> bool:
+    """Does an npm `engines.node` range accept `version`?
+
+    The ranges in this lock are `||`-alternations of `^x.y.z` and `>=x.y.z`, so that
+    is all this reads — any other shape fails loudly rather than being guessed at.
+    The first version of the floor test took the LOWEST number in the range and
+    compared against that, which is wrong for exactly the range eslint 10 ships:
+    `^20.19.0 || ^22.13.0 || >=24` admits 20.19 and 22.13 but not 22.12, which sits
+    in the gap between the two carets — and a declared floor of 22.12 passed."""
+    for alt in engines.split("||"):
+        m = re.fullmatch(r"\s*(\^|>=)(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*", alt)
+        assert m, f"unrecognised engines.node clause {alt!r} in {engines!r} — teach this test the shape"
+        op, major, minor = m.group(1), int(m.group(2)), int(m.group(3) or 0)
+        if op == "^" and version[0] == major and version >= (major, minor):
+            return True
+        if op == ">=" and version >= (major, minor):
+            return True
+    return False
+
+
 def test_the_declared_node_floor_is_one_the_toolchain_actually_supports():
     """package.json said `>=20` while the lock's vitest and @capacitor/cli declare Node
     22 floors: the number a newcomer reads is the one the test runner refuses. npm
     does not enforce engines, so nothing but this notices. The floor is derived from
-    the lock — a devDependency raising its own moves this without an edit here."""
+    the lock — a devDependency raising its own moves this without an edit here.
+
+    eslint joined the list with its move to 10, whose 22 line starts at 22.13 while
+    the floor here said 22.12: the linter is a CI step like the other two, and a
+    newcomer on the version package.json promised would have been on one the
+    linter's own engines field excludes."""
     import json
 
     root = json.loads((REPO / "package.json").read_text())
@@ -303,13 +328,64 @@ def test_the_declared_node_floor_is_one_the_toolchain_actually_supports():
     floor = (int(declared.group(1)), int(declared.group(2) or 0))
 
     lock = json.loads((REPO / "package-lock.json").read_text())
-    for name in ("node_modules/vitest", "node_modules/@capacitor/cli"):
-        engines = lock["packages"][name].get("engines", {}).get("node", "")
-        lowest = min(
-            (int(a), int(b or 0))
-            for a, b in re.findall(r"(\d+)(?:\.(\d+)(?:\.\d+)?)?", engines)
+    for name in ("node_modules/vitest", "node_modules/@capacitor/cli", "node_modules/eslint"):
+        engines = lock["packages"][name]["engines"]["node"]
+        assert _node_range_admits(floor, engines), (
+            f"{name} needs Node {engines}; package.json promises {floor[0]}.{floor[1]}"
         )
-        assert floor >= lowest, f"{name} needs Node {engines}; package.json promises {floor}"
+
+
+def test_the_engines_reader_understands_carets_and_floors():
+    cases = [
+        ((22, 12), "^20.19.0 || ^22.13.0 || >=24", False),  # the gap the min() check missed
+        ((22, 13), "^20.19.0 || ^22.13.0 || >=24", True),
+        ((20, 19), "^20.19.0 || ^22.13.0 || >=24", True),
+        ((21, 0), "^20.19.0 || ^22.13.0 || >=24", False),
+        ((26, 0), "^20.19.0 || ^22.13.0 || >=24", True),
+        ((22, 12), "^22.12.0 || ^24.0.0 || >=26.0.0", True),
+        ((22, 0), ">=22.0.0", True),
+        ((21, 9), ">=22.0.0", False),
+    ]
+    for version, engines, admitted in cases:
+        assert _node_range_admits(version, engines) is admitted, (version, engines)
+
+
+def test_the_notation_library_s_native_webgl_backend_stays_stubbed():
+    """opensheetmusicdisplay lists `gl` (headless-gl, a compiled WebGL binding) as an
+    optional dependency for a server-side canvas backend this app never uses. Left
+    alone it brought node-gyp and a prebuilt binary into the lock and ran an install
+    script on every `npm ci` — on the self-hosted runner, as the account that owns
+    the machine, for code the build never loads. The root package.json overrides it
+    with infra/npm-stubs/gl. An OSMD bump that drops the override (or a stub that
+    grows an install script) puts the native module straight back, so this reads the
+    lock rather than package.json: the lock is what `npm ci` obeys."""
+    import json
+
+    lock = json.loads((REPO / "package-lock.json").read_text())["packages"]
+    root = json.loads((REPO / "package.json").read_text())
+    assert "gl" in root.get("overrides", {}).get("opensheetmusicdisplay", {}), (
+        "package.json no longer overrides opensheetmusicdisplay's `gl`"
+    )
+
+    stub = lock.get("infra/npm-stubs/gl")
+    assert stub, "the lock has no infra/npm-stubs/gl entry — the override was added without an npm install"
+    assert not stub.get("hasInstallScript"), stub
+    assert stub.get("license"), "the stub must declare a licence the allow-list accepts"
+
+    resolved = [
+        (path, meta) for path, meta in lock.items()
+        if path.endswith("node_modules/gl")
+    ]
+    assert resolved, "no `gl` in the lock at all — did OSMD drop the optional dependency?"
+    for path, meta in resolved:
+        assert meta.get("link") and meta.get("resolved") == "infra/npm-stubs/gl", (
+            f"{path} resolves to something other than the stub: {meta}"
+        )
+        assert "hasInstallScript" not in meta, path
+    for name in ("node-gyp", "prebuild-install", "nan", "bindings"):
+        assert f"node_modules/{name}" not in lock, (
+            f"{name} is back in the lock — the real `gl` (or another native module) got in"
+        )
 
 
 def test_the_advisory_job_takes_node_from_the_runner_not_a_named_keg():

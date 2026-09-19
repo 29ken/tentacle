@@ -15,6 +15,7 @@ sugar for — `!Ref X` becomes {"Ref": "X"} — which is also easier to assert a
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import yaml
@@ -136,6 +137,162 @@ def test_the_api_can_take_its_database_group_from_the_stack_that_owns_it():
 
     group = ecs["Resources"]["DbIngressFromTask"]["Properties"]["GroupId"]
     assert "Fn::ImportValue" in json.dumps(group), "the id can only be pasted in"
+
+
+_IPV4 = re.compile(r"^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:/(\d{1,2}))?\s*$")
+
+
+def _is_a_real_host_address(value) -> bool:
+    """An IPv4 literal that names a specific machine on the internet — as opposed to
+    the RFC 5737 documentation blocks (203.0.113.0/24, 198.51.100.0/24, 192.0.2.0/24),
+    which exist so an example can be written down without pointing at anyone."""
+    m = _IPV4.match(str(value))
+    if not m:
+        return False
+    a, b, c, _d, bits = m.groups()
+    a, b, c = int(a), int(b), int(c)
+    documentation = (a, b, c) in ((203, 0, 113), (198, 51, 100), (192, 0, 2))
+    return not documentation and (bits is None or int(bits) > 8)
+
+
+def test_no_template_ships_a_host_address_as_a_parameter_default():
+    """Both database templates used to default AllowedCidr to the developer's home
+    address. A default is a value the repository asserts on every fresh deploy, and a
+    residential IP is not a property of the infrastructure: the lease moves, the next
+    holder of the address has a rule in a production security group with their name
+    on it, and the address itself is personal data sitting in a public-ish tree. The
+    deployer supplies it, every time, and an existing stack keeps whatever it has
+    (`aws cloudformation deploy` sends UsePreviousValue for a parameter it is not
+    given). Examples in descriptions use the documentation ranges, which this test
+    lets through on purpose."""
+    offenders = []
+    for path in sorted(INFRA.glob("*.yaml")):
+        template = yaml.load(path.read_text(), Loader=_CfnLoader)
+        for name, param in template.get("Parameters", {}).items():
+            if "Default" in param and _is_a_real_host_address(param["Default"]):
+                offenders.append(f"{path.name}: {name} = {param['Default']}")
+    assert not offenders, (
+        "parameter default(s) naming a specific host — drop the Default and pass the "
+        "value at deploy time:\n  " + "\n  ".join(offenders)
+    )
+
+
+def test_the_database_access_range_is_required_and_says_so():
+    """The parameter with no default has to tell the deployer that, or the first fresh
+    deploy fails on a required-parameter error with no hint that this is deliberate."""
+    for name in ("db", "db-analytics"):
+        param = _template(name)["Parameters"]["AllowedCidr"]
+        assert "Default" not in param, f"{name}.yaml: AllowedCidr has a Default again"
+        description = param["Description"]
+        assert "Required" in description and "AllowedCidr=" in description, (
+            f"{name}.yaml: AllowedCidr's description does not say it is required and how "
+            "to pass it"
+        )
+
+
+DEPLOY_MD = INFRA.parents[1] / "apps" / "server" / "DEPLOY.md"
+
+
+def _documented_stack_deploys(doc: str) -> list[tuple[str, str]]:
+    """(template name, command) for every `aws cloudformation deploy` inside a fenced
+    block of the runbook, with backslash continuations joined and trailing `# …`
+    comments dropped, so an override on a later line counts and a comment does not."""
+    commands, joined, fenced = [], "", False
+    for raw in doc.splitlines():
+        if raw.strip().startswith("```"):
+            fenced = not fenced
+            continue
+        if not fenced:
+            continue
+        line = re.sub(r"\s+#.*$", "", raw.rstrip())
+        if line.endswith("\\"):
+            joined += line[:-1] + " "
+            continue
+        joined += line
+        m = re.search(r"aws cloudformation deploy\b.*--template-file infra/aws/([\w-]+)\.yaml", joined)
+        if m:
+            commands.append((m.group(1), joined))
+        joined = ""
+    return commands
+
+
+def test_the_documented_fresh_database_deploy_names_every_required_parameter():
+    """DEPLOY.md shows the command for a fresh deploy of a database stack because
+    AllowedCidr lost its Default and a routine update no longer teaches anyone what a
+    first deploy needs. The example then passed AllowedCidr alone — but VpcId and
+    SubnetIds have no Default either, so pasted as written it stopped on a
+    required-parameter error, which is exactly the surprise the paragraph exists to
+    prevent. The template says which parameters a fresh deploy must supply; the runbook
+    has to name each of them, and a subnet list has to be a list (the subnet group
+    needs two AZs), which in `Key=Value` override syntax is a comma with no space."""
+    deploys = [(n, c) for n, c in _documented_stack_deploys(DEPLOY_MD.read_text())
+               if n.startswith("db")]
+    assert deploys, "DEPLOY.md no longer shows a database stack deploy — retire this test"
+    for name, command in deploys:
+        params = _template(name)["Parameters"]
+        required = sorted(p for p, spec in params.items() if "Default" not in spec)
+        overrides = re.search(r"--parameter-overrides\s+(.*)$", command)
+        assert overrides, f"the documented {name}.yaml deploy passes no parameters:\n  {command}"
+        given = dict(
+            item.split("=", 1) for item in overrides.group(1).split() if "=" in item
+        )
+        missing = [p for p in required if p not in given]
+        assert not missing, (
+            f"the documented {name}.yaml deploy omits {missing}, which have no Default — "
+            f"CloudFormation refuses the command as pasted:\n  {command}"
+        )
+        if "SubnetIds" in given:
+            assert "," in given["SubnetIds"], (
+                f"{name}.yaml needs at least two subnets; the example passes one: "
+                f"{given['SubnetIds']!r}"
+            )
+
+
+PUBLISH_CATALOG = INFRA.parents[1] / "apps" / "server" / "scripts" / "publish_catalog.sh"
+LIVE_CATALOG_KEY = "catalog/library_curated.db"
+
+
+def _catalog_expiry_rule() -> dict:
+    bucket = _template("storage")["Resources"]["ScoresBucket"]["Properties"]
+    rules = bucket.get("LifecycleConfiguration", {}).get("Rules", [])
+    matching = [r for r in rules if r.get("Id") == "expire-catalog-versions"]
+    assert matching, "storage.yaml has no expire-catalog-versions lifecycle rule on ScoresBucket"
+    return matching[0]
+
+
+def test_old_catalog_copies_expire_and_the_live_one_never_does():
+    """publish_catalog.sh keeps a by-content copy of every catalog it publishes, and
+    nothing removed them: one more ~5 MB object per publish, for ever. The rule that
+    expires them is keyed on a prefix, and the prefix is the whole safety argument —
+    the live key deploy.sh fetches must sit outside it, or the first month of the rule
+    deletes the catalog every deploy carries. So the test does not just check the rule
+    exists: it checks the live key is not under the prefix, and that the script writes
+    its copies under it (a copy written anywhere else is one that never expires)."""
+    rule = _catalog_expiry_rule()
+    assert rule["Status"] == "Enabled"
+    assert rule["ExpirationInDays"] == 30, rule
+    prefix = rule["Prefix"]
+    assert prefix.endswith("/") and prefix.startswith("catalog/"), prefix
+    assert not LIVE_CATALOG_KEY.startswith(prefix), (
+        f"the lifecycle prefix {prefix!r} covers the live catalog {LIVE_CATALOG_KEY!r} — "
+        "the rule would delete the object deploy.sh fetches"
+    )
+
+    script = PUBLISH_CATALOG.read_text()
+    copies = [
+        line for line in script.splitlines()
+        if line.startswith("aws s3 cp") and "$SHA" in line
+    ]
+    assert copies, "publish_catalog.sh no longer keeps a by-content copy — retire this test"
+    # `${DEST%/*}` is the live key's directory, i.e. `catalog`; the copy has to land
+    # under `${DEST%/*}/<the rest of the prefix>` for the rule to see it.
+    tail = prefix[len("catalog/"):]
+    for line in copies:
+        assert f'"${{DEST%/*}}/{tail}' in line, (
+            f"a catalog copy is written outside the expiring prefix {prefix!r}:\n  {line}"
+        )
+    live = [line for line in script.splitlines() if line.startswith("aws s3 cp") and '"$DEST"' in line]
+    assert live, "publish_catalog.sh no longer writes the live key deploy.sh fetches"
 
 
 def test_the_registry_keeps_a_build_to_roll_back_to():

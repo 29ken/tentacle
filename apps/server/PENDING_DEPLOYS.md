@@ -89,6 +89,40 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **OSMD's optional native `gl` module is an empty stub — NO DEPLOY NEEDED.** Client
+      tooling: the root `package.json` overrides `opensheetmusicdisplay`'s `gl` with
+      `infra/npm-stubs/gl`, so `npm ci` no longer runs headless-gl's node-gyp install
+      script on the runner for a backend the app never loads; `tests/test_ci_workflow.py`
+      holds the lock to it. **Verify:** nothing to run.
+- [ ] **Old catalog copies expire after 30 days — STACK `tentacle-storage`
+      (`infra/aws/storage.yaml`) + the publish script.** `publish_catalog.sh` now keeps its
+      by-content copy under `catalog/versions/` and a lifecycle rule on the scores bucket
+      expires that prefix after 30 days; the live `catalog/library_curated.db` sits outside
+      it and never expires. The bucket being world-readable through the CDN is accepted
+      and written into the template: the catalog is public-domain metadata. Copies
+      published before this sit at the old `catalog/library_curated.<sha>.db` shape,
+      which no rule covers — `aws s3 mv` them under `catalog/versions/` (or delete them)
+      by hand once. No image, no migration. **Verify:** `aws s3api
+      get-bucket-lifecycle-configuration --bucket jointentacle-scores` shows
+      `expire-catalog-versions` on prefix `catalog/versions/`, 30 days, Enabled; and
+      `aws s3 ls s3://jointentacle-scores/catalog/` still lists `library_curated.db`.
+- [x] **`AllowedCidr` has no default in the two DB templates — NO DEPLOY NEEDED.** No
+      stack action for existing stacks: `aws cloudformation deploy` sends UsePreviousValue
+      for a parameter it is not given, so `tentacle-db` keeps the /32 it has. A FRESH deploy
+      of `db.yaml` or `db-analytics.yaml` must now pass `--parameter-overrides
+      AllowedCidr=<your ip>/32` (DEPLOY.md shows it). **Verify:** `aws cloudformation
+      describe-stacks --stack-name tentacle-db --query 'Stacks[0].Parameters'` still
+      lists the AllowedCidr value after the next update of that stack.
+- [x] **The iOS privacy manifest is held to the code — NO DEPLOY NEEDED.** Native
+      source + a test: `PrivacyInfo.xcprivacy` drops Performance Data (Sentry tracing is
+      off) and declares the username as a linked User ID; `tests/test_privacy_manifest.py`
+      parses the three manifests and fails if either fact drifts. Nothing server-side.
+      **Verify:** nothing to run.
+- [x] **The licence gate is an allow-list — NO DEPLOY NEEDED.** CI only:
+      `tests/test_licenses.py` used to refuse copyleft families by regex and pass
+      everything else, so `UNLICENSED`, `SEE LICENSE IN …` and any id it had not heard
+      of went through; every shipped package must now carry an SPDX id from `ALLOWED`
+      (any `OR` arm; every `AND` arm). **Verify:** nothing to run.
 - [ ] **A lesson upload that lands off `api.gladia.io` fails before transcription — IMAGE
       (branch `studio`).** The Gladia client now requires the `/upload` reply's `audio_url`
       host to be in `transcribe.PROVIDER_HOSTS` before the (billed) transcription request;

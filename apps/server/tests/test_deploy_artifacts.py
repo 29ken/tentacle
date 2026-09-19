@@ -12,6 +12,7 @@ logic would keep passing after the real one regressed.
 from __future__ import annotations
 
 import fnmatch
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -732,7 +733,9 @@ def test_the_publish_script_refuses_an_empty_or_unreadable_catalog(tmp_path):
     assert out.returncode == 0, out.stdout + out.stderr
     log = (box / "aws.log").read_text()
     assert "s3 cp" in log and "catalog/library_curated.db" in log, log
-    assert "library_curated." in log and ".db" in log, "the by-content copy"
+    # The by-content copy lands under the prefix storage.yaml's lifecycle rule expires
+    # — and only there, or it is a copy that never expires.
+    assert re.search(r"s3 cp \S+ s3://\S+/catalog/versions/library_curated\.[0-9a-f]{12}\.db", log), log
 
 
 def test_the_health_check_start_period_outlasts_a_cold_boot():

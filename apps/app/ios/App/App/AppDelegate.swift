@@ -1,6 +1,7 @@
 import UIKit
 import AVFoundation
 import Capacitor
+import Security
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -8,6 +9,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     private var volumeObservation: NSKeyValueObservation?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        // First, before the storyboard builds the WebView that reads the sign-in token.
+        Self.forgetKeychainOnFreshInstall()
         configureAudioSession()
         // WKWebView's getUserMedia (tuner / latency calibration / grading) quietly
         // re-points the play-and-record session at the built-in receiver (earpiece)
@@ -40,6 +43,126 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             self, selector: #selector(handleDidBecomeActive),
             name: UIApplication.didBecomeActiveNotification, object: nil)
         return true
+    }
+
+    // MARK: Reinstall = signed out
+
+    /// UserDefaults key meaning "this install has launched at least once". It lives in
+    /// the app container, so deleting the app deletes it — which is the whole point.
+    static let installedMarkerKey = "tentacle.installed"
+
+    /// UserDefaults key meaning "this install was found fresh and still owes the
+    /// Keychain wipe". Written before the first attempt, cleared with the marker once
+    /// the wipe has gone through. It exists because the on-disk check below is only
+    /// good for one launch: the moment the WebView boots it writes to the container,
+    /// so a later launch could no longer tell this install from an update and would
+    /// keep the very items the failed attempt was meant to remove.
+    static let keychainWipeOwedKey = "tentacle.keychainWipeOwed"
+
+    /// iOS keeps an app's Keychain items when the app is deleted and hands them to the
+    /// next install of the same bundle id. For a banking app that is a feature. Here it
+    /// means the next person to install Tentacle on a family or classroom iPad opens it
+    /// signed in as the last student: the bearer token outlives its owner, and nothing
+    /// the JS side could check lives outside the container that was just deleted, so
+    /// the JS side cannot tell a reinstall from an ordinary launch.
+    ///
+    /// The decision is therefore made here, natively, before the WebView boots. The
+    /// marker above is absent in exactly two situations:
+    ///
+    ///   - a fresh install or a REINSTALL: the container is new, so nothing the app ever
+    ///     wrote is on disk — Documents (the Filesystem plugin's Directory.Data), the
+    ///     WebView's own store under Library/WebKit, Library/NoCloud — and any Keychain
+    ///     item present belongs to whoever had this bundle id on this device before.
+    ///     Delete them all, then set the marker.
+    ///   - an UPDATE from a build that predates the marker: the container survived the
+    ///     update, so the app's data is right there. Set the marker; keep everything.
+    ///
+    /// The on-disk check is what tells them apart. Its one gap: a pre-marker build that
+    /// was installed but never launched has no data either and reads as a reinstall —
+    /// harmless, a build that never ran never signed anyone in. An offloaded app keeps
+    /// its container and reads as an update, as it should; an iCloud restore brings
+    /// Library/Preferences back with the rest, so the marker returns with the data and
+    /// the restored person stays signed in, as a restore should.
+    ///
+    /// The marker is set only once the wipe has actually gone through. SecItemDelete
+    /// can fail for reasons that pass — errSecInteractionNotAllowed when the launch
+    /// happens before the device's first unlock, the occasional errSecMissingEntitlement
+    /// right after an install — and the wipe is one-shot: a marker written over a
+    /// failure would leave the previous owner's token in place for good. A failed
+    /// attempt leaves the marker absent and the owed flag set, so the next launch
+    /// retries the wipe without consulting the disk again.
+    private static func forgetKeychainOnFreshInstall() {
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: installedMarkerKey) { return }
+        if defaults.bool(forKey: keychainWipeOwedKey) {
+            NSLog("Keychain wipe still owed from an earlier launch: retrying")
+        } else if appDataIsOnDisk() {
+            NSLog("install marker absent but app data on disk: an update, keeping the Keychain")
+            defaults.set(true, forKey: installedMarkerKey)
+            return
+        } else {
+            NSLog("install marker absent and no app data on disk: a fresh install, clearing the Keychain")
+            defaults.set(true, forKey: keychainWipeOwedKey)
+        }
+        guard deleteEveryKeychainItem() else {
+            NSLog("Keychain wipe incomplete: leaving the install marker unset so the next launch retries")
+            return
+        }
+        defaults.removeObject(forKey: keychainWipeOwedKey)
+        defaults.set(true, forKey: installedMarkerKey)
+    }
+
+    /// Has any build of this app written to this container? iOS creates some of these
+    /// directories empty in a brand-new container, so existence proves nothing and
+    /// only a non-empty one counts. Library/Caches is left out on purpose: iOS may
+    /// purge it under pressure, so its absence would not mean a fresh install.
+    static func appDataIsOnDisk(in home: URL = URL(fileURLWithPath: NSHomeDirectory())) -> Bool {
+        let library = home.appendingPathComponent("Library")
+        let placesOnlyTheAppWrites = [
+            home.appendingPathComponent("Documents"),              // Filesystem plugin: Directory.Data / Documents
+            library.appendingPathComponent("NoCloud"),             // Filesystem plugin: Directory.LibraryNoCloud
+            library.appendingPathComponent("WebKit"),              // WKWebView: localStorage, IndexedDB, its caches
+            library.appendingPathComponent("Application Support"),
+            library.appendingPathComponent("Cookies"),
+        ]
+        return placesOnlyTheAppWrites.contains { dir in
+            guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return false }
+            return !entries.isEmpty
+        }
+    }
+
+    /// Every Keychain item this app can see is one it (or a previous install of it)
+    /// wrote: the app has no keychain-access-groups entitlement, so its default access
+    /// group is the only one a query reaches. That covers the sign-in token the
+    /// secure-storage plugin keeps (KeychainSwift: kSecClassGenericPassword, no service,
+    /// no prefix) and whatever the sign-in SDKs persist for themselves. All five item
+    /// classes are cleared so nothing is left for a future SDK to find either.
+    ///
+    /// Returns whether every class is now empty: each delete either succeeded or found
+    /// nothing. Every class is attempted even after one fails, so a retry has less to
+    /// do; any other status is logged with the class it came from and reported as a
+    /// failure, because a class the call could not reach may still hold the token.
+    private static func deleteEveryKeychainItem() -> Bool {
+        let classes: [CFString] = [
+            kSecClassGenericPassword, kSecClassInternetPassword,
+            kSecClassKey, kSecClassCertificate, kSecClassIdentity,
+        ]
+        var wiped = true
+        for itemClass in classes {
+            let query: [CFString: Any] = [
+                kSecClass: itemClass,
+                // The plugin can mark items as iCloud-synchronizable; a query that does
+                // not say "any" matches only the non-synchronizable ones and leaves the
+                // token behind.
+                kSecAttrSynchronizable: kSecAttrSynchronizableAny,
+            ]
+            let status = SecItemDelete(query as CFDictionary)
+            if status != errSecSuccess && status != errSecItemNotFound {
+                NSLog("Keychain wipe: SecItemDelete(\(itemClass)) returned \(status)")
+                wiped = false
+            }
+        }
+        return wiped
     }
 
     /// The app's record-capable session options: defaultToSpeaker keeps playback on
