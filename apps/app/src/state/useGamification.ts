@@ -331,41 +331,66 @@ function monthsBefore(now: Date, back: number): string {
 const MAX_FREEZE_MONTHS = 60;
 
 /**
+ * Days `other` protected on or before `p`'s carry that `p` never saw. They
+ * cannot be in `p`'s carry, so they are spends against it whatever their
+ * date: two devices both buying a streak back before either synced both pay,
+ * and a copy that never saw a spend cannot refund it by having drawn a newer
+ * grant.
+ */
+function unseenBy(p: Persisted, other: Persisted): number {
+  const seen = new Set(p.frozenDays);
+  return other.frozenDays.filter((d) => d <= p.freezeSince && !seen.has(d)).length;
+}
+
+/** `p`'s carry with `spends` it never saw taken out of it — out of the bank
+ *  while it lasts, then out of the charges, as the fold itself spends. */
+function chargeCarry(p: Persisted, spends: number): FreezeFold {
+  const bank = Math.max(0, Math.min(MAX_FREEZES, p.freezeCarry));
+  return { bank: Math.max(0, bank - spends), charged: Math.max(0, p.freezeCharged) + Math.max(0, spends - bank) };
+}
+
+/**
  * Reconcile the wallets of two copies, `late` being the one whose carry is
  * read as the starting point (the later `freezeSince`; mergePersisted picks it,
- * absorbPersisted tries both). The other copy's records union in on top — but
- * a day IT protected that the late copy never saw cannot be in the late
- * copy's carry, so it is charged as a spend whatever its date: two devices
- * both buying a streak back before either synced both pay, and a copy that
- * never saw a spend cannot refund it by having drawn a newer grant.
+ * absorbPersisted tries both). The other copy's records union in on top.
+ *
+ * The bank is the late carry's, charged with the early copy's unseen days
+ * (unseenBy): it is the copy that has folded the most, so it alone knows every
+ * grant behind its day, rolled months included. The charges are not its alone.
+ * A copy from a build before the fold carries a balance and a spend day and
+ * nothing else — its carry is potion-blind, every charge at zero — and when
+ * it is the later one (it spent last, in the window where the two builds
+ * share an account) reading its charges as the account's would refund every
+ * potion day this build had already consumed. So the early copy is folded
+ * forward to the same day with everything either copy recorded, and the
+ * charges are the larger of the two readings: a charge is a spend the grants
+ * could not cover, and no copy can un-charge one. The early reading can only
+ * be short of grants the late carry rolled away or an old build never
+ * recorded, which makes it charge too much rather than too little — a rest
+ * day short in a corner of the mixed-version window, never a refund.
+ *
+ * Two copies at the same day are two folds of the same records, and the
+ * larger bank is the fuller one (a copy that skipped a month is short a
+ * grant) — once each has been charged with the days the other saw and it did
+ * not, so that a copy short a spend cannot read as the fuller one.
  */
 function mergeWallet(late: Persisted, early: Persisted): FreezeCarry & Pick<Persisted, "freezes"> {
   const freezeSince = late.freezeSince;
-  const seen = new Set(late.frozenDays);
-  const unseen = early.frozenDays.filter((d) => d <= freezeSince && !seen.has(d)).length;
-  const same = late.freezeSince === early.freezeSince;
-  let bank = same ? Math.max(late.freezeCarry, early.freezeCarry) : late.freezeCarry;
-  let charged = same ? Math.max(late.freezeCharged, early.freezeCharged) : late.freezeCharged;
-  // The unseen days are spends like any other: out of the bank while it lasts,
-  // then out of the charges.
-  const overflow = Math.max(0, unseen - bank);
-  bank = Math.max(0, bank - unseen);
-  charged += overflow;
-  const month = freezeSince.slice(0, 7);
-  const freezeMonths = [...new Set([...late.freezeMonths, ...early.freezeMonths])]
-    .filter((m) => m > month)
-    .sort()
-    .slice(-MAX_FREEZE_MONTHS);
-  const merged: Persisted = {
-    ...late,
-    freezeCarry: bank,
-    freezeCharged: charged,
+  const frozenDays = [...new Set([...late.frozenDays, ...early.frozenDays])]
+    .sort((x, y) => (x < y ? 1 : -1))
+    .slice(0, MAX_FROZEN_DAYS);
+  const months = [...new Set([...late.freezeMonths, ...early.freezeMonths])].sort();
+  const fromLate = chargeCarry(late, unseenBy(late, early));
+  const start = chargeCarry(early, unseenBy(early, late));
+  const fromEarly = foldFreezes(
+    { ...early, freezeCarry: start.bank, freezeCharged: start.charged, freezeMonths: months, frozenDays },
     freezeSince,
-    freezeMonths,
-    frozenDays: [...new Set([...late.frozenDays, ...early.frozenDays])]
-      .sort((x, y) => (x < y ? 1 : -1))
-      .slice(0, MAX_FROZEN_DAYS),
-  };
+  );
+  const bank = late.freezeSince === early.freezeSince ? Math.max(fromLate.bank, fromEarly.bank) : fromLate.bank;
+  const charged = Math.max(fromLate.charged, fromEarly.charged);
+  const month = freezeSince.slice(0, 7);
+  const freezeMonths = months.filter((m) => m > month).slice(-MAX_FREEZE_MONTHS);
+  const merged: Persisted = { ...late, freezeCarry: bank, freezeCharged: charged, freezeSince, freezeMonths, frozenDays };
   return { freezeCarry: bank, freezeCharged: charged, freezeSince, freezeMonths, freezes: foldFreezes(merged).bank };
 }
 

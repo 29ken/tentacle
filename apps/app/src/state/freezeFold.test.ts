@@ -107,6 +107,51 @@ describe("rest potions and the freeze bank", () => {
   });
 });
 
+describe("an echo from a build without the fold", () => {
+  // This build, on the phone: September's grant and one of the Anchor's three
+  // charges spent on two rest days, two of the Anchor left. The carry rolled
+  // to a year back, as sync() leaves it.
+  const device = wallet({ freezeSince: "2025-09-01", freezeMonths: ["2026-09"], frozenDays: ["2026-09-13", "2026-09-12"] });
+  const draws = [anchor("a")];
+  // The iPad, still on a build before the fold, pulled that copy (the grant
+  // bank at 0, the second restore's stamp) and carried on from the balance
+  // alone: it cannot see the Anchor or the charge against it.
+  const echoAfter = (over: Partial<Persisted>) =>
+    normalizePersisted({ freezes: 0, freezeMonth: "2026-09", freezesSpentAt: "2026-09-14T09:00:00.000Z", frozenDays: ["2026-09-13", "2026-09-12"], ...over });
+
+  it("cannot refund the charge by spending a later grant", () => {
+    expect(freezeBalance(device, draws)).toBe(2);
+    // October's grant, spent on the 4th: the echo's 0 is the grant bank, and it
+    // is later than the phone's carry. Reading it as the starting point would
+    // start the fold with nothing charged — the Anchor back to three.
+    const echo = echoAfter({ freezeMonth: "2026-10", freezesSpentAt: "2026-10-05T09:00:00.000Z", frozenDays: ["2026-10-04", "2026-09-13", "2026-09-12"] });
+    for (const m of [mergePersisted(device, echo), mergePersisted(echo, device)]) {
+      expect(foldFreezes(m)).toEqual({ bank: 0, charged: 1 });
+      expect(freezeBalance(m, draws)).toBe(2);
+    }
+  });
+
+  it("keeps the charge standing beside a grant it drew and did not spend", () => {
+    const echo = echoAfter({ freezes: 1, freezeMonth: "2026-10" });
+    for (const m of [mergePersisted(device, echo), mergePersisted(echo, device)]) {
+      expect(foldFreezes(m)).toEqual({ bank: 1, charged: 1 });
+      expect(freezeBalance(m, draws)).toBe(3);
+    }
+  });
+
+  it("carries both when its spend day holds a bank and a charge", () => {
+    // October and November drawn, one spent in November: at its spend day the
+    // account holds one grant and owes the Anchor one charge, at once.
+    const echo = echoAfter({ freezes: 1, freezeMonth: "2026-11", freezesSpentAt: "2026-11-06T09:00:00.000Z", frozenDays: ["2026-11-05", "2026-09-13", "2026-09-12"] });
+    for (const m of [mergePersisted(device, echo), mergePersisted(echo, device)]) {
+      expect(m.freezeSince).toBe("2026-11-06");
+      expect(m.freezeCarry).toBe(1);
+      expect(m.freezeCharged).toBe(1);
+      expect(freezeBalance(m, draws)).toBe(3);
+    }
+  });
+});
+
 describe("the carry", () => {
   it("reads a snapshot from before the fold back to the balance it held", () => {
     expect(normalizePersisted({ freezes: 2, freezeMonth: "2026-09" }).freezes).toBe(2);
@@ -134,6 +179,26 @@ describe("the carry", () => {
     expect(s.freezeMonths).toEqual(["2026-09"]); // this month's grant, the old ones folded
     expect(s.freezes).toBe(2);
     expect(s.freezeMonth).toBe("2026-09");
+  });
+
+  it("takes the fuller of two carries at the same day, but not one that is merely short a spend", () => {
+    // Both copies rolled to the same cutoff. The phone skipped a month: one
+    // banked against the iPad's two — the iPad's is the fuller picture.
+    const cutoff = { freezeSince: "2025-09-01", freezeMonths: ["2026-09"] };
+    const skipped = wallet({ ...cutoff, freezeCarry: 1 });
+    const drew = wallet({ ...cutoff, freezeCarry: 2 });
+    expect(mergePersisted(skipped, drew).freezeCarry).toBe(2);
+    expect(mergePersisted(drew, skipped).freezeCarry).toBe(2);
+    // The iPad bought two days back in August 2025 that the phone never saw;
+    // its carry is the smaller for it, and the spends are still on its list.
+    // Larger is not fuller here: the phone's copy is the one short of a fact.
+    const spent = wallet({ ...cutoff, freezeCarry: 0, freezeCharged: 1, frozenDays: ["2025-08-11", "2025-08-10"] });
+    const unaware = wallet({ ...cutoff, freezeCarry: 1 });
+    for (const m of [mergePersisted(spent, unaware), mergePersisted(unaware, spent)]) {
+      expect(m.freezeCarry).toBe(0);
+      expect(m.freezeCharged).toBe(1);
+      expect(m.freezes).toBe(1); // September's grant alone
+    }
   });
 
   it("carries a bank and the charges it stands beside, so a refill after a potion charge survives the roll", () => {
