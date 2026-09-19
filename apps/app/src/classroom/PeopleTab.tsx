@@ -172,9 +172,10 @@ export function PeopleTab({
             practice={isTeacher ? practice[m.user.username] : undefined}
           >
             {/* "Make co-teacher" used to sit here, on every row. Promoting a
-                student is rare, and a button per row on a 40-strong orchestra
-                squeezed the practice line down to "2 weeks …". It lives in the
-                student's own panel now. */}
+                member is rare (and only a consented teacher account can be, so
+                on most rows the server would refuse it), and a button per row on
+                a 40-strong orchestra squeezed the practice line down to
+                "2 weeks …". It lives in the member's own panel now. */}
             {isTeacher && (
               <RemoveStudent
                 token={token}
@@ -611,7 +612,7 @@ function TransferOwnership({
 /**
  * The owner deletes (with a confirm); everyone else leaves.
  *
- * Keyed on `is_owner`, not on being a teacher: a co-teacher is a promoted student,
+ * Keyed on `is_owner`, not on being a teacher: a co-teacher is a promoted member,
  * and deleting cascades the roster, every assignment, every grade and every turned-in
  * recording. Whoever's class it is decides that. A co-teacher can still leave.
  */

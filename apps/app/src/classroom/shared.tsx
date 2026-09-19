@@ -27,13 +27,15 @@ export const assignmentCommentsKey = (
  * The cache roots that hold what only a TEACHER of the class may see, to drop
  * when the account stops being one.
  *
- * A co-teacher is a promoted student, and the owner can demote them again. The
+ * A co-teacher is a promoted member (a consented teacher account, since the
+ * promotion checks that — but a role handed out before it did may sit on a
+ * student's), and the owner can demote them again. The
  * roster's practice stats, the gradebook, every assignment's turn-in roster and
  * the feedback threads addressed to students by name are all durable entries
  * under the class, and the only thing that ever purged them was leaving,
  * removal or the class going away. A demotion refetched the class detail and
  * nothing else — the student UI never asks for those keys again, so a demoted
- * senior student's iPad kept every classmate's marks and 28-day practice log on
+ * co-teacher's iPad kept every classmate's marks and 28-day practice log on
  * disk under their account for as long as they stayed signed in. Keyed by role
  * change so a mere refresh under the same role drops nothing.
  *
