@@ -13,9 +13,9 @@
  * that provoked it is replayed the moment the answer lands — nothing else in the
  * app has to know the gate exists.
  *
- * Answering under-13 stores `pending`: the account needs verifiable parental
- * consent, which has no mechanism yet, so we say so plainly rather than retrying
- * into another 403.
+ * Answering under-13 stores `pending`: the account needs a parent's consent, which
+ * Settings → Account collects (a parent's email, a code sent there — see
+ * ParentConsentPanel), so we say where to go rather than retrying into another 403.
  */
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { createPortal } from "react-dom";
@@ -86,6 +86,10 @@ export function AgeGatePrompt() {
               Because you're under 13, a parent or guardian has to approve the account
               before you can post, comment, follow or upload a recording. Everything you
               practise on this device keeps working in the meantime.
+            </p>
+            <p className="hint" style={{ margin: "8px 0 0" }}>
+              Add a parent's email in Settings → Account and we'll send them a code to give
+              their OK.
             </p>
             <button
               className="primary"

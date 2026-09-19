@@ -6,6 +6,22 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "parent@example.com": "parent@example.com",
+ "(we'll send them a code to give their OK)": "(承認用のコードをお送りします)",
+ "Because you're under 13, a parent or guardian gets an email to approve the account. We don't ask for your own email.": "13歳未満のため、保護者にアカウント承認のメールが届きます。あなた自身のメールアドレスは求めません。",
+ "Email or username": "メールアドレスまたはユーザー名",
+ "Everything you practise on this device works now and keeps working. Your parent gets an email with a code — enter it in Settings → Account and you can fill this in there.": "この端末での練習は今すぐ、そしてこれからも使えます。保護者にコード付きのメールが届きます。設定 → アカウント で入力すると、ここの内容をそこで記入できます。",
+ "Waiting for a parent's OK": "保護者の承認を待っています",
+ "Because you're under 13, a parent or guardian has to approve this account. Enter their email and we'll send them a code to give their OK.": "13歳未満のため、保護者がこのアカウントを承認する必要があります。保護者のメールアドレスを入力すると、承認用のコードをお送りします。",
+ "Parent's email": "保護者のメールアドレス",
+ "Send the code": "コードを送信",
+ "We emailed a code to {email}. Ask your parent for it and enter it here.": "{email} にコードを送信しました。保護者に聞いて、ここに入力してください。",
+ "Parent's code": "保護者のコード",
+ "6 digits": "6桁",
+ "Send a new code": "新しいコードを送信",
+ "Wrong email?": "メールアドレスが違いますか?",
+ "Send the code there instead": "こちらのアドレスにコードを送信",
+ "Add a parent's email in Settings → Account and we'll send them a code to give their OK.": "設定 → アカウント で保護者のメールアドレスを追加すると、承認用のコードをお送りします。",
  "Birth month": "生まれた月",
  "Choose a month": "月を選択",
  "Your teacher will see how many minutes you practise each day and when you last practised — including practice outside this class.": "先生には、あなたが毎日何分練習したか、最後に練習したのがいつかが表示されます。このクラス以外での練習も含まれます。",

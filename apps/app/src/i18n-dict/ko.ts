@@ -6,6 +6,22 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "parent@example.com": "parent@example.com",
+ "(we'll send them a code to give their OK)": "(승인 코드를 보내 드립니다)",
+ "Because you're under 13, a parent or guardian gets an email to approve the account. We don't ask for your own email.": "만 13세 미만이므로 보호자에게 계정 승인 이메일이 발송됩니다. 본인의 이메일은 요청하지 않습니다.",
+ "Email or username": "이메일 또는 사용자 이름",
+ "Everything you practise on this device works now and keeps working. Your parent gets an email with a code — enter it in Settings → Account and you can fill this in there.": "이 기기에서 하는 연습은 지금도, 앞으로도 계속 됩니다. 보호자에게 코드가 담긴 이메일이 발송됩니다. 설정 → 계정에서 입력하면 거기서 이 내용을 채울 수 있습니다.",
+ "Waiting for a parent's OK": "보호자의 승인을 기다리는 중",
+ "Because you're under 13, a parent or guardian has to approve this account. Enter their email and we'll send them a code to give their OK.": "만 13세 미만이므로 보호자가 이 계정을 승인해야 합니다. 보호자의 이메일을 입력하면 승인 코드를 보내 드립니다.",
+ "Parent's email": "보호자 이메일",
+ "Send the code": "코드 보내기",
+ "We emailed a code to {email}. Ask your parent for it and enter it here.": "{email}(으)로 코드를 보냈습니다. 보호자에게 물어본 뒤 여기에 입력하세요.",
+ "Parent's code": "보호자 코드",
+ "6 digits": "6자리",
+ "Send a new code": "새 코드 보내기",
+ "Wrong email?": "이메일이 잘못되었나요?",
+ "Send the code there instead": "이 주소로 코드 보내기",
+ "Add a parent's email in Settings → Account and we'll send them a code to give their OK.": "설정 → 계정에서 보호자 이메일을 추가하면 승인 코드를 보내 드립니다.",
  "Birth month": "출생 월",
  "Choose a month": "월 선택",
  "Your teacher will see how many minutes you practise each day and when you last practised — including practice outside this class.": "선생님은 당신이 매일 몇 분 연습했는지와 마지막으로 연습한 때를 볼 수 있습니다. 이 수업 밖에서 한 연습도 포함됩니다.",

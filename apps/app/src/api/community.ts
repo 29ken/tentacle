@@ -70,6 +70,12 @@ export interface Profile extends CommunityUser {
    *  the server would refuse the one and leave them off the other. Absent on an
    *  older server → read as granted. */
   consent_status?: "granted" | "pending" | "none";
+  /** Where an under-13's parent-consent code went — PRIVATE, own profile only, and
+   *  MASKED (`m**@example.com`): the owner is the child, and a classroom is full
+   *  of shoulders. `null` on a pending account that never gave one (a provider
+   *  sign-up), which is the cue for Settings to ask for an address. Absent on an
+   *  older server. */
+  parent_email?: string | null;
 }
 
 /** Everything the inbox knows how to render. The server stores the FACTS, not a
@@ -766,6 +772,14 @@ export interface RegisterResponse {
   dev_code?: string;
 }
 
+/** registerChild() signs the child in at once — there is no email of theirs to
+ *  confirm — and the account waits, `pending`, for the code the PARENT was
+ *  emailed to be entered in Settings. `dev_code` as on RegisterResponse. */
+export interface ChildRegisterResponse extends AuthResponse {
+  parent_consent_required: true;
+  dev_code?: string;
+}
+
 /** The one path that ANSWERS the age gate — never intercepted, or a 403 on the
  *  answer itself would ask again forever. */
 const AGE_GATE_PATH = "/community/me/age-gate";
@@ -1027,6 +1041,65 @@ export const community = {
         role,
       },
     });
+  },
+
+  /** An under-13's sign-up: a username, a password and a PARENT's email — never
+   *  the child's own. Server-native even when Firebase owns every other
+   *  credential (Firebase allows one account per address, and the parent's is
+   *  shared by their own account and every child of theirs). The server judges
+   *  the path on the birth date, so the caller must have decided "child" by the
+   *  same rule (community/parentConsent.ts signupPath) or the server answers 400. */
+  registerChild(
+    username: string,
+    password: string,
+    displayName: string | undefined,
+    birthYear: number,
+    birthMonth: number,
+    acceptedTerms: boolean,
+    parentEmail: string,
+    role: ClassRole = "student",
+  ): Promise<ChildRegisterResponse> {
+    return request<ChildRegisterResponse>("/community/register", null, {
+      method: "POST",
+      body: {
+        username,
+        password,
+        display_name: displayName || null,
+        birth_year: birthYear,
+        birth_month: birthMonth,
+        accepted_terms: acceptedTerms,
+        parent_email: parentEmail,
+        role,
+      },
+    });
+  },
+
+  /** Ask the server to (re)send the parent's consent code for the signed-in
+   *  pending account. `parentEmail` is required when none is on file, optional
+   *  to re-send to the stored one, or given to replace it. Answers the masked
+   *  address it went to. */
+  requestParentConsent(
+    token: string,
+    parentEmail?: string,
+  ): Promise<{ ok: boolean; parent_email: string; dev_code?: string }> {
+    return request<{ ok: boolean; parent_email: string; dev_code?: string }>(
+      "/community/consent/parent/request",
+      token,
+      { method: "POST", body: { parent_email: parentEmail ?? null } },
+    );
+  },
+
+  /** Enter the code the parent was emailed. On the right code the account's
+   *  consent_status becomes "granted"; the caller refreshes the profile. */
+  submitParentConsent(
+    token: string,
+    code: string,
+  ): Promise<{ consent_status: string; changed: boolean }> {
+    return request<{ consent_status: string; changed: boolean }>(
+      "/community/consent/parent",
+      token,
+      { method: "POST", body: { code } },
+    );
   },
 
   /** Confirm a just-registered account with the emailed code; returns the first

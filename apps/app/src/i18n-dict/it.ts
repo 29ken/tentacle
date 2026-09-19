@@ -6,6 +6,22 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "parent@example.com": "parent@example.com",
+ "(we'll send them a code to give their OK)": "(gli invieremo un codice per dare l'OK)",
+ "Because you're under 13, a parent or guardian gets an email to approve the account. We don't ask for your own email.": "Dato che hai meno di 13 anni, un genitore o tutore riceve un'email per approvare l'account. Non ti chiediamo la tua email.",
+ "Email or username": "Email o nome utente",
+ "Everything you practise on this device works now and keeps working. Your parent gets an email with a code — enter it in Settings → Account and you can fill this in there.": "Tutto ciò che ti eserciti su questo dispositivo funziona ora e continuerà a funzionare. Il tuo genitore riceve un'email con un codice — inseriscilo in Impostazioni → Account e potrai completare questo lì.",
+ "Waiting for a parent's OK": "In attesa dell'OK di un genitore",
+ "Because you're under 13, a parent or guardian has to approve this account. Enter their email and we'll send them a code to give their OK.": "Dato che hai meno di 13 anni, un genitore o tutore deve approvare questo account. Inserisci la sua email e gli invieremo un codice per dare l'OK.",
+ "Parent's email": "Email del genitore",
+ "Send the code": "Invia il codice",
+ "We emailed a code to {email}. Ask your parent for it and enter it here.": "Abbiamo inviato un codice a {email}. Chiedilo al tuo genitore e inseriscilo qui.",
+ "Parent's code": "Codice del genitore",
+ "6 digits": "6 cifre",
+ "Send a new code": "Invia un nuovo codice",
+ "Wrong email?": "Email sbagliata?",
+ "Send the code there instead": "Invia il codice lì invece",
+ "Add a parent's email in Settings → Account and we'll send them a code to give their OK.": "Aggiungi l'email di un genitore in Impostazioni → Account e gli invieremo un codice per dare l'OK.",
  "Birth month": "Mese di nascita",
  "Choose a month": "Scegli un mese",
  "Your teacher will see how many minutes you practise each day and when you last practised — including practice outside this class.": "Il tuo insegnante vedrà quanti minuti ti eserciti ogni giorno e quando ti sei esercitato l'ultima volta — compresa la pratica fuori da questa classe.",

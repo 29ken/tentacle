@@ -6,6 +6,22 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "parent@example.com": "parent@example.com",
+ "(we'll send them a code to give their OK)": "(我们会向其发送一个用于同意的验证码)",
+ "Because you're under 13, a parent or guardian gets an email to approve the account. We don't ask for your own email.": "由于你未满 13 岁，家长或监护人将收到一封批准账户的邮件。我们不会索取你自己的邮箱。",
+ "Email or username": "邮箱或用户名",
+ "Everything you practise on this device works now and keeps working. Your parent gets an email with a code — enter it in Settings → Account and you can fill this in there.": "你在这台设备上的练习现在可用，并会继续可用。家长会收到一封带验证码的邮件——在“设置 → 账户”中输入后，你就可以在那里填写这些内容。",
+ "Waiting for a parent's OK": "等待家长同意",
+ "Because you're under 13, a parent or guardian has to approve this account. Enter their email and we'll send them a code to give their OK.": "由于你未满 13 岁，需要家长或监护人批准此账户。请输入他们的邮箱，我们会发送一个用于同意的验证码。",
+ "Parent's email": "家长邮箱",
+ "Send the code": "发送验证码",
+ "We emailed a code to {email}. Ask your parent for it and enter it here.": "我们已将验证码发送至 {email}。请向家长索取并在此输入。",
+ "Parent's code": "家长验证码",
+ "6 digits": "6 位数字",
+ "Send a new code": "发送新验证码",
+ "Wrong email?": "邮箱填错了?",
+ "Send the code there instead": "改为发送到这个邮箱",
+ "Add a parent's email in Settings → Account and we'll send them a code to give their OK.": "在“设置 → 账户”中添加家长邮箱，我们会向其发送一个用于同意的验证码。",
  "Birth month": "出生月份",
  "Choose a month": "选择月份",
  "Your teacher will see how many minutes you practise each day and when you last practised — including practice outside this class.": "你的老师将看到你每天练习了多少分钟以及你上次练习的时间——包括这个班级之外的练习。",

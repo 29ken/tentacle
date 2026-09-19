@@ -6,6 +6,22 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "parent@example.com": "parent@example.com",
+ "(we'll send them a code to give their OK)": "(мы отправим им код для согласия)",
+ "Because you're under 13, a parent or guardian gets an email to approve the account. We don't ask for your own email.": "Так как вам меньше 13 лет, письмо для одобрения аккаунта получит родитель или опекун. Ваш собственный адрес мы не спрашиваем.",
+ "Email or username": "Эл. почта или имя пользователя",
+ "Everything you practise on this device works now and keeps working. Your parent gets an email with a code — enter it in Settings → Account and you can fill this in there.": "Всё, чем вы занимаетесь на этом устройстве, работает сейчас и будет работать дальше. Родитель получит письмо с кодом — введите его в Настройки → Аккаунт, и там вы сможете это заполнить.",
+ "Waiting for a parent's OK": "Ожидание согласия родителя",
+ "Because you're under 13, a parent or guardian has to approve this account. Enter their email and we'll send them a code to give their OK.": "Так как вам меньше 13 лет, этот аккаунт должен одобрить родитель или опекун. Введите его адрес электронной почты, и мы отправим ему код для согласия.",
+ "Parent's email": "Эл. почта родителя",
+ "Send the code": "Отправить код",
+ "We emailed a code to {email}. Ask your parent for it and enter it here.": "Мы отправили код на {email}. Спросите его у родителя и введите здесь.",
+ "Parent's code": "Код родителя",
+ "6 digits": "6 цифр",
+ "Send a new code": "Отправить новый код",
+ "Wrong email?": "Неверный адрес?",
+ "Send the code there instead": "Отправить код на этот адрес",
+ "Add a parent's email in Settings → Account and we'll send them a code to give their OK.": "Добавьте адрес родителя в Настройки → Аккаунт, и мы отправим ему код для согласия.",
  "Birth month": "Месяц рождения",
  "Choose a month": "Выберите месяц",
  "Your teacher will see how many minutes you practise each day and when you last practised — including practice outside this class.": "Учитель будет видеть, сколько минут вы занимаетесь каждый день и когда занимались в последний раз — включая занятия вне этого класса.",

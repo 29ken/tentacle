@@ -1,0 +1,79 @@
+/**
+ * The parent path for an under-13 account — the client's side of the decisions.
+ *
+ * A child signing up never gives their own email. The sign-up asks for a
+ * username, a password and a PARENT's address; a code goes to the parent and is
+ * typed into the child's Settings. Which of the two sign-ups a person gets is
+ * decided here from the birth date, with the SAME rule the server applies to the
+ * dates it is sent (community/_shared.py _completed_years): completed years, one
+ * fewer until the birth month has passed, and the birth month itself counted as
+ * not yet passed because the day is unknown. Disagreeing with the server would
+ * send a child down the adult path and have the server answer 'pending' with an
+ * email on file that should never have been asked for.
+ */
+import type { BirthMonth } from "./birthMonth.ts";
+
+export type SignupPath = "adult" | "child";
+
+/** Completed years of age on `today`, erring young inside the birth month. */
+export function completedYears(
+  birthYear: number,
+  birthMonth: BirthMonth | null,
+  today: Date = new Date(),
+): number {
+  let years = today.getFullYear() - birthYear;
+  if (birthMonth !== null && today.getMonth() + 1 <= birthMonth) years -= 1;
+  return years;
+}
+
+/** "child" when the age gate would land on 'pending' — under 13 by the rule above. */
+export function signupPath(
+  birthYear: number,
+  birthMonth: BirthMonth | null,
+  today: Date = new Date(),
+): SignupPath {
+  return completedYears(birthYear, birthMonth, today) < 13 ? "child" : "adult";
+}
+
+/** Mirrors the server's format check (community/_shared.py _EMAIL_RE), as a UX gate. */
+export function looksLikeEmail(raw: string): boolean {
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(raw.trim());
+}
+
+/** What the "Returning" form's one identity field holds: an email goes through
+ *  the identity provider; anything else is a username, which only a child's
+ *  (server-native) account can sign in with. */
+export function identifierKind(raw: string): "email" | "username" {
+  return raw.includes("@") ? "email" : "username";
+}
+
+/**
+ * The state of the "Waiting for a parent's OK" panel in Settings, from what the
+ * profile says. `parentEmail` is the masked address the server reports, or null
+ * for a pending account that never gave one (a provider sign-up).
+ */
+export interface ConsentPanelState {
+  /** Whether the panel shows at all — only a pending account has anything to do. */
+  show: boolean;
+  /** Whether the panel has to ask for a parent's address before it can send a code. */
+  needsAddress: boolean;
+  /** The masked address the code went to, for "We emailed a code to …". */
+  sentTo: string | null;
+}
+
+export function consentPanelState(profile: {
+  consent_status?: "granted" | "pending" | "none";
+  parent_email?: string | null;
+}): ConsentPanelState {
+  if (profile.consent_status !== "pending") {
+    return { show: false, needsAddress: false, sentTo: null };
+  }
+  const sentTo = profile.parent_email || null;
+  return { show: true, needsAddress: sentTo === null, sentTo };
+}
+
+/** Whether the code field holds something worth sending: the server's codes are
+ *  six digits, and a partial entry should not burn one of the capped guesses. */
+export function codeReady(raw: string): boolean {
+  return /^\d{6}$/.test(raw.trim());
+}

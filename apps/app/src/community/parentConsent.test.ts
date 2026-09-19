@@ -1,0 +1,77 @@
+// The one thing that must never happen is the client and the server disagreeing
+// about which sign-up a birth date gets: a child sent down the adult path is asked
+// for an email the server then keeps on a row it marks pending. So the 13 rule is
+// pinned month by month against the server's (test_the_birth_month_decides_the_13_boundary).
+import { describe, expect, it } from "vitest";
+
+import {
+  codeReady,
+  completedYears,
+  consentPanelState,
+  identifierKind,
+  looksLikeEmail,
+  signupPath,
+} from "./parentConsent.ts";
+
+const JUNE_2026 = new Date(2026, 5, 15); // months are 0-based: June
+
+describe("signupPath", () => {
+  it("moves the boundary to the month, erring young inside the birth month", () => {
+    expect(signupPath(2013, 3, JUNE_2026)).toBe("adult"); // 13 in March
+    expect(signupPath(2013, 6, JUNE_2026)).toBe("child"); // this month — day unknown
+    expect(signupPath(2013, 9, JUNE_2026)).toBe("child"); // 13 in September
+    expect(signupPath(2013, null, JUNE_2026)).toBe("adult"); // year only: the old rule
+    expect(signupPath(2012, 12, JUNE_2026)).toBe("adult");
+    expect(signupPath(2014, 1, JUNE_2026)).toBe("child");
+  });
+
+  it("counts completed years the way the server does", () => {
+    expect(completedYears(2000, 1, JUNE_2026)).toBe(26);
+    expect(completedYears(2000, 6, JUNE_2026)).toBe(25);
+    expect(completedYears(2000, 12, JUNE_2026)).toBe(25);
+    expect(completedYears(2000, null, JUNE_2026)).toBe(26);
+  });
+});
+
+describe("the returning form's one identity field", () => {
+  it("routes an email to the provider and anything else to the username sign-in", () => {
+    expect(identifierKind("anna@example.com")).toBe("email");
+    expect(identifierKind("anna.violin")).toBe("username");
+    expect(looksLikeEmail("mum@example.com")).toBe(true);
+    expect(looksLikeEmail("mum")).toBe(false);
+    expect(looksLikeEmail("  mum@example.com  ")).toBe(true);
+  });
+});
+
+describe("consentPanelState", () => {
+  it("shows only for a pending account, and asks for an address when none is on file", () => {
+    expect(consentPanelState({ consent_status: "granted", parent_email: "m**@x.com" })).toEqual({
+      show: false,
+      needsAddress: false,
+      sentTo: null,
+    });
+    expect(consentPanelState({ consent_status: "pending", parent_email: "m**@x.com" })).toEqual({
+      show: true,
+      needsAddress: false,
+      sentTo: "m**@x.com",
+    });
+    expect(consentPanelState({ consent_status: "pending", parent_email: null })).toEqual({
+      show: true,
+      needsAddress: true,
+      sentTo: null,
+    });
+    // An older server that sends neither field: nothing to show.
+    expect(consentPanelState({}).show).toBe(false);
+  });
+});
+
+describe("codeReady", () => {
+  it("only lets a complete six-digit code spend one of the capped guesses", () => {
+    expect(codeReady("123456")).toBe(true);
+    expect(codeReady(" 123456 ")).toBe(true);
+    expect(codeReady("12345")).toBe(false);
+    expect(codeReady("1234567")).toBe(false);
+    expect(codeReady("12345a")).toBe(false);
+    expect(codeReady("")).toBe(false);
+  });
+});

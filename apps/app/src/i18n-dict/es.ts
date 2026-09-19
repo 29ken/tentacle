@@ -6,6 +6,22 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "parent@example.com": "parent@example.com",
+ "(we'll send them a code to give their OK)": "(le enviaremos un código para dar su visto bueno)",
+ "Because you're under 13, a parent or guardian gets an email to approve the account. We don't ask for your own email.": "Como tienes menos de 13 años, un padre, madre o tutor recibe un correo para aprobar la cuenta. No te pedimos tu propio correo.",
+ "Email or username": "Correo o nombre de usuario",
+ "Everything you practise on this device works now and keeps working. Your parent gets an email with a code — enter it in Settings → Account and you can fill this in there.": "Todo lo que practiques en este dispositivo funciona ahora y seguirá funcionando. Tu padre o madre recibe un correo con un código: introdúcelo en Ajustes → Cuenta y podrás completar esto allí.",
+ "Waiting for a parent's OK": "Esperando el visto bueno de un padre o madre",
+ "Because you're under 13, a parent or guardian has to approve this account. Enter their email and we'll send them a code to give their OK.": "Como tienes menos de 13 años, un padre, madre o tutor tiene que aprobar esta cuenta. Escribe su correo y le enviaremos un código para dar su visto bueno.",
+ "Parent's email": "Correo del padre o madre",
+ "Send the code": "Enviar el código",
+ "We emailed a code to {email}. Ask your parent for it and enter it here.": "Enviamos un código a {email}. Pídeselo a tu padre o madre e introdúcelo aquí.",
+ "Parent's code": "Código del padre o madre",
+ "6 digits": "6 dígitos",
+ "Send a new code": "Enviar un código nuevo",
+ "Wrong email?": "¿Correo equivocado?",
+ "Send the code there instead": "Enviar el código allí en su lugar",
+ "Add a parent's email in Settings → Account and we'll send them a code to give their OK.": "Añade el correo de un padre o madre en Ajustes → Cuenta y le enviaremos un código para dar su visto bueno.",
  "Birth month": "Mes de nacimiento",
  "Choose a month": "Elige un mes",
  "Your teacher will see how many minutes you practise each day and when you last practised — including practice outside this class.": "Tu profesor verá cuántos minutos practicas cada día y cuándo practicaste por última vez — incluida la práctica fuera de esta clase.",

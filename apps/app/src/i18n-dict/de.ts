@@ -6,6 +6,22 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "parent@example.com": "parent@example.com",
+ "(we'll send them a code to give their OK)": "(wir schicken ihnen einen Code für ihr OK)",
+ "Because you're under 13, a parent or guardian gets an email to approve the account. We don't ask for your own email.": "Da du unter 13 bist, bekommt ein Elternteil oder Erziehungsberechtigter eine E-Mail, um das Konto freizugeben. Nach deiner eigenen E-Mail fragen wir nicht.",
+ "Email or username": "E-Mail oder Benutzername",
+ "Everything you practise on this device works now and keeps working. Your parent gets an email with a code — enter it in Settings → Account and you can fill this in there.": "Alles, was du auf diesem Gerät übst, funktioniert jetzt und weiterhin. Deine Eltern bekommen eine E-Mail mit einem Code — gib ihn unter Einstellungen → Konto ein, dann kannst du das dort ausfüllen.",
+ "Waiting for a parent's OK": "Warten auf das OK eines Elternteils",
+ "Because you're under 13, a parent or guardian has to approve this account. Enter their email and we'll send them a code to give their OK.": "Da du unter 13 bist, muss ein Elternteil oder Erziehungsberechtigter dieses Konto freigeben. Gib deren E-Mail-Adresse ein und wir schicken ihnen einen Code für ihr OK.",
+ "Parent's email": "E-Mail eines Elternteils",
+ "Send the code": "Code senden",
+ "We emailed a code to {email}. Ask your parent for it and enter it here.": "Wir haben einen Code an {email} geschickt. Frag deine Eltern danach und gib ihn hier ein.",
+ "Parent's code": "Code des Elternteils",
+ "6 digits": "6 Ziffern",
+ "Send a new code": "Neuen Code senden",
+ "Wrong email?": "Falsche E-Mail?",
+ "Send the code there instead": "Code stattdessen dorthin senden",
+ "Add a parent's email in Settings → Account and we'll send them a code to give their OK.": "Trage unter Einstellungen → Konto die E-Mail eines Elternteils ein und wir schicken ihm einen Code für sein OK.",
  "Birth month": "Geburtsmonat",
  "Choose a month": "Monat wählen",
  "Your teacher will see how many minutes you practise each day and when you last practised — including practice outside this class.": "Deine Lehrkraft sieht, wie viele Minuten du jeden Tag übst und wann du zuletzt geübt hast — auch das Üben außerhalb dieser Klasse.",
