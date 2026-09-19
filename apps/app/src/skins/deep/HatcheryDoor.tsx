@@ -32,6 +32,7 @@
 import { useEffect, useState } from "react";
 import { dayKey } from "../../state/studioTime.ts";
 import { tapLight } from "../../ui/haptics.ts";
+import { Segmented } from "../../ui/Segmented.tsx";
 import { BANNERS, BANNER_IDS, crown, type BannerId } from "./banners.ts";
 import { FOUR_FLOOR, PITY_AT, PITY_RAMP, rarityOf, type Draw } from "./gacha.ts";
 import { prewarmApproach } from "./Approach.tsx";
@@ -134,31 +135,26 @@ export function HatcheryDoor({
   return (
     <div className="hxb" style={{ ["--hx-banner" as string]: h.banner.accent }}>
       <div className="hxb-top">
-        <div className="hxb-tabs" role="tablist" aria-label="Banner">
-          {BANNER_IDS.map((id, i) => (
-            <button
-              key={id}
-              role="tab"
-              id={`hx-tab-${id}`}
-              aria-selected={banner === id}
-              aria-controls="hx-panel"
-              tabIndex={banner === id ? 0 : -1}
-              className={`hxb-tab${banner === id ? " is-on" : ""}`}
-              style={{ ["--hx-banner" as string]: BANNERS[id].accent }}
-              onKeyDown={(e) => {
-                const n = BANNER_IDS.length;
-                if (e.key === "ArrowRight" || e.key === "ArrowDown") onBanner(BANNER_IDS[(i + 1) % n]);
-                else if (e.key === "ArrowLeft" || e.key === "ArrowUp") onBanner(BANNER_IDS[(i - 1 + n) % n]);
-                else return;
-                e.preventDefault();
-              }}
-              onClick={() => onBanner(id)}
-            >
-              <Art k={signature(id)} />
-              <span>{BANNERS[id].name.replace(/^The /, "")}</span>
-            </button>
-          ))}
-        </div>
+        <Segmented<BannerId>
+          role="tablist"
+          className="hxb-tabs"
+          label="Banner"
+          value={banner}
+          onChange={onBanner}
+          options={BANNER_IDS.map((id) => ({
+            key: id,
+            id: `hx-tab-${id}`,
+            panelId: "hx-panel",
+            className: "hxb-tab",
+            style: { ["--hx-banner" as string]: BANNERS[id].accent },
+            label: (
+              <>
+                <Art k={signature(id)} />
+                <span>{BANNERS[id].name.replace(/^The /, "")}</span>
+              </>
+            ),
+          }))}
+        />
         <span className="hxb-purse">
           <span aria-hidden="true">✦</span> {h.glimmers}
         </span>

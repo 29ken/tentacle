@@ -589,7 +589,7 @@ html[data-skin] .segmented {
   border: none;
   background: none;
   padding: 0;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 0.8125rem;
   font-weight: 600;
   cursor: pointer;
@@ -910,7 +910,7 @@ button.sk-plan-seg {
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .sk-spot-title {
   font-family: var(--font-display);
@@ -1022,7 +1022,7 @@ button.sk-plan-seg {
   gap: 2px;
   font-size: 0.78125rem;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .sk-tile-go svg {
   width: 15px;

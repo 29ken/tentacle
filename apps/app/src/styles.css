@@ -31,6 +31,14 @@
   /* Color — site "aged-brass parchment" light theme (warm, editorial) */
   --accent: #8f6a22; /* aged brass — brand accent */
   --on-accent: #f4ecdb;
+  /* Brass as TEXT. The brand brass is 3.6:1 on this parchment — fine for a
+     border, a fill or a glyph (the non-text floor is 3:1), but a caption set
+     in it misses the 4.5:1 text floor, and small uppercase kickers were the
+     worst of it. So text takes this darker cut of the same hue (4.63:1 on
+     --md-surface, checked in styles.test.ts) and only non-text keeps
+     --accent. On ink the gold already clears the text floor, so html.dark
+     points the token straight back at --accent — one brass, not two. */
+  --accent-text: #7a5a1c;
   --mint-container: #e7d8b4;
   --on-mint-container: #5c4410;
   --md-primary: #241b12; /* warm ink — filled actions */
@@ -180,6 +188,7 @@ html.dark {
 
   --accent: #cda24a; /* gold — brand accent on ink */
   --on-accent: #221a0e;
+  --accent-text: var(--accent); /* 8.2:1 on --md-surface — the gold IS the text brass */
   --mint-container: #2a2113;
   --on-mint-container: #e6c486;
   --md-primary: #efe6d8; /* cream — filled actions */
@@ -1427,7 +1436,13 @@ input[type="file"]::file-selector-button {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
 }
 
-/* Segmented buttons */
+/* Segmented buttons. Two spellings of the item: `.segment` / `.segment-active`
+   is the hand-written strip, `.segmented-item` / `.is-selected` is what the
+   shared control (ui/Segmented.tsx) emits — one keyboard pattern for every
+   site, and this is the seam that lets the sites move over one at a time with
+   the screen not changing. The new spelling is scoped under `.segmented` so
+   the same control dressed as a parts grid or an art rail gets none of the
+   pill. */
 .segmented {
   display: flex;
   gap: 4px;
@@ -1436,7 +1451,8 @@ input[type="file"]::file-selector-button {
   border-radius: var(--shape-full);
 }
 
-.segment {
+.segment,
+.segmented > .segmented-item {
   flex: 1;
   min-height: 38px;
   padding: 8px 12px;
@@ -1450,9 +1466,17 @@ input[type="file"]::file-selector-button {
   transition: background 180ms var(--emph), color 180ms;
 }
 
-.segment-active {
+.segment-active,
+.segmented > .segmented-item.is-selected {
   background: var(--md-primary);
   color: var(--md-on-primary);
+}
+/* The compact cut — what `.acct-sub` did by hand; the control asks for it with
+   size="sm". */
+.segmented.is-sm > .segmented-item {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 0.8rem;
 }
 
 /* Settings → Appearance → UI style: the skin picker.
@@ -4498,7 +4522,7 @@ html.dark .score-wrap {
   font-size: 0.62rem;
   font-weight: 800;
   letter-spacing: 0.02em;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* Present for a screen reader, absent for everyone else — the app's one live
@@ -6824,7 +6848,8 @@ html:not(.dark) .app-shell.shell-account .panel {
 .acct-sub {
   margin-top: 12px;
 }
-.acct-sub .segment {
+.acct-sub .segment,
+.acct-sub .segmented-item {
   min-height: 34px;
   padding: 6px 10px;
   font-size: 0.8rem;
@@ -6919,7 +6944,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   max-width: 100%;
 }
 .acct-bar.is-today em {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .acct-bar b {
   font-size: 0.58rem;
@@ -6991,7 +7016,7 @@ html:not(.dark) .app-shell.shell-account .panel {
 }
 .acct-glim {
   font-style: normal;
-  color: var(--accent);
+  color: var(--accent-text);
   margin-right: 2px;
 }
 .acct-progress {
@@ -7071,7 +7096,7 @@ html:not(.dark) .app-shell.shell-account .panel {
 .acct-quest-meta em {
   font-style: normal;
   font-size: 0.72rem;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .acct-quest.is-done .acct-quest-meta em {
   color: var(--grade-green);
@@ -7136,7 +7161,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   font-weight: 800;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .acct-medal-title {
   font-size: 0.72rem;
@@ -7153,7 +7178,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   font-variant-numeric: tabular-nums;
 }
 .acct-medal-new {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -7639,7 +7664,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   outline-offset: 1px;
 }
 .acct-bar-btn.is-selected em {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 /* Everything the year dated, in one list: day · what kind · which. */
 .acct-milestones {
@@ -7677,7 +7702,7 @@ html:not(.dark) .app-shell.shell-account .panel {
 }
 .acct-milestone-kind.is-played,
 .acct-milestone-kind.is-saved {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .acct-milestone-kind.is-badge {
   color: var(--grade-yellow);
@@ -7895,7 +7920,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   background: none;
   font-size: 0.82rem;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
   cursor: pointer;
 }
 /* A 44px grab target that doesn't inflate the row. */
@@ -8800,7 +8825,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   font-weight: 800;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .studio-now-title {
   font-size: 1.12rem;
@@ -10366,10 +10391,10 @@ html.dark .glim-base::after {
 /* Already attached — the sheet stays open while the teacher picks several, so
    picked rows have to read as picked at a glance. */
 .picker-row-on .picker-row-go {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .picker-row-on .picker-row-title {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* "Choose your music" sheet: upload button + an "or … repertoire" divider. */
@@ -12141,7 +12166,7 @@ html.dark .home-bento {
   gap: 2px;
   font-size: 0.78rem;
   font-weight: 800;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .hb-tile-go svg {
   width: 15px;
@@ -12961,19 +12986,27 @@ html.dark {
   box-shadow: 0 -8px 24px -16px var(--glow-hero);
 }
 
-/* Idle icons sit a touch quieter so the active one clearly wins. */
+/* Idle icons sit a touch quieter so the active one clearly wins. The LABEL
+   does not join them: the muted ink is 4.5:1 on the bar only at full
+   strength, and at 82% a 10px tab name slipped under the text floor — a glyph
+   may fade (its floor is 3:1), the word beside it may not. */
 .bottom-nav-item:not(.active):not(.bottom-nav-primary) {
   color: color-mix(in srgb, var(--md-on-surface-variant) 82%, transparent);
 }
+.bottom-nav-item:not(.active):not(.bottom-nav-primary) .bottom-nav-label {
+  color: var(--md-on-surface-variant);
+}
 
-/* The active item lifts; its label turns brass and bold. */
+/* The active item lifts; its label turns brass and bold. The icon keeps the
+   brand brass (a glyph, 3:1 floor); the label is text and takes the darker
+   text cut. */
 .bottom-nav-item.active {
   transform: translateY(-3px);
   color: var(--accent);
 }
 
 .bottom-nav-item.active .bottom-nav-label {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 800;
 }
 
@@ -14266,7 +14299,7 @@ body.lib-dragging .lib-face {
   background: var(--md-outline);
 }
 .lib-sheet-new {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -14432,7 +14465,8 @@ body.lib-dragging .lib-face {
   flex-wrap: wrap;
   border-radius: var(--shape-l);
 }
-.segmented.is-wrap .segment {
+.segmented.is-wrap .segment,
+.segmented.is-wrap .segmented-item {
   flex: 1 1 auto;
   min-width: 88px;
 }

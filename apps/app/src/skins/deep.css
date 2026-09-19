@@ -14,6 +14,12 @@
 html[data-skin="deep"] {
   --accent: #0e7f74;
   --on-accent: #eafaf7;
+  /* styles.css darkens the brass for text (--accent-text); left undeclared
+     here the skin would inherit that BRASS for its captions and kickers while
+     everything around them is teal. The teal clears the 4.5:1 text floor on
+     the white page by itself (4.88:1), so both Deep palettes point the token
+     at their own --accent. */
+  --accent-text: var(--accent);
   --mint-container: #d9e8e6;
   --on-mint-container: #103a35;
   --md-primary: #133c40;
@@ -63,6 +69,7 @@ html[data-skin="deep"] {
 html[data-skin="deep"].dark {
   --accent: #3fe0c8;
   --on-accent: #04211c;
+  --accent-text: var(--accent);
   --mint-container: #0f2b33;
   --on-mint-container: #bfe8e2;
   --md-primary: #d7f3ee;
@@ -1993,7 +2000,7 @@ html[data-skin="deep"] .ink-part {
     background 140ms ease,
     border-color 140ms ease;
 }
-html[data-skin="deep"] .ink-part.is-on {
+html[data-skin="deep"] .ink-part.is-selected {
   border-color: color-mix(in srgb, var(--sk-hero-glow) 70%, transparent);
   background: color-mix(in srgb, var(--sk-hero-glow) 15%, #04101c 55%);
 }
@@ -2054,7 +2061,7 @@ html[data-skin="deep"] .ink-cat {
     background 140ms ease,
     border-color 140ms ease;
 }
-html[data-skin="deep"] .ink-cat.is-on {
+html[data-skin="deep"] .ink-cat.is-selected {
   border-color: var(--sk-hero-glow);
   background: color-mix(in srgb, var(--sk-hero-glow) 16%, #04101c 55%);
 }
@@ -2084,7 +2091,7 @@ html[data-skin="deep"] .ink-cat-name {
   text-overflow: ellipsis;
   opacity: 0.7;
 }
-html[data-skin="deep"] .ink-cat.is-on .ink-cat-name {
+html[data-skin="deep"] .ink-cat.is-selected .ink-cat-name {
   opacity: 1;
 }
 /* An empty hat or extras slot still needs a picture, so it shows that
@@ -4181,7 +4188,7 @@ html[data-skin="deep"] .hxb-tab {
 }
 html[data-skin="deep"] .hxb-tab img,
 html[data-skin="deep"] .hxb-tab .hx-swatch { width: 28px; height: 28px; flex-shrink: 0; object-fit: contain; border-radius: 50%; }
-html[data-skin="deep"] .hxb-tab.is-on {
+html[data-skin="deep"] .hxb-tab.is-selected {
   opacity: 1;
   border-color: var(--hx-banner);
   background: color-mix(in srgb, var(--hx-banner) 14%, rgba(9, 19, 32, 0.7));

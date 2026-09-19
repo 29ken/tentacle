@@ -18,6 +18,7 @@ import { A4_OPTIONS, loadA4, useA4 } from "../state/useA4.ts";
 import { canStore } from "../state/canStore.ts";
 import { track } from "../analytics/track.ts";
 import { announce } from "../ui/announcer.ts";
+import { Segmented } from "../ui/Segmented.tsx";
 
 const DONE_KEY = "tentacle.onboarded";
 
@@ -230,18 +231,13 @@ export function SoundCheck({ onDone }: { onDone: () => void }) {
             What A do you tune to? Most orchestras use 440–442 Hz. You can change this anywhere
             later.
           </p>
-          <div className="segmented" role="radiogroup" aria-label="A4 reference" style={{ marginTop: 14 }}>
-            {A4_OPTIONS.map((hz) => (
-              <button
-                key={hz}
-                role="radio"
-                aria-checked={a4 === hz}
-                className={`segment ${a4 === hz ? "segment-active" : ""}`}
-                onClick={() => setA4(hz)}
-              >
-                {hz}
-              </button>
-            ))}
+          <div style={{ marginTop: 14 }}>
+            <Segmented
+              label="A4 reference"
+              value={String(a4)}
+              onChange={(hz) => setA4(Number(hz))}
+              options={A4_OPTIONS.map((hz) => ({ key: String(hz), label: hz }))}
+            />
           </div>
           <div className="row" style={{ marginTop: 16, justifyContent: "flex-end" }}>
             <button className="primary" onClick={finish}>

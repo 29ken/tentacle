@@ -42,6 +42,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftIcon } from "../../ui/icons.tsx";
+import { Segmented, type SegmentedOption } from "../../ui/Segmented.tsx";
 import { selectionChanged, tapLight } from "../../ui/haptics.ts";
 import { lockBodyScroll } from "../../ui/bodyScrollLock.ts";
 import { useModalDialog } from "../../ui/useFocusTrap.ts";
@@ -71,6 +72,11 @@ import { announce } from "../../ui/announcer.ts";
 type Kind = "eye" | "mouth" | "cheek" | "hat" | "cos";
 /** Colour is a category like any other here, but its tiles are dots, not art. */
 type Tab = Kind | "color";
+/** The "None" tile in an optional slot — a key no part id can be (they are all
+ *  plain words), so the grid can hold it as a choice like any other. */
+const NONE = "-none-";
+/** The one panel the category rail swaps the contents of (aria-controls). */
+const PANEL_ID = "ink-cust-panel";
 
 interface PartCat {
   tab: Kind;
@@ -179,62 +185,65 @@ function PartGrid({
   // "what you paid for")
   const owns = (id: string) =>
     priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || ownedDrawn.has(keyOf(id)) || chosen === id;
-  return (
-    <div className="ink-parts" role="radiogroup" aria-label={cat.label}>
-      {cat.optional && (
-        <button
-          role="radio"
-          aria-checked={chosen === null}
-          className={["ink-part", chosen === null ? "is-on" : ""].join(" ")}
-          onClick={() => {
-            selectionChanged();
-            setPart(cat.slot, null);
-            onTry(null); // bare is owned by everyone, so it ends a try-on too
-          }}
-        >
+  const options: SegmentedOption<string>[] = pickerOrder(cat.options, owns, keyOf).map((o) => {
+    const owned = owns(o.id);
+    return {
+      key: o.id,
+      ariaLabel: owned ? o.name : `${o.name} — not yours yet, tap to try it on`,
+      className: ["ink-part", trying === o.id ? "is-trying" : "", owned ? "" : "is-locked"].join(" ").trim(),
+      label: (
+        <>
+          <img className="ink-part-art" src={partThumb(cat.tab, o.id)} alt="" draggable={false} />
+          <span className="ink-part-name">{o.name}</span>
+          {/* No price: accessories are not for sale any more. The Hatchery is
+              the only way to one, so a locked tile says what it is waiting on
+              rather than quoting a number nothing can pay. */}
+          {!owned && (
+            <span className="ink-part-price" aria-hidden="true">
+              ★
+            </span>
+          )}
+        </>
+      ),
+    };
+  });
+  if (cat.optional) {
+    options.unshift({
+      key: NONE,
+      className: "ink-part",
+      label: (
+        <>
           <span className="ink-part-none" aria-hidden="true" />
           <span className="ink-part-name">None</span>
-        </button>
-      )}
-      {pickerOrder(cat.options, owns, keyOf).map((o) => {
-        const owned = owns(o.id);
-        return (
-          <button
-            key={o.id}
-            role="radio"
-            aria-checked={chosen === o.id}
-            aria-label={owned ? o.name : `${o.name} — not yours yet, tap to try it on`}
-            className={[
-              "ink-part",
-              chosen === o.id ? "is-on" : "",
-              trying === o.id ? "is-trying" : "",
-              owned ? "" : "is-locked",
-            ].join(" ")}
-            onClick={() => {
-              selectionChanged();
-              if (owned) {
-                setPart(cat.slot, o.id);
-                onTry(null); // pressing what is yours is how a try-on comes off
-                return;
-              }
-              // not yours yet: he wears it while you look, and nothing changes hands
-              onTry(o.id);
-            }}
-          >
-            <img className="ink-part-art" src={partThumb(cat.tab, o.id)} alt="" draggable={false} />
-            <span className="ink-part-name">{o.name}</span>
-            {/* No price: accessories are not for sale any more. The Hatchery is
-                the only way to one, so a locked tile says what it is waiting on
-                rather than quoting a number nothing can pay. */}
-            {!owned && (
-              <span className="ink-part-price" aria-hidden="true">
-                ★
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </div>
+        </>
+      ),
+    });
+  }
+  // A locked tile is NOT the choice: the arrows and a tap both put it on him
+  // on approval, and the chosen (owned) tile keeps the check — so `value` stays
+  // what he owns and the try-on is the tile's own state.
+  return (
+    <Segmented
+      className="ink-parts"
+      label={cat.label}
+      value={chosen ?? NONE}
+      options={options}
+      onChange={(id) => {
+        selectionChanged();
+        if (id === NONE) {
+          setPart(cat.slot, null);
+          onTry(null); // bare is owned by everyone, so it ends a try-on too
+          return;
+        }
+        if (owns(id)) {
+          setPart(cat.slot, id);
+          onTry(null); // pressing what is yours is how a try-on comes off
+          return;
+        }
+        // not yours yet: he wears it while you look, and nothing changes hands
+        onTry(id);
+      }}
+    />
   );
 }
 
@@ -250,46 +259,43 @@ function ColorGrid({ trying, onTry }: { trying: string | null; onTry: (id: strin
   const owns = (id: string) =>
     priceOf(keyOf(id)) === 0 || unlocked.includes(keyOf(id)) || ownedDrawn.has(keyOf(id)) || colorway === id;
   return (
-    <div className="ink-parts" role="radiogroup" aria-label="Colour">
-      {pickerOrder(COLORWAYS, owns, keyOf).map((c) => {
+    <Segmented
+      className="ink-parts"
+      label="Colour"
+      value={colorway}
+      options={pickerOrder(COLORWAYS, owns, keyOf).map((c) => {
         const owned = owns(c.id);
-        return (
-          <button
-            key={c.id}
-            role="radio"
-            aria-checked={colorway === c.id}
-            aria-label={owned ? c.name : `${c.name} — not yours yet, tap to try it on`}
-            className={[
-              "ink-part",
-              colorway === c.id ? "is-on" : "",
-              trying === c.id ? "is-trying" : "",
-              owned ? "" : "is-locked",
-            ].join(" ")}
-            style={{ ["--sw" as string]: c.swatch }}
-            onClick={() => {
-              selectionChanged();
-              if (owned) {
-                setColorway(c.id);
-                onTry(null); // pressing what is yours is how a try-on comes off
-                return;
-              }
-              onTry(c.id);
-            }}
-          >
-            <span className="ink-part-dot" aria-hidden="true" />
-            <span className="ink-part-name">{c.name}</span>
-            {/* No price: accessories are not for sale any more. The Hatchery is
-                the only way to one, so a locked tile says what it is waiting on
-                rather than quoting a number nothing can pay. */}
-            {!owned && (
-              <span className="ink-part-price" aria-hidden="true">
-                ★
-              </span>
-            )}
-          </button>
-        );
+        return {
+          key: c.id,
+          ariaLabel: owned ? c.name : `${c.name} — not yours yet, tap to try it on`,
+          className: ["ink-part", trying === c.id ? "is-trying" : "", owned ? "" : "is-locked"].join(" ").trim(),
+          style: { ["--sw" as string]: c.swatch },
+          label: (
+            <>
+              <span className="ink-part-dot" aria-hidden="true" />
+              <span className="ink-part-name">{c.name}</span>
+              {/* No price: accessories are not for sale any more. The Hatchery is
+                  the only way to one, so a locked tile says what it is waiting on
+                  rather than quoting a number nothing can pay. */}
+              {!owned && (
+                <span className="ink-part-price" aria-hidden="true">
+                  ★
+                </span>
+              )}
+            </>
+          ),
+        };
       })}
-    </div>
+      onChange={(id) => {
+        selectionChanged();
+        if (owns(id)) {
+          setColorway(id);
+          onTry(null); // pressing what is yours is how a try-on comes off
+          return;
+        }
+        onTry(id);
+      }}
+    />
   );
 }
 
@@ -454,49 +460,54 @@ export function InkyCustomize({ onClose }: { onClose: () => void }) {
       )}
 
       {/* row 1: what to change, each shown as the thing itself */}
-      <div className="ink-cat-rail" role="tablist" aria-label="What to change">
-        {PART_CATS.map((c) => {
-          const worn = face[c.slot];
-          return (
-            <button
-              key={c.tab}
-              role="tab"
-              aria-selected={tab === c.tab}
-              aria-label={c.label}
-              className={["ink-cat", tab === c.tab ? "is-on" : "", worn ? "" : "is-bare"].join(" ")}
-              onClick={() => {
-                selectionChanged();
-                setTab(c.tab);
-              }}
-            >
-              <img
-                className="ink-cat-art"
-                src={partThumb(c.tab, worn ?? c.bare ?? c.options[0].id)}
-                alt=""
-                draggable={false}
-              />
-              <span className="ink-cat-name">{c.label}</span>
-            </button>
-          );
-        })}
-        <button
-          role="tab"
-          aria-selected={tab === "color"}
-          aria-label="Colour"
-          className={["ink-cat", tab === "color" ? "is-on" : ""].join(" ")}
-          style={{ ["--sw" as string]: swatch }}
-          onClick={() => {
-            selectionChanged();
-            setTab("color");
-          }}
-        >
-          <span className="ink-cat-dot" aria-hidden="true" />
-          <span className="ink-cat-name">Colour</span>
-        </button>
-      </div>
+      <Segmented<Tab>
+        role="tablist"
+        className="ink-cat-rail"
+        label="What to change"
+        value={tab}
+        onChange={(t) => {
+          selectionChanged();
+          setTab(t);
+        }}
+        options={[
+          ...PART_CATS.map((c) => {
+            const worn = face[c.slot];
+            return {
+              key: c.tab,
+              ariaLabel: c.label,
+              panelId: PANEL_ID,
+              className: ["ink-cat", worn ? "" : "is-bare"].join(" ").trim(),
+              label: (
+                <>
+                  <img
+                    className="ink-cat-art"
+                    src={partThumb(c.tab, worn ?? c.bare ?? c.options[0].id)}
+                    alt=""
+                    draggable={false}
+                  />
+                  <span className="ink-cat-name">{c.label}</span>
+                </>
+              ),
+            };
+          }),
+          {
+            key: "color" as const,
+            ariaLabel: "Colour",
+            panelId: PANEL_ID,
+            className: "ink-cat",
+            style: { ["--sw" as string]: swatch },
+            label: (
+              <>
+                <span className="ink-cat-dot" aria-hidden="true" />
+                <span className="ink-cat-name">Colour</span>
+              </>
+            ),
+          },
+        ]}
+      />
 
       {/* the rail's own caption names the slot, so the panel doesn't repeat it */}
-      <section className="ink-cust-section" role="tabpanel" aria-label={cat?.label ?? "Colour"}>
+      <section id={PANEL_ID} className="ink-cust-section" role="tabpanel" aria-label={cat?.label ?? "Colour"}>
         {cat ? (
           <>
             <SizeDial cat={cat} />
