@@ -22,6 +22,8 @@
 ^\.claude/skills/
 ^apps/app/scripts/deploy-device\.sh$
 ^apps/app/capacitor\.config\.ts$
+^apps/app/ios/App/[^/]+/PrivacyInfo\.xcprivacy$
+^apps/app/src/boot/sentry\.ts$
 ^apps/app/src/state/googleSignIn\.ts$
 ^\.github/dependabot\.yml$
 ^infra/ci/

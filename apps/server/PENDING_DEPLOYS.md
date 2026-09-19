@@ -89,6 +89,11 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **The iOS privacy manifest is held to the code — NO DEPLOY NEEDED.** Native
+      source + a test: `PrivacyInfo.xcprivacy` drops Performance Data (Sentry tracing is
+      off) and declares the username as a linked User ID; `tests/test_privacy_manifest.py`
+      parses the three manifests and fails if either fact drifts. Nothing server-side.
+      **Verify:** nothing to run.
 - [x] **The licence gate is an allow-list — NO DEPLOY NEEDED.** CI only:
       `tests/test_licenses.py` used to refuse copyleft families by regex and pass
       everything else, so `UNLICENSED`, `SEE LICENSE IN …` and any id it had not heard
