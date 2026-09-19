@@ -4,7 +4,7 @@ vi.mock("./lessonAudio.ts", () => ({ deleteLessonAudio: vi.fn().mockResolvedValu
 
 import { accountScope } from "./accountScope.ts";
 import { deleteLessonAudio } from "./lessonAudio.ts";
-import { lessonFromResult, newLessonId, useLessons } from "./lessons.ts";
+import { lessonFromResult, newLessonId, pendingLessonRecordings, useLessons } from "./lessons.ts";
 import type { LessonResultOut } from "../api/lessons.ts";
 
 const RESULT: LessonResultOut = {
@@ -182,5 +182,53 @@ describe("signing out takes the recordings with it", () => {
     vi.mocked(deleteLessonAudio).mockClear();
     accountScope.switchTo("ada"); // anonymous -> account is not a purge
     expect(deleteLessonAudio).not.toHaveBeenCalled();
+  });
+});
+
+describe("pendingLessonRecordings — what a sign-out would destroy", () => {
+  // The sign-out confirm reads this number synchronously to decide whether to ask
+  // at all, so it has to follow the marker exactly: a stale 1 nags a player with
+  // nothing to lose, a stale 0 lets the one copy of a lesson go without a word.
+  const PENDING = {
+    id: "pending-1",
+    ext: "m4a",
+    mime: "audio/mp4",
+    createdAt: "2026-07-07T10:00:00.000Z",
+    sizeBytes: 1024,
+  };
+
+  it("is 0 with nothing captured", () => {
+    expect(pendingLessonRecordings()).toBe(0);
+  });
+
+  it("counts a captured recording that has no transcript yet", () => {
+    useLessons.getState().setPending(PENDING);
+    expect(pendingLessonRecordings()).toBe(1);
+  });
+
+  it("goes by the marker, synchronously, whether or not the blob is still there", () => {
+    // No audio was ever written under PENDING.id here (lessonAudio is mocked to a
+    // delete and nothing else), and the count is still 1: it is read before a
+    // confirm can open, so it cannot await IndexedDB, and a marker that has
+    // outlived its blob errs toward asking — the harmless side. Clearing such a
+    // marker is the job of whatever finds the blob missing, not of this count.
+    useLessons.getState().setPending(PENDING);
+    const n: number = pendingLessonRecordings();
+    expect(n).toBe(1);
+  });
+
+  it("drops back to 0 once the recording is transcribed", () => {
+    useLessons.getState().setPending(PENDING);
+    // The recorder's success path: the Lesson adopts the id, then the marker is
+    // released — the recording is no longer owed anything.
+    useLessons.getState().add(lessonFromResult(RESULT, "", "2026-07-07T10:05:00.000Z", PENDING.id));
+    useLessons.getState().setPending(null);
+    expect(pendingLessonRecordings()).toBe(0);
+  });
+
+  it("drops back to 0 once the recording is discarded", () => {
+    useLessons.getState().setPending(PENDING);
+    useLessons.getState().setPending(null); // discardPending releases the marker
+    expect(pendingLessonRecordings()).toBe(0);
   });
 });

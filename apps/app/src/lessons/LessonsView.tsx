@@ -23,8 +23,17 @@ import { LessonDetail } from "./LessonDetail.tsx";
 import { usePendingShare } from "../state/usePendingShare.ts";
 import { pickVideoAudio, videoImportAvailable } from "./videoImport.ts";
 import { runSharedLesson } from "./sharedLesson.ts";
-import { overCap, planTake, takeOutcome, wholeMb, type TakeSource } from "./oversizedTake.ts";
-import { LOCALES, appLocale, tf, useLocale } from "../i18n.ts";
+import { needsEnglishOnlyNote } from "./englishOnlyNotice.ts";
+import {
+  estimatedMaxMinutes,
+  nearingCap,
+  overCap,
+  planTake,
+  takeOutcome,
+  wholeMb,
+  type TakeSource,
+} from "./oversizedTake.ts";
+import { LOCALES, appLocale, tf, useLocale, useTf } from "../i18n.ts";
 
 function fmtClock(s: number): string {
   const m = Math.floor(s / 60);
@@ -136,6 +145,9 @@ function ProcessingProgress({ progress }: { progress: LessonProgress | null }) {
  * the providers, and promises no deletion it cannot perform.
  */
 function ProcessingNotice() {
+  // Subscribed, not read once: the language can change under an open screen and
+  // the line must appear or go with it.
+  const locale = useLocale((s) => s.locale);
   return (
     <div
       style={{
@@ -146,7 +158,16 @@ function ProcessingNotice() {
         gap: 6,
       }}
     >
-      <strong style={{ fontSize: 14 }}>Where this recording goes</strong>
+      {needsEnglishOnlyNote(locale) && (
+        // Above the English, in the reader's language: the notice below and the
+        // consent sentence under it are legal text the dictionaries keep as the
+        // English source until reviewed copy exists (see englishOnlyNotice.ts), and
+        // this is the one line that can tell them so.
+        <p className="hint" style={{ margin: 0, fontStyle: "italic" }}>
+          This notice is currently available in English only.
+        </p>
+      )}
+      <strong style={{ fontSize: "0.875rem" }}>Where this recording goes</strong>
       <ul className="hint" style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4 }}>
         <li>
           The audio is uploaded to Tentacle&rsquo;s server and sent to a speech-to-text provider
@@ -225,6 +246,12 @@ export function LessonsView() {
   // what language the teacher taught in (transcription still follows `langs`).
   const locale = useLocale((s) => s.locale);
   const localeName = LOCALES.find((l) => l.code === locale)?.name ?? "English";
+  // Shadows the module `tf` for everything this component RENDERS (the cap warning,
+  // the card's "Recorded {when}."): the hook re-renders on a locale change and again
+  // when that locale's dictionary lands, which the module function cannot. The
+  // helpers above the component keep the module one — they build a banner at event
+  // time, not during a render.
+  const tf = useTf();
   // A take that ended without anyone asking — a phone call or Siri taking the audio
   // session, or this view being unmounted mid-recording by Back / the edge swipe. It
   // is saved rather than transcribed on the spot: the screen may already be gone, and
@@ -533,6 +560,20 @@ export function LessonsView() {
         }} />
         <p className="mono" style={{ margin: 0, fontSize: "2rem" }}>{fmtClock(recorder.elapsedS)}</p>
         <p className="hint" style={{ margin: 0 }}>Recording the lesson…</p>
+        {nearingCap(recorder.elapsedS) && (
+          // Advisory, and only that: the recorder cannot know the take's size
+          // until Stop (one Blob, no timeslice), so this is the elapsed time
+          // against the bitrate the recorder asked for
+          // (oversizedTake.ASSUMED_TAKE_KBPS, which is also the request). The
+          // take goes on; the player now knows to stop and start a second one
+          // while there is still room, rather than learn at Stop that a
+          // three-hour lesson can never be sent.
+          <p className="hint" style={{ margin: 0, textAlign: "center" }}>
+            {tf("Takes over about {minutes} minutes may be too big to save", {
+              minutes: estimatedMaxMinutes(),
+            })}
+          </p>
+        )}
         <button className="primary" disabled={stopping} onClick={stopAndProcess}>
           Stop &amp; process
         </button>
@@ -614,7 +655,7 @@ export function LessonsView() {
               // heard of, and in many places all parties must agree to being recorded —
               // which is a question only the person in the room can answer.
               <label
-                style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 14 }}
+                style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: "0.875rem" }}
               >
                 <input
                   type="checkbox"
@@ -751,7 +792,7 @@ export function LessonsView() {
               gap: 8,
             }}
           >
-            <strong style={{ fontSize: 14 }}>You have an unfinished lesson</strong>
+            <strong style={{ fontSize: "0.875rem" }}>You have an unfinished lesson</strong>
             {pendingOverCap ? (
               <span className="hint" style={{ margin: 0 }}>
                 {pendingWhen ? `${tf("Recorded {when}.", { when: pendingWhen })} ` : ""}
@@ -771,7 +812,7 @@ export function LessonsView() {
               // is being agreed to here is sending it on.
               <>
                 <ProcessingNotice />
-                <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 14 }}>
+                <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: "0.875rem" }}>
                   <input
                     type="checkbox"
                     checked={agreed}

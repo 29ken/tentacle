@@ -357,6 +357,37 @@ export const useLessons = create<LessonsState>((set, get) => ({
   get: (id) => get().lessons.find((l) => l.id === id),
 }));
 
+/**
+ * How many recordings on this device were captured but never transcribed — the
+ * ones signing out would destroy.
+ *
+ * Sign-out purges the scope's pending marker and the audio it names (see the
+ * `reload` hook below), and that recording is the ONLY copy of the lesson: unlike
+ * a practice take, Tuesday's lesson cannot be re-recorded, and it holds a second
+ * person's voice. So the sign-out flow asks first, and this is the number it asks
+ * about. Synchronous and pure on purpose — a confirm dialog decides whether to
+ * open before any await, and a count read from the live marker cannot be stale
+ * the way a bridge read can. Today the store has one pending slot (`pending`), so
+ * this is 0 or 1; it is a count rather than a boolean so the caller's copy does
+ * not have to change if the slot ever becomes a list.
+ *
+ * It counts the MARKER, not the audio. The marker is a localStorage row and the
+ * bytes are an IndexedDB blob, two stores the WebView can drop separately —
+ * an eviction under storage pressure, or site data cleared for one and not the
+ * other — leaving a `pending` that names a recording nothing holds. LessonsView
+ * already meets that case ("That recording is no longer on this device."), but
+ * only when the player taps Finish; until then the marker stands. So a count
+ * from the marker alone can be an overcount, never an undercount, and that is
+ * the harmless direction: a confirm about a recording that is already gone costs
+ * a needless tap, whereas checking the blob would put an await before the dialog
+ * can open — the staleness this function exists to avoid. The fix belongs at the
+ * source, not here: whatever finds the blob missing should clear the marker, so
+ * the next count is right.
+ */
+export function pendingLessonRecordings(): number {
+  return useLessons.getState().pending ? 1 : 0;
+}
+
 let mirrorOwner: string | null = accountScope.owner();
 
 accountScope.register({
