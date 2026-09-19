@@ -51,6 +51,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     /// the app container, so deleting the app deletes it — which is the whole point.
     static let installedMarkerKey = "tentacle.installed"
 
+    /// UserDefaults key meaning "this install was found fresh and still owes the
+    /// Keychain wipe". Written before the first attempt, cleared with the marker once
+    /// the wipe has gone through. It exists because the on-disk check below is only
+    /// good for one launch: the moment the WebView boots it writes to the container,
+    /// so a later launch could no longer tell this install from an update and would
+    /// keep the very items the failed attempt was meant to remove.
+    static let keychainWipeOwedKey = "tentacle.keychainWipeOwed"
+
     /// iOS keeps an app's Keychain items when the app is deleted and hands them to the
     /// next install of the same bundle id. For a banking app that is a feature. Here it
     /// means the next person to install Tentacle on a family or classroom iPad opens it
@@ -75,15 +83,32 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     /// its container and reads as an update, as it should; an iCloud restore brings
     /// Library/Preferences back with the rest, so the marker returns with the data and
     /// the restored person stays signed in, as a restore should.
+    ///
+    /// The marker is set only once the wipe has actually gone through. SecItemDelete
+    /// can fail for reasons that pass — errSecInteractionNotAllowed when the launch
+    /// happens before the device's first unlock, the occasional errSecMissingEntitlement
+    /// right after an install — and the wipe is one-shot: a marker written over a
+    /// failure would leave the previous owner's token in place for good. A failed
+    /// attempt leaves the marker absent and the owed flag set, so the next launch
+    /// retries the wipe without consulting the disk again.
     private static func forgetKeychainOnFreshInstall() {
         let defaults = UserDefaults.standard
         if defaults.bool(forKey: installedMarkerKey) { return }
-        if appDataIsOnDisk() {
+        if defaults.bool(forKey: keychainWipeOwedKey) {
+            NSLog("Keychain wipe still owed from an earlier launch: retrying")
+        } else if appDataIsOnDisk() {
             NSLog("install marker absent but app data on disk: an update, keeping the Keychain")
+            defaults.set(true, forKey: installedMarkerKey)
+            return
         } else {
             NSLog("install marker absent and no app data on disk: a fresh install, clearing the Keychain")
-            deleteEveryKeychainItem()
+            defaults.set(true, forKey: keychainWipeOwedKey)
         }
+        guard deleteEveryKeychainItem() else {
+            NSLog("Keychain wipe incomplete: leaving the install marker unset so the next launch retries")
+            return
+        }
+        defaults.removeObject(forKey: keychainWipeOwedKey)
         defaults.set(true, forKey: installedMarkerKey)
     }
 
@@ -112,11 +137,17 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     /// secure-storage plugin keeps (KeychainSwift: kSecClassGenericPassword, no service,
     /// no prefix) and whatever the sign-in SDKs persist for themselves. All five item
     /// classes are cleared so nothing is left for a future SDK to find either.
-    private static func deleteEveryKeychainItem() {
+    ///
+    /// Returns whether every class is now empty: each delete either succeeded or found
+    /// nothing. Every class is attempted even after one fails, so a retry has less to
+    /// do; any other status is logged with the class it came from and reported as a
+    /// failure, because a class the call could not reach may still hold the token.
+    private static func deleteEveryKeychainItem() -> Bool {
         let classes: [CFString] = [
             kSecClassGenericPassword, kSecClassInternetPassword,
             kSecClassKey, kSecClassCertificate, kSecClassIdentity,
         ]
+        var wiped = true
         for itemClass in classes {
             let query: [CFString: Any] = [
                 kSecClass: itemClass,
@@ -128,8 +159,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             let status = SecItemDelete(query as CFDictionary)
             if status != errSecSuccess && status != errSecItemNotFound {
                 NSLog("Keychain wipe: SecItemDelete(\(itemClass)) returned \(status)")
+                wiped = false
             }
         }
+        return wiped
     }
 
     /// The app's record-capable session options: defaultToSpeaker keeps playback on
