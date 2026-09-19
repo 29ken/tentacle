@@ -50,10 +50,21 @@ def test_password_register_is_closed_once_firebase_is_the_provider(client, fireb
     assert "Sign-in has moved" in r.json()["detail"]
 
 
-def test_password_login_is_closed_once_firebase_is_the_provider(client, firebase_on):
-    r = client.post("/community/login", json={"username": "anyone", "password": GOOD_PW})
+def test_password_login_is_closed_once_firebase_is_the_provider(client, firebase_on, monkeypatch):
+    """Closed to the account it exists for: a pre-Firebase password account whose
+    owner types the right password. Not answered up front for every username — an
+    under-13's account (parent_email set) is the one password sign-in that stays
+    open, and a 403 issued before the password check would have told a stranger
+    which usernames are children's. A stranger sees 401, as for any wrong guess."""
+    monkeypatch.delenv("TENTACLE_FIREBASE_PROJECT_ID")
+    from test_community import register
+
+    register(client, "oldtimer")  # classic sign-up, with Firebase off
+    monkeypatch.setenv("TENTACLE_FIREBASE_PROJECT_ID", PROJECT)
+    r = client.post("/community/login", json={"username": "oldtimer", "password": GOOD_PW})
     assert r.status_code == 403, r.text
     assert "Sign-in has moved" in r.json()["detail"]
+    assert client.post("/community/login", json={"username": "anyone", "password": GOOD_PW}).status_code == 401
 
 
 def test_the_gate_is_what_the_project_id_turns_on(client):

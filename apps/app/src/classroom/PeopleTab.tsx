@@ -17,6 +17,7 @@ import { useTf } from "../i18n.ts";
 import { dropCacheDeep, useCachedResource } from "../state/resourceCache.ts";
 import { dayKey } from "../state/studioTime.ts";
 import { useConnectivity } from "../state/useConnectivity.ts";
+import { eligibleNewOwners } from "./ownership.ts";
 import { ClassAvatar, classKey, classStudentsKey } from "./shared.tsx";
 import { StudentDetail } from "./StudentDetail.tsx";
 import {
@@ -171,9 +172,10 @@ export function PeopleTab({
             practice={isTeacher ? practice[m.user.username] : undefined}
           >
             {/* "Make co-teacher" used to sit here, on every row. Promoting a
-                student is rare, and a button per row on a 40-strong orchestra
-                squeezed the practice line down to "2 weeks …". It lives in the
-                student's own panel now. */}
+                member is rare (and only a consented teacher account can be, so
+                on most rows the server would refuse it), and a button per row on
+                a 40-strong orchestra squeezed the practice line down to
+                "2 weeks …". It lives in the member's own panel now. */}
             {isTeacher && (
               <RemoveStudent
                 token={token}
@@ -188,6 +190,7 @@ export function PeopleTab({
 
       <div className="panel">
         {isTeacher && <BoardSwitch token={token} cls={cls} onChanged={onChanged} />}
+        {cls.is_owner && <TransferOwnership token={token} cls={cls} onChanged={onChanged} />}
         <LeaveOrDelete token={token} classId={cls.id} isOwner={cls.is_owner} onDone={onLeft} />
       </div>
 
@@ -501,10 +504,115 @@ function BoardSwitch({
   );
 }
 
+/** Owner-only: hand the class to a co-teacher. This is what lets a teacher go —
+ *  the owner cannot leave the class or delete their account while they own it,
+ *  and the account-deletion refusal names this control. Two taps: pick, then
+ *  confirm. The picker is narrowed to the co-teachers the roster shows; whether
+ *  one of them is a consented teacher ACCOUNT only the server knows, and its
+ *  refusal is shown as-is. */
+function TransferOwnership({
+  token,
+  cls,
+  onChanged,
+}: {
+  token: string;
+  cls: ClassroomDetail;
+  onChanged: (updated: ClassroomDetail) => void;
+}) {
+  const [picking, setPicking] = useState(false);
+  const [username, setUsername] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const online = useConnectivity((s) => s.online);
+  const tf = useTf();
+  const candidates = eligibleNewOwners(cls);
+  const chosen = candidates.find((u) => u.username === username) ?? null;
+
+  const act = async () => {
+    if (!chosen) return;
+    setBusy(true);
+    setError(null);
+    try {
+      onChanged(await community.transferOwnership(token, cls.id, chosen.username));
+      setPicking(false);
+      setUsername("");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!picking) {
+    return (
+      <div className="row" style={{ gap: 8, alignItems: "center" }}>
+        <button
+          className="text-btn"
+          onClick={() => setPicking(true)}
+          disabled={candidates.length === 0}
+        >
+          Transfer ownership
+        </button>
+        {candidates.length === 0 && (
+          <span className="hint" style={{ margin: 0 }}>
+            Make a co-teacher first — only a co-teacher can take over the class.
+          </span>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <span className="hint" style={{ margin: 0 }}>
+        Hand this class to a co-teacher. You stay in it as a teacher.
+      </span>
+      <select
+        value={username}
+        onChange={(e) => setUsername(e.target.value)}
+        disabled={busy}
+        aria-label="New owner"
+      >
+        <option value="">Choose a co-teacher</option>
+        {candidates.map((u) => (
+          <option key={u.username} value={u.username}>
+            {u.display_name || u.username}
+          </option>
+        ))}
+      </select>
+      {chosen && (
+        <span className="hint" style={{ margin: 0 }}>
+          {!online
+            ? "You're offline — this needs a connection."
+            : tf("Hand this class to {name}? This can't be undone.", {
+                name: chosen.display_name || chosen.username,
+              })}
+        </span>
+      )}
+      {error && <span className="status-bad">{error}</span>}
+      <div className="row" style={{ gap: 8 }}>
+        <button
+          className="text-btn"
+          onClick={() => {
+            setPicking(false);
+            setUsername("");
+            setError(null);
+          }}
+          disabled={busy}
+        >
+          Cancel
+        </button>
+        <button className="text-btn danger" onClick={act} disabled={busy || !online || !chosen}>
+          {busy ? "…" : "Hand over"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /**
  * The owner deletes (with a confirm); everyone else leaves.
  *
- * Keyed on `is_owner`, not on being a teacher: a co-teacher is a promoted student,
+ * Keyed on `is_owner`, not on being a teacher: a co-teacher is a promoted member,
  * and deleting cascades the roster, every assignment, every grade and every turned-in
  * recording. Whoever's class it is decides that. A co-teacher can still leave.
  */

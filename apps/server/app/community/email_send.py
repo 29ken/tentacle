@@ -1,4 +1,5 @@
-"""Send transactional email — currently just the sign-up verification code.
+"""Send transactional email — the sign-up verification code, and the code a parent
+gets when their under-13 signs up.
 
 No third-party dependency: this uses stdlib ``smtplib`` against an SMTP server you
 configure via env. If SMTP isn't configured, the code is *logged* instead of sent
@@ -85,7 +86,41 @@ def send_verification_email(to_email: str, code: str) -> bool:
         f"It expires in {_CODE_TTL_MINUTES} minutes.\n\n"
         "If you didn't request this, you can safely ignore this email."
     )
+    return _send_code(to_email, subject, body, code, what="verification code")
 
+
+def send_parent_consent_email(to_email: str, code: str, child_username: str) -> bool:
+    """Email a parent the code that approves their child's account.
+
+    The parent is the one person in this exchange who has not seen the app, so the
+    message has to carry what a consent form would: who is asking, what the child
+    signed up for, what is collected and where to say no. Written for a reader who
+    will give it thirty seconds; the code is the only thing they have to act on.
+    """
+    subject = f"{APP_NAME}: your child asked to join — your OK is needed"
+    body = (
+        f"Hello,\n\n"
+        f"Someone under 13 has created a {APP_NAME} account with the username "
+        f"\"{child_username}\" and gave this address as their parent's or guardian's.\n\n"
+        f"{APP_NAME} is a practice app for violin and other string instruments. With "
+        f"your OK the account can back up its practice history, join a teacher's class, "
+        f"turn in recordings the teacher asked for, and post to other players. What we "
+        f"keep: the username and password you see them choose, this email address, "
+        f"the practice they record, and any recordings they choose to turn in or post. "
+        f"We never collected the child's own email address.\n\n"
+        f"To give your OK, read this code out to them, or type it into the app's "
+        f"Settings on their device:\n\n"
+        f"    {code}\n\n"
+        f"It expires in {_CODE_TTL_MINUTES} minutes; the app can send a new one.\n\n"
+        f"If you do not want this, do nothing: without the code the account stays "
+        f"limited to practising on the device, and the child can delete it from "
+        f"Settings at any time. If you did not expect this at all, you can ignore this "
+        f"email."
+    )
+    return _send_code(to_email, subject, body, code, what="parent consent code")
+
+
+def _send_code(to_email: str, subject: str, body: str, code: str, *, what: str) -> bool:
     if not smtp_configured():
         # No mail server wired up. Don't fail the sign-up — the account exists and the
         # user can hit "resend". But log the CODE only when the dev echo is on: the
@@ -96,9 +131,9 @@ def send_verification_email(to_email: str, code: str) -> bool:
         # belongs to. TENTACLE_EMAIL_DEV_ECHO is the same switch that returns `dev_code`
         # in the API response, so local development is unaffected.
         if _bool_env("TENTACLE_EMAIL_DEV_ECHO", False):
-            log.info("[email] (SMTP not configured) verification code for %s: %s", masked(to_email), code)
+            log.info("[email] (SMTP not configured) %s for %s: %s", what, masked(to_email), code)
         else:
-            log.warning("[email] SMTP is not configured — verification code for %s NOT sent", masked(to_email))
+            log.warning("[email] SMTP is not configured — %s for %s NOT sent", what, masked(to_email))
         return False
 
     msg = EmailMessage()
@@ -135,5 +170,5 @@ def send_verification_email(to_email: str, code: str) -> bool:
             smtp.quit()
         except Exception:  # pragma: no cover - best-effort close
             pass
-    log.info("[email] sent verification code to %s", masked(to_email))
+    log.info("[email] sent %s to %s", what, masked(to_email))
     return True

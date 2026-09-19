@@ -5,7 +5,7 @@ import datetime as _dt
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
-from . import notifications
+from . import notifications, push_i18n
 
 router = APIRouter()
 
@@ -161,7 +161,7 @@ def join_classroom(
         actor_id=user["id"],
         ref=f"class:{classroom['id']}",
         meta={"class": classroom["name"], "class_id": classroom["id"]},
-        push_text=("Join request", f"{who} wants to join {classroom['name']}"),
+        alert=push_i18n.Message("join_request", {"who": who, "cls": classroom["name"]}),
     )
     return _classroom_summary(conn, classroom, "student", "pending")
 
@@ -306,10 +306,7 @@ def approve_member(
     promoted — possibly a 'student' account, possibly a child whose own consent is
     still pending. Consenting on another parent's behalf is not theirs to do."""
     _require_teacher(conn, class_id, user)
-    keys = user.keys()
-    approver_role = _normalize_role(user["role"] if "role" in keys else None)
-    approver_consent = user["consent_status"] if "consent_status" in keys else "none"
-    if approver_role != "teacher" or approver_consent != "granted":
+    if not _is_consented_teacher_account(user):
         raise HTTPException(
             status_code=403,
             detail="only a teacher account can approve a student — ask the class owner",
@@ -346,7 +343,7 @@ def approve_member(
             actor_id=user["id"],
             ref=f"class:{class_id}",
             meta={"class": classroom["name"], "class_id": class_id},
-            push_text=("You're in", f"You've joined {classroom['name']}"),
+            alert=push_i18n.Message("joined", {"cls": classroom["name"]}),
         )
     return _classroom_detail(conn, classroom, user)
 
@@ -444,8 +441,13 @@ def set_member_role(
     refused for the same reason: a class always has at least one teacher.
 
     This is scoped to this class. It does not touch the account-level role that
-    decides who may create a class in the first place, so promoting a student here
-    doesn't hand them a teacher account."""
+    decides who may create a class in the first place — but it does READ it: a
+    co-teacher sees every classmate's recordings, grades and private feedback, so
+    only an account that signed up as a teacher and has cleared its own consent
+    can be given the role. That rules out the senior student who used to help
+    post reminders; the price of not handing a child's audio to another child on
+    the strength of the owner's judgement alone. Demotion is never gated — taking
+    the powers away is always safe."""
     _require_teacher(conn, class_id, user)
     classroom = _classroom_or_404(conn, class_id)
     if classroom["owner_id"] != user["id"]:
@@ -460,9 +462,73 @@ def set_member_role(
         raise HTTPException(
             status_code=400, detail="approve their join request before giving them a role"
         )
+    if role == "teacher":
+        target = conn.execute(
+            "SELECT * FROM users WHERE id = ?", (member["user_id"],)
+        ).fetchone()
+        if target is None or not _is_consented_teacher_account(target):
+            raise HTTPException(
+                status_code=409,
+                detail="only a teacher account with consent can be made a co-teacher",
+            )
     conn.execute(
         "UPDATE classroom_members SET role = ? WHERE classroom_id = ? AND user_id = ?",
         (role, class_id, member["user_id"]),
+    )
+    return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
+
+
+@router.post("/classrooms/{class_id}/owner")
+def transfer_ownership(
+    class_id: int,
+    body: OwnerTransferIn,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Hand the class to one of its co-teachers. The caller stays in the class as
+    a teacher; only who OWNS it changes.
+
+    This exists so a teacher can leave. A class is not the property of whoever
+    made it — it holds thirty students' runs, grades, feedback and recordings —
+    so classrooms.owner_id cascading on account deletion means DELETE /me is
+    refused while a class is still owned. The refusal used to tell the teacher to
+    hand the class to a co-teacher with nothing that could do it; this is that
+    control. Delete the class deliberately, or hand it over and then go.
+
+    The new owner has to be someone the class can be handed to: an ACTIVE member
+    holding the class role `teacher`, whose account is a consented teacher's —
+    the same line set_member_role draws for promotion, checked again here because
+    a role granted before that line existed may sit on a student account, and
+    ownership is the one class power that can never be taken back by anyone.
+
+    What the departing teacher leaves behind is decided by the schema, not here:
+    assignments and attached parts they authored stay with the class (author_id
+    and uploaded_by are SET NULL; the client reads an empty author as "no longer
+    here"), and a grade override keeps its mark (override_by carries no FK). The
+    feedback lines and Stream announcements they wrote go with their account,
+    exactly as their posts and comments do everywhere else — those are their own
+    words, not the students' work.
+    """
+    classroom = _classroom_or_404(conn, class_id)
+    _require_member(conn, class_id, user)
+    if classroom["owner_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="only the class owner can hand it over")
+    member = _member_for_username(conn, class_id, body.username)
+    if member["user_id"] == user["id"]:
+        raise HTTPException(status_code=409, detail="you already own this class")
+    if _member_status(member) != "active" or member["role"] != "teacher":
+        raise HTTPException(
+            status_code=409, detail="the class can only be handed to one of its co-teachers"
+        )
+    target = conn.execute("SELECT * FROM users WHERE id = ?", (member["user_id"],)).fetchone()
+    if target is None or not _is_consented_teacher_account(target):
+        raise HTTPException(
+            status_code=409,
+            detail="the class can only be handed to a teacher account with consent",
+        )
+    conn.execute(
+        "UPDATE classrooms SET owner_id = ?, updated_at = ? WHERE id = ?",
+        (target["id"], cdb.utcnow_iso(), class_id),
     )
     return _classroom_detail(conn, _classroom_or_404(conn, class_id), user)
 
@@ -551,7 +617,9 @@ def add_assignment(
             "due_at": due or "",
             "piece": piece_title or "",
         },
-        push_text=(f"New homework · {classroom['name']}", title[:MAX_ASSIGN_TITLE]),
+        alert=push_i18n.Message(
+            "homework", {"cls": classroom["name"], "title": title[:MAX_ASSIGN_TITLE]}
+        ),
     )
     # The whole class comes back (the caller re-renders Classwork from it), plus the
     # id of the assignment just created. Without that echo a client attaching a part
@@ -737,7 +805,7 @@ def add_class_post(
         actor_id=user["id"],
         ref=f"class:{class_id}:post:{post_id}",
         meta={"class": classroom["name"], "class_id": class_id, "text": text[:140]},
-        push_text=(f"{classroom['name']}", text[:140]),
+        alert=push_i18n.Message("class_post", {"cls": classroom["name"], "text": text[:140]}),
     )
     return _classroom_detail(conn, classroom, user)
 
@@ -1093,10 +1161,13 @@ def submit_assignment_take(
             "title": assignment["title"],
             **({"score": round(score)} if graded else {}),
         },
-        push_text=(
-            "Homework turned in",
-            f"{who} submitted {assignment['title']}"
-            + (f" · {round(score)}" if graded else " — ready to mark"),
+        alert=push_i18n.Message(
+            "submission_graded" if graded else "submission_unmarked",
+            {
+                "who": who,
+                "title": assignment["title"],
+                **({"score": str(round(score))} if graded else {}),
+            },
         ),
     )
     stats = _run_stats(conn, assignment_id, user["id"])

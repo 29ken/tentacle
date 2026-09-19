@@ -6,7 +6,7 @@ import re
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
-from . import notifications
+from . import notifications, push_i18n
 
 router = APIRouter()
 
@@ -243,7 +243,7 @@ def like_post(
             actor_id=user["id"],
             ref=f"post:{post_id}",
             meta={"piece": post["piece_title"] or ""},
-            push_text=("New like", f"{who} liked your post"),
+            alert=push_i18n.Message("like", {"who": who}),
         )
     # Re-read AFTER the write: the counts now ride along on the row (_POST_SELECT), so a
     # row fetched before the insert would report the pre-like count.
@@ -349,7 +349,7 @@ def add_comment(
         # The words themselves, trimmed — a comment notification that doesn't show
         # the comment is a wasted trip back into the app.
         meta={"piece": post["piece_title"] or "", "text": comment.text.strip()[:140]},
-        push_text=(f"{who} commented", comment.text.strip()[:140]),
+        alert=push_i18n.Message("comment", {"who": who, "text": comment.text.strip()[:140]}),
     )
     return {
         "id": comment_id,

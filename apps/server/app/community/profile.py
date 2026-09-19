@@ -41,9 +41,10 @@ def resolve_age_gate(
 
     consent_status = _check_age_and_terms(body)  # 400s on a missing/absurd year
     conn.execute(
-        "UPDATE users SET birth_year = ?, tos_accepted_at = ?, tos_version = ?, "
-        "consent_status = ? WHERE id = ?",
-        (body.birth_year, cdb.utcnow_iso(), TOS_VERSION, consent_status, user["id"]),
+        "UPDATE users SET birth_year = ?, birth_month = ?, tos_accepted_at = ?, "
+        "tos_version = ?, consent_status = ? WHERE id = ?",
+        (body.birth_year, body.birth_month, cdb.utcnow_iso(), TOS_VERSION, consent_status,
+         user["id"]),
     )
     return {"consent_status": consent_status, "changed": True}
 
@@ -280,6 +281,15 @@ def leaderboard(
 # so signing in (on a fresh install or a new device) restores everything. The
 # client pulls + merges this on sign-in and pushes it on every change; the server
 # just stores and returns the opaque JSON.
+#
+# The write is gated like practice-minutes, the student model and the library —
+# a school's consent is enough. The blob carries Inky, XP and quests alongside
+# the practice history, which is arguably wider than the schoolwork line, but the
+# alternative was worse: the client promised every under-13 in a class that
+# their practice was backed up, then failed the sign-out flush against this
+# route's parent-only gate, silently, on every device. The backup is private to
+# the account (nothing here is shown to another user), so the strict social
+# gate it used to share buys no one anything.
 
 @router.get("/me/state")
 def get_state(
@@ -302,7 +312,7 @@ def get_state(
 @router.put("/me/state")
 def put_state(
     state: StateUpdate,
-    user: sqlite3.Row = Depends(consented_user),
+    user: sqlite3.Row = Depends(classroom_user),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """Replace the player's practice backup with the device's merged snapshot."""

@@ -388,13 +388,34 @@ class Credentials(BaseModel):
     # shares this model). Format-validated in the register endpoint, not here.
     email: str | None = Field(default=None, max_length=254)
     # Age gate + EULA acceptance — sent by register (ignored by login, which shares
-    # this model). Enforced in the register endpoint, not here.
+    # this model). Enforced in the register endpoint, not here. The month is
+    # optional so a build that predates it keeps working on the year-only rule.
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    birth_month: int | None = Field(default=None, ge=1, le=12)
     accepted_terms: bool = Field(default=False)
     # Account-wide role chosen at sign-up (student vs teacher). Only teachers can
     # create classes. Anything else (incl. an old client that omits it) normalizes
     # to 'student' in the endpoint — never trusted verbatim.
     role: str | None = Field(default=None, max_length=20)
+    # An under-13's parent or guardian. Read by register only, and only when the age
+    # gate says the account is a child's: the child's row then carries THIS address
+    # and no email of its own, and the consent code goes here (see register).
+    parent_email: str | None = Field(default=None, max_length=254)
+
+
+class ParentConsentCode(BaseModel):
+    """The code a parent was emailed, typed into the child's Settings."""
+
+    code: str = Field(min_length=1, max_length=12)
+
+
+class ParentConsentRequest(BaseModel):
+    """Ask for (another) parent code. The address is required the first time a
+    pending account that never gave one — a provider sign-up by an under-13 — asks;
+    after that it may be omitted to re-send to the address on file, or given to
+    replace it (a typo the child only notices when nothing arrives)."""
+
+    parent_email: str | None = Field(default=None, max_length=254)
 
 
 class PasswordChange(BaseModel):
@@ -412,10 +433,11 @@ class UsernameChange(BaseModel):
 class AgeGate(BaseModel):
     """The age screen's answer, on its own — for POST /me/age-gate.
 
-    ``_check_age_and_terms`` reads exactly these two attributes, so this is all the
+    ``_check_age_and_terms`` reads exactly these three attributes, so this is all the
     shape it needs (Credentials / FirebaseAuth / GoogleAuth each carry them too).
     """
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    birth_month: int | None = Field(default=None, ge=1, le=12)
     accepted_terms: bool = Field(default=False)
 
 
@@ -426,6 +448,7 @@ class GoogleAuth(BaseModel):
     # A *returning* Google user signs in without them (the account already has a
     # consent_status); a *new* one cannot — see the age gate in oauth_google().
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    birth_month: int | None = Field(default=None, ge=1, le=12)
     accepted_terms: bool = Field(default=False)
 
 
@@ -440,6 +463,7 @@ class FirebaseAuth(BaseModel):
     username: str | None = Field(default=None, max_length=80)
     display_name: str | None = Field(default=None, max_length=MAX_NAME)
     birth_year: int | None = Field(default=None, ge=1900, le=2200)
+    birth_month: int | None = Field(default=None, ge=1, le=12)
     accepted_terms: bool = Field(default=False)
     # Student vs teacher, read only when this identity has no account yet (mirrors
     # the other sign-up fields above). Normalized in the endpoint.
@@ -732,6 +756,12 @@ class MemberRoleIn(BaseModel):
     role: str = Field(min_length=1, max_length=20)
 
 
+class OwnerTransferIn(BaseModel):
+    """Hand the class to one of its co-teachers (see transfer_ownership)."""
+
+    username: str = Field(min_length=1, max_length=40)
+
+
 class AssignmentCommentNew(BaseModel):
     """A line in the private feedback thread on one student's work."""
 
@@ -928,6 +958,13 @@ def _profile(
         private["consent_status"] = (
             user["consent_status"] if "consent_status" in user.keys() else "none"
         )
+        # Owner-only: where the parent's code went, so the pending screen can say
+        # "we emailed m***@…" and offer a resend — or ask for an address when a
+        # pending account never gave one. Masked, because the owner is the child
+        # and a shoulder-surfer in a classroom should not read the parent's
+        # address off their screen; the child knows whose it is.
+        parent = user["parent_email"] if "parent_email" in user.keys() else None
+        private["parent_email"] = email_send.masked(parent) if parent else None
     return {
         **_mini_user(user),
         **private,
@@ -958,6 +995,22 @@ def _profile(
     }
 
 
+def _completed_years(birth_year: int, birth_month: int | None, today: str) -> int:
+    """How many birthdays this person has CERTAINLY had by ``today`` (an ISO date).
+
+    With a month: the year difference, less one until the birth month has passed —
+    and the birth month itself counts as not passed, because the day is unknown
+    and the boundary cases below all want the younger answer. Without a month
+    (a client that predates it, or a row from before it was collected) this is
+    the bare year difference, and each caller says what it does about the
+    uncertainty that leaves.
+    """
+    years = int(today[:4]) - birth_year
+    if birth_month is not None and int(today[5:7]) <= birth_month:
+        years -= 1
+    return years
+
+
 def _is_adult(user: sqlite3.Row) -> bool:
     """Is this account holder CERTAINLY 18 or over?
 
@@ -967,20 +1020,24 @@ def _is_adult(user: sqlite3.Row) -> bool:
     account with no birth year (a provider sign-in that predates the age gate) is
     not an adult, it is an unknown.
 
-    The stored birth YEAR can't distinguish an 18-year-old from a 17-year-old whose
-    birthday hasn't come round yet, so this asks for the difference that makes 18+
-    true either way. That's a year late for a genuine 18-year-old; being early for
-    a 17-year-old is the error that would actually matter, and this can't make it.
-    (``_check_age_and_terms`` uses the looser year difference for its 13 boundary,
-    where the consequence of the edge is the opposite way round: it hands a child
-    MORE protection, not less.)
+    Two rules, by what the row holds. With a birth MONTH, ``_completed_years`` is
+    exact to the month and already errs young inside the birth month, so 18
+    completed years is the answer. With a YEAR only, the year difference can't
+    distinguish an 18-year-old from a 17-year-old whose birthday hasn't come round
+    yet, so this asks for the difference that makes 18+ true either way (19).
+    That's a year late for a genuine 18-year-old; being early for a 17-year-old is
+    the error that would actually matter, and neither rule can make it.
     """
-    if "birth_year" not in user.keys():
+    keys = user.keys()
+    if "birth_year" not in keys:
         return False
     by = user["birth_year"]
     if not isinstance(by, int):
         return False
-    return (int(cdb.utcnow_iso()[:4]) - by) >= 19
+    bm = user["birth_month"] if "birth_month" in keys else None
+    bm = bm if isinstance(bm, int) else None
+    years = _completed_years(by, bm, cdb.utcnow_iso())
+    return years >= (18 if bm is not None else 19)
 
 
 def _parse_badges(raw: str | None) -> list[str]:
@@ -1192,7 +1249,8 @@ def _check_age_and_terms(creds: Credentials) -> str:
             detail="please accept the Terms to create an account",
             headers={"X-Consent-Required": "age_unknown"},
         )
-    year_now = int(cdb.utcnow_iso()[:4])
+    today = cdb.utcnow_iso()
+    year_now = int(today[:4])
     by = creds.birth_year
     if by is None or not (1900 <= by <= year_now):
         raise HTTPException(
@@ -1200,7 +1258,10 @@ def _check_age_and_terms(creds: Credentials) -> str:
             detail="enter the year you were born",
             headers={"X-Consent-Required": "age_unknown"},
         )
-    return "pending" if (year_now - by) < 13 else "granted"
+    # With a month the boundary is exact (and errs towards the child inside the
+    # birth month); a client that sends none is judged on the year alone, which
+    # counts a 12-year-old as 13 from January — the reason the month is asked for.
+    return "pending" if _completed_years(by, creds.birth_month, today) < 13 else "granted"
 
 
 def _require_consent(user: sqlite3.Row) -> None:
@@ -1309,6 +1370,33 @@ def _require_verified_email(user: sqlite3.Row) -> None:
             status_code=403,
             detail="verify your email to post, comment or follow",
         )
+
+
+def _issue_parent_consent(
+    conn: sqlite3.Connection, user_id: int, parent_email: str, child_username: str
+) -> str:
+    """Mint a parent consent code, store its digest (replacing any pending one for
+    this child) and email it to the parent. Returns the plaintext so a dev build
+    can echo it. A send failure is logged, not raised, for the same reason as the
+    verification code: the account exists and Settings offers a resend."""
+    code = cdb.new_email_code()
+    now = cdb.utcnow_iso()
+    conn.execute(
+        "INSERT INTO parent_consents (user_id, code_hash, expires_at, attempts, created_at) "
+        "VALUES (?, ?, ?, 0, ?) "
+        "ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash, "
+        "expires_at=excluded.expires_at, attempts=0, created_at=excluded.created_at",
+        (user_id, cdb.token_digest(code), cdb.iso_in(EMAIL_CODE_TTL_MIN * 60), now),
+    )
+    try:
+        email_send.send_parent_consent_email(parent_email, code, child_username)
+    except Exception as e:  # pragma: no cover - depends on a live SMTP server
+        log.error(
+            "failed to send parent consent email to %s: %s",
+            email_send.masked(parent_email),
+            type(e).__name__,
+        )
+    return code
 
 
 def _issue_email_verification(conn: sqlite3.Connection, user_id: int, email: str) -> str:
@@ -1534,6 +1622,23 @@ def _require_teacher(conn: sqlite3.Connection, class_id: int, user: sqlite3.Row)
     if member["role"] != "teacher":
         raise HTTPException(status_code=403, detail="only the teacher can do that")
     return classroom
+
+
+def _is_consented_teacher_account(user: sqlite3.Row) -> bool:
+    """Whether this ACCOUNT (not a class role) is a teacher's with consent granted.
+
+    The class role `teacher` is handed out by the owner and, before the check in
+    set_member_role, could land on any active member — a student account, a child
+    whose own consent was still pending. The powers that come with it (every
+    classmate's recordings, grades and private feedback; approving a child into
+    the class, which is the school-consent act itself) are only defensible on an
+    adult who signed up as a teacher, so that is the line both the promotion and
+    the approval draw. Tolerates rows from a DB that predates the columns.
+    """
+    keys = user.keys()
+    role = _normalize_role(user["role"] if "role" in keys else None)
+    consent = user["consent_status"] if "consent_status" in keys else "none"
+    return role == "teacher" and consent == "granted"
 
 
 def _unique_class_code(conn: sqlite3.Connection) -> str:

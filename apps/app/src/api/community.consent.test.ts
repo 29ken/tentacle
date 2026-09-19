@@ -4,7 +4,7 @@
 // false, a provider sign-up just fails with a confusing error and the user is stuck.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, community, needsAgeGate } from "./community.ts";
+import { ApiError, community, isChildProviderRefusal, needsAgeGate } from "./community.ts";
 
 const res = (status: number, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify({ detail: "nope" }), { status, headers });
@@ -30,6 +30,25 @@ describe("age-gate signalling", () => {
     );
     expect(err.consentRequired).toBe("parental_consent_required");
     expect(needsAgeGate(err)).toBe(false);
+  });
+
+  it("tells the under-13 provider refusal apart from the unanswered gate", () => {
+    // A provider sign-up whose age answer is under-13 is refused outright (the
+    // identity is an email of the child's); the sign-in flow lets go of the token
+    // and goes to the username sign-up instead of retrying, so it must not read
+    // as "ask for the birth year again".
+    const refused = new ApiError(
+      "under-13s sign up with a username, a password and a parent's email — go back and choose that",
+      res(400, { "X-Consent-Required": "parent_signup_required" }),
+    );
+    expect(refused.consentRequired).toBe("parent_signup_required");
+    expect(isChildProviderRefusal(refused)).toBe(true);
+    expect(needsAgeGate(refused)).toBe(false);
+    // …and the gate's own 400 is not the refusal.
+    const unasked = new ApiError("nope", res(400, { "X-Consent-Required": "age_unknown" }));
+    expect(isChildProviderRefusal(unasked)).toBe(false);
+    expect(isChildProviderRefusal(new ApiError("nope", res(400)))).toBe(false);
+    expect(isChildProviderRefusal(new Error("offline"))).toBe(false);
   });
 
   it("ignores unrelated failures and non-ApiError throws", () => {

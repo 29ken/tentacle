@@ -26,6 +26,7 @@ import {
   localToday,
   useSavedCopy,
 } from "./shared.tsx";
+import { TEACHER_SEES_PRACTICE } from "./teacherSees.ts";
 import { useDismissOnEscape } from "../community/useDismissOnEscape.ts";
 import { UserText } from "../community/UserText.tsx";
 import { classCardLabel, classCardStatus } from "./classCardStatus.ts";
@@ -269,6 +270,9 @@ function PendingClassCard({
         <span className="hint" style={{ margin: 0 }}>
           Waiting for <UserText>{cls.owner.display_name}</UserText> to approve you
         </span>
+        {/* Said again here, where the approval lands: the join sheet is closed by
+            now, and this card is what a student looks at while they wait. */}
+        <span className="hint" style={{ margin: "4px 0 0" }}>{TEACHER_SEES_PRACTICE}</span>
       </span>
       <span className="class-card-footer">
         <button className="text-btn danger" onClick={cancel} disabled={busy || !online}>
@@ -411,6 +415,9 @@ function JoinOrCreate({
                 Ask your teacher for the class code, then enter it here to ask to join.
               </p>
             )}
+            {/* Before the request goes out, not after: what the roster shows of a
+                student is theirs to know while they can still decide not to ask. */}
+            <p className="hint" style={{ marginTop: 6 }}>{TEACHER_SEES_PRACTICE}</p>
           </>
         ) : (
           <>
