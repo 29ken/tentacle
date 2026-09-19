@@ -640,7 +640,7 @@ const windowIconStyle: CSSProperties = {
 
 const windowTitleStyle: CSSProperties = {
   flex: "1 1 auto",
-  fontSize: 12,
+  fontSize: "0.75rem",
   letterSpacing: ".02em",
   color: "rgba(255,255,255,.72)",
 };
@@ -655,7 +655,7 @@ const windowCloseStyle: CSSProperties = {
   border: "none",
   background: "transparent",
   color: "rgba(255,255,255,.75)",
-  fontSize: 14,
+  fontSize: 14, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -670,7 +670,7 @@ const bodyStyle: CSSProperties = {
 
 const hintStyle: CSSProperties = {
   margin: 0,
-  fontSize: 11,
+  fontSize: "0.6875rem",
   lineHeight: 1.35,
   color: "rgba(255,255,255,.62)",
 };
@@ -678,7 +678,7 @@ const hintStyle: CSSProperties = {
 const monoStyle: CSSProperties = {
   fontFamily: "var(--font-mono, ui-monospace, monospace)",
   fontVariantNumeric: "tabular-nums",
-  fontSize: 12,
+  fontSize: "0.75rem",
   color: "rgba(255,255,255,.82)",
 };
 
@@ -695,7 +695,7 @@ const footRowStyle: CSSProperties = {
 
 const tunerNoteStyle: CSSProperties = {
   textAlign: "center",
-  fontSize: 34,
+  fontSize: "2.125rem",
   fontWeight: 700,
   lineHeight: 1.05,
   fontVariantNumeric: "tabular-nums",
@@ -759,7 +759,7 @@ const bpmNumStyle: CSSProperties = {
   textAlign: "center",
   fontFamily: "var(--font-mono, ui-monospace, monospace)",
   fontVariantNumeric: "tabular-nums",
-  fontSize: 30,
+  fontSize: "1.875rem",
   fontWeight: 700,
   lineHeight: 1,
 };
@@ -774,7 +774,7 @@ const stepBtnStyle: CSSProperties = {
   border: "none",
   background: "rgba(255,255,255,.12)",
   color: "#fff",
-  fontSize: 19,
+  fontSize: 19, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -796,7 +796,7 @@ const playBtnStyle = (on: boolean): CSSProperties => ({
   border: "none",
   background: on ? "#fff" : "rgba(255,255,255,.12)",
   color: on ? "#111" : "#fff",
-  fontSize: 14,
+  fontSize: 14, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -812,7 +812,7 @@ const sigSelectStyle: CSSProperties = {
   background: "rgba(255,255,255,.12)",
   color: "#fff",
   fontFamily: "inherit",
-  fontSize: 13,
+  fontSize: 16, // px on purpose: 16px keeps iOS from zooming the page on focus (a select is a form control too)
   lineHeight: 1,
   textAlign: "center",
   textAlignLast: "center",
@@ -835,7 +835,7 @@ const pillBtnStyle: CSSProperties = {
   background: "rgba(255,255,255,.12)",
   color: "#fff",
   fontFamily: "inherit",
-  fontSize: 13,
+  fontSize: "0.8125rem",
   lineHeight: 1,
   cursor: "pointer",
 };

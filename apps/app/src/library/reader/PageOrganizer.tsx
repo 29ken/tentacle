@@ -842,12 +842,12 @@ const headerStyle: CSSProperties = {
   borderBottom: "1px solid rgba(255,255,255,.1)",
 };
 
-const headerTitleStyle: CSSProperties = { flex: "1 1 auto", fontWeight: 600, fontSize: 16 };
-const headerHintStyle: CSSProperties = { fontSize: 13, color: "rgba(255,255,255,.5)" };
+const headerTitleStyle: CSSProperties = { flex: "1 1 auto", fontWeight: 600, fontSize: "1rem" };
+const headerHintStyle: CSSProperties = { fontSize: "0.8125rem", color: "rgba(255,255,255,.5)" };
 const tipStyle: CSSProperties = {
   margin: 0,
   padding: "8px 14px 0",
-  fontSize: 12,
+  fontSize: "0.75rem",
   color: "rgba(255,255,255,.45)",
 };
 
@@ -928,7 +928,7 @@ const tilePlaceholderStyle: CSSProperties = {
   alignItems: "center",
   justifyContent: "center",
   color: "#999",
-  fontSize: 13,
+  fontSize: "0.8125rem",
 };
 
 const tileBadgeStyle: CSSProperties = {
@@ -941,7 +941,7 @@ const tileBadgeStyle: CSSProperties = {
   borderRadius: 9,
   background: "rgba(0,0,0,.62)",
   color: "#fff",
-  fontSize: 11,
+  fontSize: "0.6875rem",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -956,7 +956,7 @@ const tileCropStyle: CSSProperties = {
   borderRadius: 9,
   background: "rgba(0,0,0,.62)",
   color: "#fff",
-  fontSize: 11,
+  fontSize: 11, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -972,7 +972,7 @@ const tileCheckStyle = (selected: boolean): CSSProperties => ({
   background: selected ? "#4c9aff" : "rgba(0,0,0,.35)",
   border: selected ? "none" : "1px solid rgba(255,255,255,.7)",
   color: "#fff",
-  fontSize: 12,
+  fontSize: 12, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -992,7 +992,7 @@ const actionBtnStyle: CSSProperties = {
   border: "1px solid rgba(255,255,255,.2)",
   background: "transparent",
   color: "#fff",
-  fontSize: 14,
+  fontSize: "0.875rem",
   cursor: "pointer",
 };
 
@@ -1002,7 +1002,7 @@ const ghostBtnStyle: CSSProperties = {
   border: "none",
   background: "transparent",
   color: "#4c9aff",
-  fontSize: 15,
+  fontSize: "0.9375rem",
   fontWeight: 600,
   cursor: "pointer",
 };
@@ -1010,7 +1010,7 @@ const ghostBtnStyle: CSSProperties = {
 const statusStyle: CSSProperties = {
   margin: 0,
   padding: "0 14px 10px",
-  fontSize: 13,
+  fontSize: "0.8125rem",
   color: "rgba(255,255,255,.7)",
   textAlign: "center",
 };
@@ -1042,9 +1042,9 @@ const sheetHeadStyle: CSSProperties = {
   gap: 12,
 };
 
-const sheetTitleStyle: CSSProperties = { fontWeight: 600, fontSize: 16 };
+const sheetTitleStyle: CSSProperties = { fontWeight: 600, fontSize: "1rem" };
 
-const optionHintStyle: CSSProperties = { margin: 0, fontSize: 13, color: "rgba(255,255,255,.55)" };
+const optionHintStyle: CSSProperties = { margin: 0, fontSize: "0.8125rem", color: "rgba(255,255,255,.55)" };
 
 const sheetPrimaryStyle: CSSProperties = {
   padding: "12px 14px",
@@ -1052,7 +1052,7 @@ const sheetPrimaryStyle: CSSProperties = {
   border: "none",
   background: "#4c9aff",
   color: "#fff",
-  fontSize: 15,
+  fontSize: "0.9375rem",
   fontWeight: 600,
   cursor: "pointer",
 };
@@ -1065,7 +1065,7 @@ const sheetSecondaryStyle: CSSProperties = {
   border: "1px solid rgba(255,255,255,.25)",
   background: "transparent",
   color: "#fff",
-  fontSize: 15,
+  fontSize: "0.9375rem",
   fontWeight: 600,
   cursor: "pointer",
 };
@@ -1078,7 +1078,7 @@ const sheetDestructiveStyle: CSSProperties = {
   border: "1px solid rgba(255,120,110,.4)",
   background: "transparent",
   color: "#ff9a94",
-  fontSize: 15,
+  fontSize: "0.9375rem",
   fontWeight: 600,
   cursor: "pointer",
 };
@@ -1089,14 +1089,14 @@ const sheetCancelStyle: CSSProperties = {
   border: "none",
   background: "transparent",
   color: "#4c9aff",
-  fontSize: 15,
+  fontSize: "0.9375rem",
   fontWeight: 600,
   cursor: "pointer",
 };
 
 const errorStyle: CSSProperties = {
   margin: 0,
-  fontSize: 13,
+  fontSize: "0.8125rem",
   color: "#ff9a94",
   textAlign: "center",
 };

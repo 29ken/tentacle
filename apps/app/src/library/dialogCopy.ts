@@ -82,7 +82,7 @@ const en: LibraryDialogCopy = {
   renameFolder: "Rename folder",
   nameSheet: "Name this sheet music",
   notSentFromOtherDevice: (t) =>
-    `“${t}” was added on another device and its pages haven't been sent to your account yet.\n\nOpen it on that device to send it, or import the same file here.`,
+    `“${t}” was added on another device and its pages haven't been sent to your account yet.\n\nOn that device, open Tentacle signed in and it will be sent — a large scan is sent from the reader’s ⚙ menu, “Send to your account”. Or import the same file here.`,
   downloadFailed: (t) => `“${t}” couldn't be downloaded. Check your connection and try again.`,
   sizeLockedByMarks: "Size is locked because you've marked up this piece.",
   marksDropped: (n) =>
@@ -115,7 +115,7 @@ const es: LibraryDialogCopy = {
   renameFolder: "Renombrar carpeta",
   nameSheet: "Ponle nombre a esta partitura",
   notSentFromOtherDevice: (t) =>
-    `«${t}» se añadió en otro dispositivo y sus páginas aún no se han enviado a tu cuenta.\n\nÁbrela en ese dispositivo para enviarlas, o importa el mismo archivo aquí.`,
+    `«${t}» se añadió en otro dispositivo y sus páginas aún no se han enviado a tu cuenta.\n\nEn ese dispositivo, abre Tentacle con la sesión iniciada y se enviarán — un escaneo grande se envía desde el menú ⚙ del lector, «Enviar a tu cuenta». O importa el mismo archivo aquí.`,
   downloadFailed: (t) => `No se pudo descargar «${t}». Comprueba la conexión e inténtalo de nuevo.`,
   sizeLockedByMarks: "El tamaño está bloqueado porque has anotado esta pieza.",
   marksDropped: (n) =>
@@ -148,7 +148,7 @@ const fr: LibraryDialogCopy = {
   renameFolder: "Renommer le dossier",
   nameSheet: "Nomme cette partition",
   notSentFromOtherDevice: (t) =>
-    `« ${t} » a été ajouté sur un autre appareil et ses pages n'ont pas encore été envoyées à ton compte.\n\nOuvre-le sur cet appareil pour les envoyer, ou importe le même fichier ici.`,
+    `« ${t} » a été ajouté sur un autre appareil et ses pages n'ont pas encore été envoyées à ton compte.\n\nSur cet appareil, ouvre Tentacle connecté et elles seront envoyées — un scan volumineux s’envoie depuis le menu ⚙ du lecteur, « Envoyer à ton compte ». Ou importe le même fichier ici.`,
   downloadFailed: (t) => `« ${t} » n'a pas pu être téléchargé. Vérifie ta connexion et réessaie.`,
   sizeLockedByMarks: "La taille est verrouillée parce que tu as annoté ce morceau.",
   marksDropped: (n) =>
@@ -181,7 +181,7 @@ const de: LibraryDialogCopy = {
   renameFolder: "Ordner umbenennen",
   nameSheet: "Gib diesen Noten einen Namen",
   notSentFromOtherDevice: (t) =>
-    `„${t}“ wurde auf einem anderen Gerät hinzugefügt, und die Seiten wurden noch nicht an dein Konto gesendet.\n\nÖffne es dort, um sie zu senden, oder importiere dieselbe Datei hier.`,
+    `„${t}“ wurde auf einem anderen Gerät hinzugefügt, und die Seiten wurden noch nicht an dein Konto gesendet.\n\nÖffne Tentacle dort angemeldet, dann werden sie gesendet — ein großer Scan wird über das ⚙-Menü des Readers gesendet, „An dein Konto senden“. Oder importiere dieselbe Datei hier.`,
   downloadFailed: (t) => `„${t}“ konnte nicht heruntergeladen werden. Prüfe die Verbindung und versuch es noch einmal.`,
   sizeLockedByMarks: "Die Größe ist gesperrt, weil du dieses Stück markiert hast.",
   marksDropped: (n) =>
@@ -214,7 +214,7 @@ const it: LibraryDialogCopy = {
   renameFolder: "Rinomina cartella",
   nameSheet: "Dai un nome a questo spartito",
   notSentFromOtherDevice: (t) =>
-    `«${t}» è stato aggiunto su un altro dispositivo e le sue pagine non sono ancora state inviate al tuo account.\n\nAprilo su quel dispositivo per inviarle, oppure importa qui lo stesso file.`,
+    `«${t}» è stato aggiunto su un altro dispositivo e le sue pagine non sono ancora state inviate al tuo account.\n\nSu quel dispositivo, apri Tentacle con l’accesso effettuato e verranno inviate — una scansione grande si invia dal menu ⚙ del lettore, «Invia al tuo account». Oppure importa qui lo stesso file.`,
   downloadFailed: (t) => `Impossibile scaricare «${t}». Controlla la connessione e riprova.`,
   sizeLockedByMarks: "La dimensione è bloccata perché hai annotato questo brano.",
   marksDropped: (n) =>
@@ -247,7 +247,7 @@ const ru: LibraryDialogCopy = {
   renameFolder: "Переименовать папку",
   nameSheet: "Назови эти ноты",
   notSentFromOtherDevice: (t) =>
-    `«${t}» добавлено на другом устройстве, и его страницы ещё не отправлены в твой аккаунт.\n\nОткрой его на том устройстве, чтобы отправить, или импортируй тот же файл здесь.`,
+    `«${t}» добавлено на другом устройстве, и его страницы ещё не отправлены в твой аккаунт.\n\nНа том устройстве открой Tentacle, войдя в аккаунт, и они отправятся — большой скан отправляется из меню ⚙ читалки, «Отправить в аккаунт». Или импортируй тот же файл здесь.`,
   downloadFailed: (t) => `Не удалось скачать «${t}». Проверь соединение и попробуй ещё раз.`,
   sizeLockedByMarks: "Размер заблокирован, потому что в этой пьесе есть твои пометки.",
   marksDropped: (n) => `Не удалось привязать к нотам пометок: ${n}. Они удалены.`,
@@ -276,7 +276,7 @@ const zh: LibraryDialogCopy = {
   renameFolder: "重命名文件夹",
   nameSheet: "给这份乐谱起个名字",
   notSentFromOtherDevice: (t) =>
-    `“${t}”是在另一台设备上添加的，页面还没有发送到你的账户。\n\n在那台设备上打开它以发送，或在此处导入同一文件。`,
+    `“${t}”是在另一台设备上添加的，页面还没有发送到你的账户。\n\n在那台设备上登录并打开 Tentacle 即可发送 — 大体积扫描件需在阅读器的 ⚙ 菜单中选择“发送到你的账户”。或在此处导入同一文件。`,
   downloadFailed: (t) => `无法下载“${t}”。请检查网络后重试。`,
   sizeLockedByMarks: "你已在这首曲子上做了标记，因此大小已锁定。",
   marksDropped: (n) => `有 ${n} 个标记无法对应到乐谱，已被移除。`,
@@ -308,7 +308,7 @@ const ja: LibraryDialogCopy = {
   renameFolder: "フォルダ名を変更",
   nameSheet: "この楽譜に名前を付ける",
   notSentFromOtherDevice: (t) =>
-    `「${t}」は別の端末で追加され、ページはまだアカウントに送られていません。\n\nその端末で開いて送るか、同じファイルをここで読み込んでください。`,
+    `「${t}」は別の端末で追加され、ページはまだアカウントに送られていません。\n\nその端末でサインインした状態で Tentacle を開くと送られます — 大きなスキャンはリーダーの ⚙ メニュー「アカウントに送る」から送ります。または同じファイルをここで読み込んでください。`,
   downloadFailed: (t) => `「${t}」をダウンロードできませんでした。接続を確認してもう一度お試しください。`,
   sizeLockedByMarks: "この曲に書き込みがあるため、サイズは固定されています。",
   marksDropped: (n) => `${n} 件の書き込みを楽譜に対応づけられなかったため削除しました。`,
@@ -340,7 +340,7 @@ const ko: LibraryDialogCopy = {
   renameFolder: "폴더 이름 바꾸기",
   nameSheet: "이 악보의 이름을 정하세요",
   notSentFromOtherDevice: (t) =>
-    `“${t}”은(는) 다른 기기에서 추가되었고, 페이지가 아직 계정으로 전송되지 않았습니다.\n\n그 기기에서 열어 전송하거나, 같은 파일을 여기서 가져오세요.`,
+    `“${t}”은(는) 다른 기기에서 추가되었고, 페이지가 아직 계정으로 전송되지 않았습니다.\n\n그 기기에서 로그인한 상태로 Tentacle을 열면 전송됩니다 — 큰 스캔은 리더의 ⚙ 메뉴에서 ‘내 계정으로 보내기’로 보냅니다. 또는 같은 파일을 여기서 가져오세요.`,
   downloadFailed: (t) => `“${t}”을(를) 내려받지 못했습니다. 연결을 확인하고 다시 시도하세요.`,
   sizeLockedByMarks: "이 곡에 표시를 했기 때문에 크기가 고정되어 있습니다.",
   marksDropped: (n) => `표시 ${n}개를 악보에 맞추지 못해 삭제했습니다.`,

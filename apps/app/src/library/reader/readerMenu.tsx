@@ -77,17 +77,17 @@ export const menuBackRowStyle: CSSProperties = {
 };
 
 export const menuLabelStyle: CSSProperties = {
-  fontSize: 14,
+  fontSize: "0.875rem",
   color: "rgba(255,255,255,.92)",
 };
 
 export const menuActionLabelStyle: CSSProperties = {
-  fontSize: 14,
+  fontSize: "0.875rem",
   color: "#fff",
 };
 
 export const menuHintStyle: CSSProperties = {
-  fontSize: 11,
+  fontSize: "0.6875rem",
   color: "rgba(255,255,255,.45)",
   flex: "0 0 auto",
 };
@@ -95,7 +95,7 @@ export const menuHintStyle: CSSProperties = {
 export const menuChevronStyle: CSSProperties = {
   display: "flex",
   alignItems: "center",
-  fontSize: 14,
+  fontSize: 14, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   color: "rgba(255,255,255,.55)",
   flex: "0 0 auto",
 };
@@ -127,7 +127,7 @@ export const segBtnStyle = (on: boolean): CSSProperties => ({
   border: "none",
   background: on ? "#fff" : "transparent",
   color: on ? "#111" : "rgba(255,255,255,.85)",
-  fontSize: 14,
+  fontSize: "0.875rem",
   fontWeight: on ? 600 : 400,
   lineHeight: 1,
   cursor: "pointer",

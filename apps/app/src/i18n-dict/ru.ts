@@ -6,6 +6,19 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Sending that scan to your account…": "Отправляем скан в ваш аккаунт…",
+ "Scan storage isn't available right now — try again later.": "Хранилище сканов сейчас недоступно — попробуйте позже.",
+ "until a parent approves": "пока родитель не одобрит",
+ "needs your birth year": "нужен год рождения",
+ "Send to your account ({size} MB)": "Отправить в аккаунт ({size} МБ)",
+ "over 100 MB — can’t be sent": "больше 100 МБ — отправить нельзя",
+ "Sent to your account.": "Отправлено в аккаунт.",
+ "Your account is out of room for scans.": "В аккаунте закончилось место для сканов.",
+ "That scan is too large for your account.": "Этот скан слишком большой для аккаунта.",
+ "That scan is no longer on this device.": "Этого скана больше нет на этом устройстве.",
+ "Couldn't send that scan — check your connection and try again.": "Не удалось отправить скан — проверь соединение и попробуй ещё раз.",
+ "Scans that haven't reached your account stay on this device until they do.": "Сканы, которые ещё не попали в ваш аккаунт, остаются на этом устройстве, пока не будут отправлены.",
+ "update Tentacle to keep your markings in sync": "Обновите Tentacle, чтобы ваши пометки продолжали синхронизироваться",
  "This notice is currently available in English only.": "Это уведомление пока доступно только на английском языке.",
  "Takes over about {minutes} minutes may be too big to save": "Записи длиннее примерно {minutes} минут могут оказаться слишком большими для сохранения",
  "An unfinished lesson recording will be deleted — finish it first?": "Незавершённая запись урока будет удалена — сначала завершить её?",

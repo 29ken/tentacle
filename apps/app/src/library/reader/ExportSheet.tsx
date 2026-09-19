@@ -139,8 +139,8 @@ const headStyle: CSSProperties = {
   gap: 12,
 };
 
-const titleStyle: CSSProperties = { fontWeight: 600, fontSize: 16 };
-const hintStyle: CSSProperties = { fontSize: 13, color: "rgba(255,255,255,.5)" };
+const titleStyle: CSSProperties = { fontWeight: 600, fontSize: "1rem" };
+const hintStyle: CSSProperties = { fontSize: "0.8125rem", color: "rgba(255,255,255,.5)" };
 
 const optionRowStyle: CSSProperties = {
   display: "flex",
@@ -157,8 +157,8 @@ const optionTextStyle: CSSProperties = {
   minWidth: 0,
 };
 
-const optionLabelStyle: CSSProperties = { fontSize: 15, fontWeight: 600 };
-const optionHintStyle: CSSProperties = { fontSize: 12, color: "rgba(255,255,255,.45)" };
+const optionLabelStyle: CSSProperties = { fontSize: "0.9375rem", fontWeight: 600 };
+const optionHintStyle: CSSProperties = { fontSize: "0.75rem", color: "rgba(255,255,255,.45)" };
 
 const switchStyle = (on: boolean): CSSProperties => ({
   flex: "0 0 auto",
@@ -192,7 +192,7 @@ const primaryStyle: CSSProperties = {
   border: "none",
   background: "#4c9aff",
   color: "#fff",
-  fontSize: 15,
+  fontSize: "0.9375rem",
   fontWeight: 600,
   cursor: "pointer",
 };
@@ -203,14 +203,14 @@ const cancelStyle: CSSProperties = {
   border: "none",
   background: "transparent",
   color: "#4c9aff",
-  fontSize: 15,
+  fontSize: "0.9375rem",
   fontWeight: 600,
   cursor: "pointer",
 };
 
 const errorStyle: CSSProperties = {
   margin: 0,
-  fontSize: 13,
+  fontSize: "0.8125rem",
   color: "#ff9a94",
   textAlign: "center",
 };

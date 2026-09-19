@@ -1,7 +1,17 @@
-import { deleteScan, discardFetched, fetchScan, listScans, uploadScan } from "../../api/scans.ts";
+import {
+  deleteScan,
+  discardFetched,
+  fetchScan,
+  listScans,
+  uploadScan,
+  type UploadResult,
+} from "../../api/scans.ts";
+import type { ConsentRequirement } from "../../api/community.ts";
 import { accountScope } from "../../state/accountScope.ts";
 import { useCommunityAuth } from "../../state/useCommunityAuth.ts";
 import { parkedScans, useImports, type SavedImport } from "../../state/useImports.ts";
+import { notify } from "../../ui/notices.ts";
+import { libraryHold, libraryHoldCopy } from "../syncHold.ts";
 import { notePiece, pieceManifest } from "./shelfPieces.ts";
 import type { ShelfPiece } from "./shelfDoc.ts";
 
@@ -30,6 +40,68 @@ import type { ShelfPiece } from "./shelfDoc.ts";
  *  cover ordinary sheet music comfortably — a resampled scan is well under it — while
  *  leaving the genuinely enormous imports as a deliberate act. */
 export const AUTO_UPLOAD_MAX = 25 * 1024 * 1024;
+
+/**
+ * The most the server will store for one scan — its `TENTACLE_MAX_SCAN_BYTES` default.
+ * Copied here so the reader's "Send to your account" row can say a scan cannot be sent
+ * BEFORE the player waits through a 100 MB upload that ends in a 413. A server configured
+ * lower still answers 413, which the send reports the same way; this only saves the wait
+ * in the common case.
+ */
+export const SERVER_SCAN_MAX = 100 * 1024 * 1024;
+
+/** How the reader's "Send to your account" row should look for the open scan. */
+export interface SendRowState {
+  /** The row is there at all: the scan is over the auto-upload threshold — the sweep
+   *  will never send it unasked — this device is signed in, and the account does not
+   *  hold it yet. A scan the sweep handles, or one already on the account, has no row. */
+  visible: boolean;
+  /** Over the server's ceiling: the row explains instead of offering. */
+  tooBig: boolean;
+  /** The server refuses this account's library until consent lands (library/syncHold):
+   *  the row explains instead of offering, in the hold's own words (`sendHoldHint`). */
+  held: boolean;
+  /** Tappable: visible, sendable, online, not held, and not already on its way. */
+  enabled: boolean;
+}
+
+/**
+ * The row's visibility and state, as a pure decision so the rule is testable without
+ * mounting the reader. `online` is the app's reachability signal (state/useConnectivity),
+ * not merely the link: a row that starts a 40 MB upload on a captive portal would sit
+ * at "Sending…" until the deadline. `held` is `libraryHold() !== null`: the sweep's own
+ * pushes have already been refused until a parent (or a birth year) answers for the
+ * account, so a tap here would be a 40 MB upload ending in the same 403.
+ */
+export function sendRowState(
+  scan: { byteSize: number } | null | undefined,
+  signedIn: boolean,
+  onAccount: boolean,
+  online: boolean,
+  sending: boolean,
+  held = false,
+  max: number = AUTO_UPLOAD_MAX,
+  ceiling: number = SERVER_SCAN_MAX,
+): SendRowState {
+  const visible = !!scan && scan.byteSize > max && signedIn && !onAccount;
+  const tooBig = visible && scan.byteSize > ceiling;
+  return { visible, tooBig, held: visible && held, enabled: visible && !tooBig && !held && online && !sending };
+}
+
+/**
+ * The row's hint while the account's library is on hold — a phrase, not the Library's
+ * full sentence (`libraryHoldCopy`), because the hint sits beside the row's label in a
+ * menu that has no room for a line of prose. The Library, one tap away, has the sentence
+ * and the birth-year button. Fixed English strings on purpose, like every other hint in
+ * that menu: each has a dictionary entry in every locale.
+ */
+export function sendHoldHint(hold: ConsentRequirement): string {
+  return hold === "age_unknown" ? "needs your birth year" : "until a parent approves";
+}
+
+/** The size the row names, in whole megabytes — rounded up, so a 25.2 MB scan never
+ *  reads "25 MB" beside a rule that sends 25 MB scans by itself. */
+export const wholeMb = (bytes: number): number => Math.ceil(bytes / (1024 * 1024));
 
 /** Scans currently uploading, so a sweep landing on top of a slow one doesn't start it
  *  twice. Module-level rather than in a store: it is transport bookkeeping, and nothing
@@ -70,32 +142,100 @@ function announce(): void {
   }
 }
 
+/** Why a send did not land, beyond what the upload itself says: `busy` is an upload of
+ *  this same scan already on the wire, `missing` a row whose file is not on the device. */
+export type SendResult = UploadResult | "busy" | "missing";
+
 /**
- * Send one scan's bytes to the account.
+ * Send one scan's bytes to the account, and say what happened.
  *
  * Reads through `readBytes`, which is the no-base64 path — the whole file arrives as one
- * ArrayBuffer instead of four copies and a per-byte loop.
+ * ArrayBuffer instead of four copies and a per-byte loop. The sweep only needs a yes or
+ * no (`pushScan`); the reader's "Send to your account" row is a deliberate act by the
+ * player, who is owed the reason when it fails — out of room on the account is something
+ * they can do something about, a dead network is something they can wait out.
  */
-export async function pushScan(scan: SavedImport): Promise<boolean> {
-  if (inFlight.has(scan.id)) return false;
+export async function sendScan(scan: SavedImport): Promise<SendResult> {
+  if (inFlight.has(scan.id)) return "busy";
   inFlight.add(scan.id);
   try {
     const bytes = await useImports.getState().readBytes(scan.id);
     // The row exists but the file doesn't — storage was cleared, or the import half
     // failed. Nothing to send, and nothing to fix here.
-    if (!bytes || !bytes.length) return false;
+    if (!bytes || !bytes.length) return "missing";
     const result = await uploadScan(scan.id, bytes);
-    if (result !== "ok") return false;
+    if (result !== "ok") return result;
     // …into the set for the session that sent it; a sign-out mid-upload does not credit
     // the next account with the file.
     if (current()) stored.add(scan.id);
     announce();
-    return true;
+    return "ok";
   } catch {
-    return false;
+    return "failed";
   } finally {
     inFlight.delete(scan.id);
   }
+}
+
+/** The sweep's view of `sendScan`: did the account take it. */
+export async function pushScan(scan: SavedImport): Promise<boolean> {
+  return (await sendScan(scan)) === "ok";
+}
+
+/**
+ * The one line the player sees after tapping "Send to your account", per outcome.
+ * Fixed English sentences on purpose (ui/notices.ts): each has a dictionary entry in
+ * every locale, so the notice bar's exact-match translator renders it. `busy` says
+ * nothing — the upload it collided with will report for both. `consent` is the hold's
+ * own sentence (library/syncHold): the server refused on a good connection, and "check
+ * your connection" sent the player to the wifi settings for something a parent has to
+ * answer. `hold` is what the server said it is waiting on — `libraryHold()`, which the
+ * upload that just came back has set; a refusal with no hold on record is read as the
+ * parental one, the answer the server gives an under-13 it knows the age of.
+ */
+export function sendOutcomeCopy(result: SendResult, hold: ConsentRequirement | null = libraryHold()): string | null {
+  switch (result) {
+    case "ok":
+      return "Sent to your account.";
+    case "quota":
+      return "Your account is out of room for scans.";
+    case "too-big":
+      return "That scan is too large for your account.";
+    case "consent":
+      return libraryHoldCopy(hold ?? "parental_consent_required");
+    case "unavailable":
+      return "Scan storage isn't available right now — try again later.";
+    case "missing":
+      return "That scan is no longer on this device.";
+    case "busy":
+      return null;
+    default:
+      return "Couldn't send that scan — check your connection and try again.";
+  }
+}
+
+/** The progress line for a send under way. Fixed English, like the outcomes above. */
+export const SENDING_COPY = "Sending that scan to your account…";
+
+/**
+ * The reader's deliberate send: say it has started, upload, then tell the player how
+ * it went — all through the app-wide notice, under one key per scan so each line takes
+ * the last one's place. The tap closes the menu, and a 40 MB upload can take minutes;
+ * the row's own "Sending…" hint sits behind that closed menu, so without the first
+ * notice nothing on screen said anything was happening. It stays until the outcome
+ * replaces it (no lifetime of its own — a long upload must not outlast its progress
+ * line), and a second tap that finds the upload already on its way re-shows it rather
+ * than saying nothing: the in-flight send reports for both. Never rejects — `sendScan`
+ * already folds every failure into a result.
+ */
+export async function sendScanFromReader(scan: SavedImport): Promise<SendResult> {
+  const key = `scan-send:${scan.id}`;
+  notify({ text: SENDING_COPY, key, ttlMs: null });
+  const result = await sendScan(scan);
+  if (result === "busy") return result;
+  const text = sendOutcomeCopy(result);
+  if (text) notify({ text, key });
+  return result;
 }
 
 /**
@@ -105,8 +245,9 @@ export async function pushScan(scan: SavedImport): Promise<boolean> {
  * forty ordinary parts is not stuck behind one enormous one, and an interrupted sweep has
  * still delivered the most pieces it could.
  *
- * Returns the ids left unsent because they are over the auto threshold, so the caller can
- * surface them rather than having them silently never arrive.
+ * Returns the ids left unsent because they are over the auto threshold. The reader is
+ * where those are surfaced — its menu offers "Send to your account" for exactly the scans
+ * this sweep leaves (`sendRowState`) — so a caller may ignore the list.
  */
 /**
  * What a sweep would send, given what is here and what the account already has.

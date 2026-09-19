@@ -1236,7 +1236,7 @@ export function ScanCapture({
               display: "flex",
               alignItems: "center",
               gap: 10,
-              fontSize: 13,
+              fontSize: "0.8125rem",
             }}
           >
             <span style={{ flex: 1 }}>
@@ -1406,7 +1406,7 @@ export function ScanCapture({
                     background: enhanceMode === mode ? "rgba(255,255,255,0.92)" : "rgba(0,0,0,0.55)",
                     color: enhanceMode === mode ? "#000" : "#eee",
                     font: "inherit",
-                    fontSize: 13,
+                    fontSize: "0.8125rem",
                   }}
                 >
                   {label}
@@ -1428,7 +1428,7 @@ export function ScanCapture({
                     background: splitSpreads ? "rgba(64,140,255,0.28)" : "rgba(0,0,0,0.55)",
                     color: splitSpreads ? "#cfe4ff" : "#eee",
                     font: "inherit",
-                    fontSize: 13,
+                    fontSize: "0.8125rem",
                   }}
                 >
                   {splitSpreads ? "Splits into 2 pages" : "Keep as 1 page"}

@@ -6,6 +6,19 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Sending that scan to your account…": "Invio della scansione al tuo account…",
+ "Scan storage isn't available right now — try again later.": "L’archivio delle scansioni non è disponibile al momento — riprova più tardi.",
+ "until a parent approves": "finché un genitore non approva",
+ "needs your birth year": "serve il tuo anno di nascita",
+ "Send to your account ({size} MB)": "Invia al tuo account ({size} MB)",
+ "over 100 MB — can’t be sent": "oltre 100 MB — non può essere inviato",
+ "Sent to your account.": "Inviato al tuo account.",
+ "Your account is out of room for scans.": "Il tuo account non ha più spazio per le scansioni.",
+ "That scan is too large for your account.": "Quella scansione è troppo grande per il tuo account.",
+ "That scan is no longer on this device.": "Quella scansione non è più su questo dispositivo.",
+ "Couldn't send that scan — check your connection and try again.": "Impossibile inviare quella scansione — controlla la connessione e riprova.",
+ "Scans that haven't reached your account stay on this device until they do.": "Le scansioni che non hanno ancora raggiunto il tuo account restano su questo dispositivo finché non ci arrivano.",
+ "update Tentacle to keep your markings in sync": "Aggiorna Tentacle per mantenere sincronizzate le tue annotazioni",
  "This notice is currently available in English only.": "Questo avviso è al momento disponibile solo in inglese.",
  "Takes over about {minutes} minutes may be too big to save": "Le registrazioni oltre circa {minutes} minuti potrebbero essere troppo grandi per essere salvate",
  "An unfinished lesson recording will be deleted — finish it first?": "Una registrazione di lezione non completata verrà eliminata — completarla prima?",
