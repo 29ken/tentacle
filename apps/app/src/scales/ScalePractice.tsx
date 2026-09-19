@@ -723,7 +723,7 @@ export function ScalePractice({
           <button
             type="button"
             className="tonal"
-            style={{ fontSize: 12 }}
+            style={{ fontSize: "0.75rem" }}
             aria-pressed={saved}
             onClick={() => toggleFavorite(setup)}
             title={
@@ -754,7 +754,7 @@ export function ScalePractice({
               type="button"
               className="tonal"
               style={{
-                fontSize: 12,
+                fontSize: "0.75rem",
                 outline: setupId(f) === setupId(setup) ? "2px solid var(--md-primary)" : undefined,
               }}
               disabled={active}
@@ -798,7 +798,7 @@ export function ScalePractice({
                 type="button"
                 className="tonal"
                 style={{
-                  fontSize: 12,
+                  fontSize: "0.75rem",
                   opacity: progress.cleared[i] ? 0.65 : 1,
                   outline: i === progress.next ? "2px solid var(--md-primary)" : undefined,
                 }}
