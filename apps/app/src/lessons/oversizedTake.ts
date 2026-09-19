@@ -73,3 +73,40 @@ export function takeOutcome(plan: Exclude<TakePlan, "refuse">, stored: boolean):
 export function wholeMb(sizeBytes: number): number {
   return Math.round(sizeBytes / (1024 * 1024));
 }
+
+/**
+ * The bitrate a take is assumed to be recorded at, in kbit/s — for warning the
+ * player while a long lesson is still running, since the size itself is unknown
+ * until Stop (one Blob, no timeslice; see the note above).
+ *
+ * The recorder never asks MediaRecorder for a bitrate (useLessonRecorder passes
+ * only a mime type), so this is the platform default, MEASURED rather than
+ * looked up: WebKit passes no outputBitRate to Apple's AAC encoder, and that
+ * encoder, given a one-minute mono 48 kHz track with its defaults (afconvert -d
+ * aac — the same AudioToolbox path a WKWebView take goes through), wrote 411 KB,
+ * ≈ 55 kbit/s. Opus on Android/Chrome, left on OPUS_AUTO for mono at 48 kHz,
+ * sits at ≈ 51. Rounded UP to 64 so the estimate errs early: a warning a few
+ * minutes early costs a glance, one a few minutes late costs the lesson. A device
+ * that records stereo or at a higher default is past the cap sooner than this
+ * says — the line is advisory, and the cap check at Stop is what decides.
+ */
+export const ASSUMED_TAKE_KBPS = 64;
+
+/** How far into the estimate the warning appears. Late enough that an ordinary
+ *  hour-long lesson never sees it, early enough to stop and split before the cap. */
+export const NEAR_CAP_FRACTION = 0.9;
+
+/**
+ * About how many minutes fit under the cap at the assumed bitrate, rounded DOWN
+ * to a multiple of five: the sentence says "about", and a round number that
+ * errs short is the honest side of an estimate this rough.
+ */
+export function estimatedMaxMinutes(): number {
+  const seconds = (MAX_UPLOAD_MB * 1024 * 1024 * 8) / (ASSUMED_TAKE_KBPS * 1000);
+  return Math.floor(seconds / 60 / 5) * 5;
+}
+
+/** Whether a take this far in (seconds) is close enough to the cap to say so. */
+export function nearingCap(elapsedS: number): boolean {
+  return elapsedS >= NEAR_CAP_FRACTION * estimatedMaxMinutes() * 60;
+}

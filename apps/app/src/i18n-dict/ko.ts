@@ -6,6 +6,7 @@
 // i18nDict.test.ts fails when a string rendered in the JSX has no entry here.
 /* eslint-disable */
 const DICT: Record<string, string> = {
+ "Takes over about {minutes} minutes may be too big to save": "약 {minutes}분을 넘는 녹음은 너무 커서 저장하지 못할 수 있습니다",
  "An unfinished lesson recording will be deleted — finish it first?": "완료되지 않은 레슨 녹음이 삭제됩니다 — 먼저 마칠까요?",
  "Finish it first": "먼저 마치기",
  "Sign out anyway": "그래도 로그아웃",

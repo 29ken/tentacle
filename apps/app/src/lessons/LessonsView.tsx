@@ -23,7 +23,15 @@ import { LessonDetail } from "./LessonDetail.tsx";
 import { usePendingShare } from "../state/usePendingShare.ts";
 import { pickVideoAudio, videoImportAvailable } from "./videoImport.ts";
 import { runSharedLesson } from "./sharedLesson.ts";
-import { overCap, planTake, takeOutcome, wholeMb, type TakeSource } from "./oversizedTake.ts";
+import {
+  estimatedMaxMinutes,
+  nearingCap,
+  overCap,
+  planTake,
+  takeOutcome,
+  wholeMb,
+  type TakeSource,
+} from "./oversizedTake.ts";
 import { LOCALES, appLocale, tf, useLocale } from "../i18n.ts";
 
 function fmtClock(s: number): string {
@@ -533,6 +541,19 @@ export function LessonsView() {
         }} />
         <p className="mono" style={{ margin: 0, fontSize: "2rem" }}>{fmtClock(recorder.elapsedS)}</p>
         <p className="hint" style={{ margin: 0 }}>Recording the lesson…</p>
+        {nearingCap(recorder.elapsedS) && (
+          // Advisory, and only that: the recorder cannot know the take's size
+          // until Stop (one Blob, no timeslice), so this is the elapsed time
+          // against an assumed bitrate (oversizedTake.ASSUMED_TAKE_KBPS). The
+          // take goes on; the player now knows to stop and start a second one
+          // while there is still room, rather than learn at Stop that a
+          // three-hour lesson can never be sent.
+          <p className="hint" style={{ margin: 0, textAlign: "center" }}>
+            {tf("Takes over about {minutes} minutes may be too big to save", {
+              minutes: estimatedMaxMinutes(),
+            })}
+          </p>
+        )}
         <button className="primary" disabled={stopping} onClick={stopAndProcess}>
           Stop &amp; process
         </button>

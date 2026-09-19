@@ -10,7 +10,16 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MAX_UPLOAD_MB } from "../api/lessons.ts";
-import { overCap, planTake, takeOutcome, wholeMb } from "./oversizedTake.ts";
+import {
+  ASSUMED_TAKE_KBPS,
+  NEAR_CAP_FRACTION,
+  estimatedMaxMinutes,
+  nearingCap,
+  overCap,
+  planTake,
+  takeOutcome,
+  wholeMb,
+} from "./oversizedTake.ts";
 
 const CAP = MAX_UPLOAD_MB * 1024 * 1024;
 const VIEW = readFileSync(new URL("./LessonsView.tsx", import.meta.url), "utf8");
@@ -88,5 +97,35 @@ describe("the view", () => {
     // Discard — "Finish processing" would fail every time it was tapped.
     expect(VIEW).toMatch(/const pendingOverCap = pending !== null && overCap\(pending\.sizeBytes\)/);
     expect(VIEW).toMatch(/\{!pendingOverCap && \([\s\S]*?Finish processing/);
+  });
+
+  it("warns on elapsed time while a long take is still recording", () => {
+    // The size is unknown until Stop, so the recording screen goes by the clock:
+    // the line is gated on nearingCap(elapsedS) and quotes the same estimate.
+    expect(VIEW).toMatch(/\{nearingCap\(recorder\.elapsedS\) && \([\s\S]*?Takes over about \{minutes\} minutes may be too big to save/);
+    expect(VIEW).toMatch(/minutes: estimatedMaxMinutes\(\)/);
+  });
+});
+
+describe("nearing the cap by elapsed time", () => {
+  // 80 MiB at an assumed 64 kbit/s is 174.8 minutes; said as "about 170" (down
+  // to a multiple of five) and warned at 90% of that.
+  const MAX_S = (MAX_UPLOAD_MB * 1024 * 1024 * 8) / (ASSUMED_TAKE_KBPS * 1000);
+  const threshold = NEAR_CAP_FRACTION * estimatedMaxMinutes() * 60;
+
+  it("estimates whole minutes under the cap, rounded down to a multiple of five", () => {
+    expect(estimatedMaxMinutes()).toBe(Math.floor(MAX_S / 60 / 5) * 5);
+    expect(estimatedMaxMinutes() * 60).toBeLessThanOrEqual(MAX_S);
+    expect(estimatedMaxMinutes() % 5).toBe(0);
+    expect(estimatedMaxMinutes()).toBeGreaterThan(60); // an ordinary lesson never sees the line
+  });
+
+  it("is quiet below the threshold, and says so at and past it", () => {
+    expect(nearingCap(0)).toBe(false);
+    expect(nearingCap(60 * 60)).toBe(false); // a one-hour lesson
+    expect(nearingCap(threshold - 1)).toBe(false);
+    expect(nearingCap(threshold)).toBe(true);
+    expect(nearingCap(threshold + 1)).toBe(true);
+    expect(nearingCap(MAX_S)).toBe(true); // at the cap itself — still advisory
   });
 });
