@@ -143,8 +143,9 @@ it can actually decide:
 - [ ] **Under-13 sign-up takes a PARENT's email — MIGRATION `0019_parent_consent.sql` +
       IMAGE (branch `community`).** `users.parent_email` / `users.parent_consented_at` and
       a `parent_consents` code table. `/register` with an under-13 birth date and
-      `parent_email` creates a `pending` row with NO child email and a session, and
-      emails the parent a code through the existing SMTP relay (no new env var);
+      `parent_email` creates a `pending` row with NO child email, always `role='student'`
+      (a `role` in the body is ignored), and a session, and emails the parent a code
+      through the existing SMTP relay (no new env var);
       `POST /community/consent/parent {code}` grants, `POST /community/consent/parent/request
       {parent_email?}` (re)sends. This is the one password sign-up/sign-in that stays open
       with Firebase configured; `/login` now answers `401` (not `403`) to a wrong password

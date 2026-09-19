@@ -203,15 +203,24 @@ def _register_child(creds: Credentials, username: str, conn: sqlite3.Connection)
     if creds.display_name:
         content_filter.assert_clean(creds.display_name, field="display name")
     display = (creds.display_name or "").strip() or username
+    # Always a student, whatever role the body names. A teacher account is the one
+    # the class powers rest on — every classmate's recordings, grades and private
+    # feedback, and approving a child into a class, which is the school-consent
+    # act itself — and none of that is defensible on an under-13; the moment the
+    # parent's code granted consent, the row would be a consented teacher account
+    # in every rule that reads one. Ignored rather than refused: the form asks for
+    # the role on the same step as the birth date, before either side knows which
+    # sign-up this is, so a child may well have tapped it, and refusing the whole
+    # sign-up at the last step over that tap would send them back two steps for a
+    # choice that cannot mean anything here.
     try:
         cur = conn.execute(
             "INSERT INTO users (username, display_name, email, parent_email, pass_salt, "
             "pass_hash, created_at, birth_year, birth_month, tos_accepted_at, tos_version, "
             "consent_status, role, email_verified, first_login_at) "
-            "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?) RETURNING *",
+            "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'student', 0, ?) RETURNING *",
             (username, display, parent_email, salt, cdb.hash_password(creds.password, salt),
-             now, creds.birth_year, creds.birth_month, now, TOS_VERSION,
-             _normalize_role(creds.role), now),
+             now, creds.birth_year, creds.birth_month, now, TOS_VERSION, now),
         )
         user = cur.fetchone()
     except db_pg.IntegrityError:

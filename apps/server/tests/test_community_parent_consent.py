@@ -259,6 +259,27 @@ def test_a_childs_username_is_never_reclaimable(client, mailer):
     assert _row("kiddo")["parent_email"] == "mum@example.com"
 
 
+def test_a_childs_account_is_a_students_whatever_role_was_sent(client, mailer):
+    """A teacher account is the one the class powers rest on — every classmate's
+    recordings and grades, and approving a child into a class, which is the
+    school-consent act. None of that is defensible on an under-13, and once the
+    parent's code grants consent the row would be a consented teacher account in
+    every rule that reads one. The field is ignored rather than refused: the form
+    asks for the role on the same step as the birth date, before either side
+    knows which sign-up this is, so a child may well have tapped it."""
+    r = _child_signup(client, role="teacher")
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["role"] == "student"
+    auth = {"Authorization": f"Bearer {r.json()['token']}"}
+    ok = client.post("/community/consent/parent", json={"code": r.json()["dev_code"]}, headers=auth)
+    assert ok.status_code == 200, ok.text
+    assert client.get("/community/me", headers=auth).json()["role"] == "student"
+    # …so, consented, the account still cannot open a class.
+    made = client.post("/community/classrooms", json={"name": "Mine"}, headers=auth)
+    assert made.status_code == 403
+    assert "only teacher accounts" in made.json()["detail"]
+
+
 def test_a_child_signup_needs_a_real_parent_address(client, mailer):
     """The detail is pinned to the parent path's OWN message. A bare status was no
     proof: with the parent path gone, both bodies fall to the classic path, which
