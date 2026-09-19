@@ -44,6 +44,7 @@ import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { isGoogleSignInAvailable, signInWithGoogle } from "../state/googleSignIn.ts";
 import {
   isFirebaseAuthEnabled,
+  firebaseDiscardIdentity,
   firebaseSignUp,
   firebaseSignIn,
   firebaseVerifiedIdToken,
@@ -649,6 +650,11 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const toParentPath = (serverDetail: string | null) => {
     if (serverDetail !== null) setRefusedAsChild(dateKey);
     setPendingProviderToken(null);
+    // Dropping the token is not enough on a Firebase build: the one-tap already
+    // created a Firebase user carrying the child's address, and it is deleted
+    // (or at least signed out) rather than left in the project. Not awaited —
+    // the child is moved on regardless, and the helper never throws.
+    if (FIREBASE) void firebaseDiscardIdentity();
     setMode("join");
     setStep(1);
     setError(serverDetail);
