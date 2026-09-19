@@ -222,6 +222,41 @@ describe("a modal dialog owns the keyboard", () => {
 });
 
 /**
+ * Files writing a radiogroup or a tablist by hand.
+ *
+ * The role is a promise: "radio button, 1 of 3" tells a screen-reader user the
+ * arrow keys walk the group and Tab leaves it, and a row of buttons that
+ * declares the role and then answers Right with nothing reads as a broken
+ * control, not a plain one. ui/Segmented.tsx keeps that promise once — roving
+ * tabindex, arrows, Home/End, disabled skipped — and is the only file that may
+ * spell the role out. Per file, like the dialog scan.
+ */
+function handRolledGroups(): string[] {
+  return sources()
+    .filter((path) => {
+      // A lowercase tag is a DOM element carrying the role itself; `<Segmented
+      // role="tablist">` is the component being asked for one, which is the fix.
+      const src = flat(readFileSync(path, "utf8"));
+      return /<[a-z][\w-]*\s[^<>]*role=\{?["'](radiogroup|tablist)["']\}?/.test(src);
+    })
+    .map(rel)
+    .filter((p) => p !== "ui/Segmented.tsx");
+}
+
+describe("a radiogroup or tablist answers the arrow keys", () => {
+  it("on every screen this section owns", () => {
+    expect(under(handRolledGroups(), "ui/", "onboarding/", "skins/")).toEqual([]);
+  });
+
+  it("and the rest of the app is not getting worse", () => {
+    // Settings, the account tabs and history, the scan finish pickers, the
+    // practice set and the dev harness still write theirs by hand. Lower the
+    // ceiling as they move to <Segmented>.
+    expect(handRolledGroups().length).toBeLessThanOrEqual(7);
+  });
+});
+
+/**
  * Files carrying a live region of their own.
  *
  * A live region announces CHANGES to a node already in the tree. A banner that

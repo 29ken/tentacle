@@ -259,7 +259,7 @@ export const ListenButton = forwardRef<ListenHandle, ListenButtonProps>(function
       </button>
       {error && <span className="status-bad">{error}</span>}
       {playing && onSilent && (
-        <span className="hint" style={{ fontSize: 12 }}>
+        <span className="hint" style={{ fontSize: "0.75rem" }}>
           🔇 on silent — the melody is muted; flip the ring/silent switch off to hear it
         </span>
       )}
