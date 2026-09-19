@@ -79,16 +79,28 @@ export function wholeMb(sizeBytes: number): number {
  * player while a long lesson is still running, since the size itself is unknown
  * until Stop (one Blob, no timeslice; see the note above).
  *
- * The recorder never asks MediaRecorder for a bitrate (useLessonRecorder passes
- * only a mime type), so this is the platform default, MEASURED rather than
- * looked up: WebKit passes no outputBitRate to Apple's AAC encoder, and that
- * encoder, given a one-minute mono 48 kHz track with its defaults (afconvert -d
- * aac — the same AudioToolbox path a WKWebView take goes through), wrote 411 KB,
- * ≈ 55 kbit/s. Opus on Android/Chrome, left on OPUS_AUTO for mono at 48 kHz,
- * sits at ≈ 51. Rounded UP to 64 so the estimate errs early: a warning a few
- * minutes early costs a glance, one a few minutes late costs the lesson. A device
- * that records stereo or at a higher default is past the cap sooner than this
- * says — the line is advisory, and the cap check at Stop is what decides.
+ * It is 64 because 64 is what the recorder ASKS for: useLessonRecorder builds its
+ * MediaRecorder from lessonRecorderOptions(), whose audioBitsPerSecond is this
+ * constant times 1000, so the request and the estimate cannot drift apart — one
+ * is defined in terms of the other, and useLessonRecorder.test.ts pins it. The
+ * request is there because the platform default is not affordable: an
+ * UNREQUESTED take on iOS is 192 kbit/s AAC. WebKit hands the encoder no bitrate
+ * from the MediaRecorder side, but the receiver, AudioSampleBufferConverter
+ * (Source/WebCore/platform/audio/cocoa), then applies its own
+ * defaultOutputBitRate() — 192000 for anything sampled at 44.1 kHz or above, and
+ * a WKWebView mic runs at 44.1/48. At 192 the 80 MiB cap is about 58 minutes, an
+ * ordinary lesson, and a warning computed at 64 would first appear well after the
+ * take had outgrown it. At the requested 64 the cap is close to three hours, the
+ * same trade the native video-import path makes when it pins AVEncoderBitRateKey
+ * to 64_000 (TentacleViewController.swift) after the AppleM4A preset's stereo
+ * 128 blew the cap past about 75 minutes.
+ *
+ * A platform that ignores the request records at its own rate and this estimate
+ * is optimistic by that ratio — the warning is late, not early. That is the one
+ * thing a device check can see: a one-minute take on the iPhone should be about
+ * 0.5 MB (64 kbit/s); at about 1.4 MB (192 kbit/s) the request is being ignored
+ * and this constant must become 192 until it is honoured. The line is advisory
+ * either way, and the cap check at Stop is what decides.
  */
 export const ASSUMED_TAKE_KBPS = 64;
 

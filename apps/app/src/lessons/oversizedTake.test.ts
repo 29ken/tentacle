@@ -36,8 +36,10 @@ describe("planTake", () => {
   });
 
   it("keeps an oversized capture — nothing else has those bytes", () => {
-    // A ninety-minute lesson at WebKit's AAC rate lands here. Refusing it was
-    // deleting Tuesday's lesson; the take is saved and the player decides.
+    // A ninety-minute lesson at WebKit's unrequested AAC rate (192 kbit/s) landed
+    // here; at the 64 the recorder now asks for it takes nearly three hours, but
+    // a platform that ignores the request is still here. Refusing it was deleting
+    // Tuesday's lesson; the take is saved and the player decides.
     expect(planTake(CAP + 1, "capture")).toBe("keep");
     expect(planTake(3 * CAP, "capture")).toBe("keep");
   });
@@ -108,8 +110,9 @@ describe("the view", () => {
 });
 
 describe("nearing the cap by elapsed time", () => {
-  // 80 MiB at an assumed 64 kbit/s is 174.8 minutes; said as "about 170" (down
-  // to a multiple of five) and warned at 90% of that.
+  // 80 MiB at the REQUESTED 64 kbit/s (useLessonRecorder asks for it; its test pins
+  // the request to this constant) is 174.8 minutes; said as "about 170" (down to a
+  // multiple of five) and warned at 90% of that, 153 minutes in.
   const MAX_S = (MAX_UPLOAD_MB * 1024 * 1024 * 8) / (ASSUMED_TAKE_KBPS * 1000);
   const threshold = NEAR_CAP_FRACTION * estimatedMaxMinutes() * 60;
 
@@ -117,7 +120,18 @@ describe("nearing the cap by elapsed time", () => {
     expect(estimatedMaxMinutes()).toBe(Math.floor(MAX_S / 60 / 5) * 5);
     expect(estimatedMaxMinutes() * 60).toBeLessThanOrEqual(MAX_S);
     expect(estimatedMaxMinutes() % 5).toBe(0);
-    expect(estimatedMaxMinutes()).toBeGreaterThan(60); // an ordinary lesson never sees the line
+  });
+
+  it("puts the cap where the requested rate puts it", () => {
+    // Pinned, not bounded: these are the numbers the screen shows and the device
+    // check measures. Had the recorder been left on the platform default — 192
+    // kbit/s AAC on iOS — the same cap would be ~58 minutes and this line, first
+    // shown at 153, could never appear before the failure it warns of. A change to
+    // either input (the cap, the rate) is a change to this test on purpose.
+    expect(ASSUMED_TAKE_KBPS).toBe(64);
+    expect(estimatedMaxMinutes()).toBe(170);
+    expect(threshold).toBe(153 * 60);
+    expect(threshold).toBeGreaterThan(90 * 60); // a long lesson still never sees it
   });
 
   it("is quiet below the threshold, and says so at and past it", () => {
