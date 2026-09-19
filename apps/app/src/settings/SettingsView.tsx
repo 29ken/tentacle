@@ -3,6 +3,7 @@ import { trackSignOut } from "../analytics/track.ts";
 import { useEffect, useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, isAllowedApiBase, setApiBaseUrl } from "../api/client.ts";
 import { ApiError, community } from "../api/community.ts";
+import { ParentConsentPanel } from "../community/ParentConsentPanel.tsx";
 import { currentDeviceToken } from "../notifications/push.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
 import { useTheme, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts";
@@ -875,6 +876,10 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
           {busy ? "Signing out…" : "Sign out"}
         </button>
       </div>
+      {/* First, for the one account that has something to wait for: an under-13's
+          parent code goes here (the sign-up and the age prompt both say so), and
+          the panel renders nothing for anyone else. */}
+      <ParentConsentPanel token={token} user={user} />
       <ChangePassword token={token} />
       <DownloadData token={token} />
       <ResetProgress token={token} />
