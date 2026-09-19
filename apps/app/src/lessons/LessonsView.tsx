@@ -167,7 +167,7 @@ function ProcessingNotice() {
           This notice is currently available in English only.
         </p>
       )}
-      <strong style={{ fontSize: 14 }}>Where this recording goes</strong>
+      <strong style={{ fontSize: "0.875rem" }}>Where this recording goes</strong>
       <ul className="hint" style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4 }}>
         <li>
           The audio is uploaded to Tentacle&rsquo;s server and sent to a speech-to-text provider
@@ -648,7 +648,7 @@ export function LessonsView() {
               // heard of, and in many places all parties must agree to being recorded —
               // which is a question only the person in the room can answer.
               <label
-                style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 14 }}
+                style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: "0.875rem" }}
               >
                 <input
                   type="checkbox"
@@ -785,7 +785,7 @@ export function LessonsView() {
               gap: 8,
             }}
           >
-            <strong style={{ fontSize: 14 }}>You have an unfinished lesson</strong>
+            <strong style={{ fontSize: "0.875rem" }}>You have an unfinished lesson</strong>
             {pendingOverCap ? (
               <span className="hint" style={{ margin: 0 }}>
                 {pendingWhen ? `${tf("Recorded {when}.", { when: pendingWhen })} ` : ""}
@@ -805,7 +805,7 @@ export function LessonsView() {
               // is being agreed to here is sending it on.
               <>
                 <ProcessingNotice />
-                <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 14 }}>
+                <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: "0.875rem" }}>
                   <input
                     type="checkbox"
                     checked={agreed}
