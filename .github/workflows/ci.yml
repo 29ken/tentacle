@@ -552,10 +552,6 @@ jobs:
             exit 1
           fi
           echo "image builds and installs exactly the lock."
-          # Re-tagging tentacle-api:ci strands the previous build as an untagged image
-          # (~1.8 GB each) inside Colima's data disk, a sparse file on the host that only
-          # ever grows. Base layers stay cached; only what nothing references goes.
-          docker image prune -f >/dev/null
 
   # A published vulnerability in something we install fails the PR. Every PR, not
   # only the ones that touch dependencies: an advisory is published against a

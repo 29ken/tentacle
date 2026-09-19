@@ -75,8 +75,9 @@ if [ -d "$V" ]; then
   find "$V" -maxdepth 1 -name '.build-*.lock' -mtime +8 -delete 2>/dev/null
 fi
 
-# 2. Docker inside Colima — dangling images (each rebuild of tentacle-api:ci strands the
-#    previous one, ~1.8 GB), containers exited 7+ days ago, week-old build cache — then TRIM.
+# 2. Docker inside Colima — dangling images (the CI job removes its own per-run image on
+#    exit; these are what a cancelled build or a hand-run one leaves, ~1.8 GB each),
+#    containers exited 7+ days ago, week-old build cache — then TRIM.
 #    Colima's data disk is a sparse 100 GB file on the host that grows as Docker writes and
 #    never shrinks by itself; fstrim inside the VM punches the freed blocks back out
 #    (measured 2026-09-19: host allocation drops to match `df` inside the VM).
