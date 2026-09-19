@@ -397,6 +397,25 @@ class Credentials(BaseModel):
     # create classes. Anything else (incl. an old client that omits it) normalizes
     # to 'student' in the endpoint — never trusted verbatim.
     role: str | None = Field(default=None, max_length=20)
+    # An under-13's parent or guardian. Read by register only, and only when the age
+    # gate says the account is a child's: the child's row then carries THIS address
+    # and no email of its own, and the consent code goes here (see register).
+    parent_email: str | None = Field(default=None, max_length=254)
+
+
+class ParentConsentCode(BaseModel):
+    """The code a parent was emailed, typed into the child's Settings."""
+
+    code: str = Field(min_length=1, max_length=12)
+
+
+class ParentConsentRequest(BaseModel):
+    """Ask for (another) parent code. The address is required the first time a
+    pending account that never gave one — a provider sign-up by an under-13 — asks;
+    after that it may be omitted to re-send to the address on file, or given to
+    replace it (a typo the child only notices when nothing arrives)."""
+
+    parent_email: str | None = Field(default=None, max_length=254)
 
 
 class PasswordChange(BaseModel):
@@ -939,6 +958,13 @@ def _profile(
         private["consent_status"] = (
             user["consent_status"] if "consent_status" in user.keys() else "none"
         )
+        # Owner-only: where the parent's code went, so the pending screen can say
+        # "we emailed m***@…" and offer a resend — or ask for an address when a
+        # pending account never gave one. Masked, because the owner is the child
+        # and a shoulder-surfer in a classroom should not read the parent's
+        # address off their screen; the child knows whose it is.
+        parent = user["parent_email"] if "parent_email" in user.keys() else None
+        private["parent_email"] = email_send.masked(parent) if parent else None
     return {
         **_mini_user(user),
         **private,
@@ -1344,6 +1370,33 @@ def _require_verified_email(user: sqlite3.Row) -> None:
             status_code=403,
             detail="verify your email to post, comment or follow",
         )
+
+
+def _issue_parent_consent(
+    conn: sqlite3.Connection, user_id: int, parent_email: str, child_username: str
+) -> str:
+    """Mint a parent consent code, store its digest (replacing any pending one for
+    this child) and email it to the parent. Returns the plaintext so a dev build
+    can echo it. A send failure is logged, not raised, for the same reason as the
+    verification code: the account exists and Settings offers a resend."""
+    code = cdb.new_email_code()
+    now = cdb.utcnow_iso()
+    conn.execute(
+        "INSERT INTO parent_consents (user_id, code_hash, expires_at, attempts, created_at) "
+        "VALUES (?, ?, ?, 0, ?) "
+        "ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash, "
+        "expires_at=excluded.expires_at, attempts=0, created_at=excluded.created_at",
+        (user_id, cdb.token_digest(code), cdb.iso_in(EMAIL_CODE_TTL_MIN * 60), now),
+    )
+    try:
+        email_send.send_parent_consent_email(parent_email, code, child_username)
+    except Exception as e:  # pragma: no cover - depends on a live SMTP server
+        log.error(
+            "failed to send parent consent email to %s: %s",
+            email_send.masked(parent_email),
+            type(e).__name__,
+        )
+    return code
 
 
 def _issue_email_verification(conn: sqlite3.Connection, user_id: int, email: str) -> str:

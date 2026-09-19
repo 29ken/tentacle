@@ -45,15 +45,34 @@ def _rebind_provider_identity(
     return conn.execute("SELECT * FROM users WHERE id = ?", (existing["id"],)).fetchone()
 
 
+def _is_child_signup(creds: Credentials) -> bool:
+    """Whether this registration takes the PARENT path: the age gate says under-13
+    and a parent's address was given. Judged before anything else about the body,
+    because it decides which sign-up this is — and a body that fails the gate
+    itself is answered by the gate (400), not by the Firebase closure below."""
+    if not creds.parent_email:
+        return False
+    return _check_age_and_terms(creds) == "pending"
+
+
 @router.post("/register")
 def register(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
 ) -> dict:
+    # An under-13 signs up with a USERNAME, a password and a PARENT's email, and
+    # never an email of their own. The account is server-native even when Firebase
+    # owns every other credential, because Firebase's email/password provider would
+    # make the parent's address the child's login — and it allows one account per
+    # address, so two children of one parent, or the parent's own account, would
+    # collide. The parent's address is only ever the place the consent code goes.
+    child = _is_child_signup(creds)
     # When Firebase is the identity provider, the classic password path is CLOSED —
     # otherwise an old-build client could create/use accounts that bypass Firebase
     # (and its email verification). Pre-Firebase accounts migrate by signing in
-    # with the same email through /oauth/firebase.
-    if firebase_oauth.is_configured():
+    # with the same email through /oauth/firebase. The child path above is the ONE
+    # shape that stays open: it has no email to verify, so there is nothing for it
+    # to bypass.
+    if firebase_oauth.is_configured() and not child:
         raise HTTPException(status_code=403, detail="Sign-in has moved — please update to the latest app.")
     # Throttle account creation per source IP (stops mass-signup / username squatting).
     ip_key = f"register:ip:{_client_ip(request)}"
@@ -72,6 +91,8 @@ def register(
     content_filter.assert_clean(username, field="username")
     # NIST 800-63B-4 memorized-secret policy (length + breach/common blocklist).
     validate_new_password(creds.password, username=username, display_name=creds.display_name)
+    if child:
+        return _register_child(creds, username, conn)
     email = _normalize_email(creds.email)
     if not _EMAIL_RE.match(email) or len(email) > 254:
         raise HTTPException(status_code=400, detail="enter a valid email address")
@@ -128,13 +149,18 @@ def register(
         # sessions check stays as a backstop for rows that signed in before the stamp
         # existed and still hold a token.
         existing = conn.execute(
-            "SELECT id, email_verified, google_sub, first_login_at FROM users "
+            "SELECT id, email_verified, google_sub, first_login_at, parent_email FROM users "
             "WHERE username = ?",
             (username,),
         ).fetchone()
         if existing is None or existing["email_verified"] or existing["google_sub"] is not None:
             raise HTTPException(status_code=409, detail="that username is taken")
         if existing["first_login_at"] is not None:
+            raise HTTPException(status_code=409, detail="that username is taken")
+        # A child's account never verifies an email (it has none), so it looks
+        # exactly like an abandoned sign-up to the checks above — and it is a live
+        # account with a session from the moment it was created.
+        if existing["parent_email"] is not None:
             raise HTTPException(status_code=409, detail="that username is taken")
         used = conn.execute(
             "SELECT 1 FROM sessions WHERE user_id = ? LIMIT 1", (existing["id"],)
@@ -159,14 +185,60 @@ def register(
     return resp
 
 
+def _register_child(creds: Credentials, username: str, conn: sqlite3.Connection) -> dict:
+    """The under-13 sign-up: username + password, the PARENT's email, no email of
+    the child's own. The row starts 'pending' and stays so until the parent's code
+    is entered (parent_consent below). A session is issued at once — unlike the
+    verified-email path there is nothing for the child to confirm first, and the
+    place the code is typed is their own Settings screen, which needs one. The
+    row is stamped first_login_at for the same reason /login stamps it: the
+    username reclaim must never see this as an unused sign-up."""
+    parent_email = _normalize_email(creds.parent_email)
+    if not _EMAIL_RE.match(parent_email) or len(parent_email) > 254:
+        raise HTTPException(status_code=400, detail="enter a valid email address for a parent")
+    # No uniqueness check on the parent's address, on purpose: two children of one
+    # parent, and the parent's own account, all legitimately carry it.
+    now = cdb.utcnow_iso()
+    salt = cdb.new_salt()
+    if creds.display_name:
+        content_filter.assert_clean(creds.display_name, field="display name")
+    display = (creds.display_name or "").strip() or username
+    try:
+        cur = conn.execute(
+            "INSERT INTO users (username, display_name, email, parent_email, pass_salt, "
+            "pass_hash, created_at, birth_year, birth_month, tos_accepted_at, tos_version, "
+            "consent_status, role, email_verified, first_login_at) "
+            "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?) RETURNING *",
+            (username, display, parent_email, salt, cdb.hash_password(creds.password, salt),
+             now, creds.birth_year, creds.birth_month, now, TOS_VERSION,
+             _normalize_role(creds.role), now),
+        )
+        user = cur.fetchone()
+    except db_pg.IntegrityError:
+        conn.rollback()
+        # No reclaim on this path: the reclaim exists for a mistyped email that
+        # never confirmed, and a child's sign-up has no such step.
+        raise HTTPException(status_code=409, detail="that username is taken")
+    code = _issue_parent_consent(conn, user["id"], parent_email, username)
+    token = cdb.new_token()
+    conn.execute(
+        "INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)",
+        (cdb.token_digest(token), user["id"], now),
+    )
+    resp: dict = {
+        "token": token,
+        "user": _profile(conn, user, user),
+        "parent_consent_required": True,
+    }
+    if _dev_echo_enabled():
+        resp["dev_code"] = code
+    return resp
+
+
 @router.post("/login")
 def login(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
 ) -> dict:
-    # Classic password login is CLOSED when Firebase is the identity provider — this
-    # is what stops an old account (or old-build client) from bypassing Firebase.
-    if firebase_oauth.is_configured():
-        raise HTTPException(status_code=403, detail="Sign-in has moved — please update to the latest app.")
     username = creds.username.lower().strip()
     ip = _client_ip(request)
     ip_key = f"login:ip:{ip}"
@@ -204,6 +276,14 @@ def login(
     if not ok:
         # One message for both cases — don't confirm which usernames exist.
         raise HTTPException(status_code=401, detail="wrong username or password")
+    # Classic password login is CLOSED when Firebase is the identity provider — this
+    # is what stops an old account (or old-build client) from bypassing Firebase
+    # and its email verification. An under-13's account (parent_email set) never
+    # had an email to verify, so it is the one shape that stays open. Judged AFTER
+    # the password, and only for its rightful owner: answered before it, the 403
+    # would have told a stranger which usernames are children's.
+    if firebase_oauth.is_configured() and user["parent_email"] is None:
+        raise HTTPException(status_code=403, detail="Sign-in has moved — please update to the latest app.")
     _rate_refund(ip_key)  # a good password isn't a failed attempt — give the slot back
     _rate_clear(user_key)  # ...and it clears this account's failure streak outright
     _rate_clear(account_key)  # (the same, for the account-wide backstop)
@@ -361,6 +441,112 @@ def resend_verification(
         # that finds nothing is still a probe.
         _rate_refund(account_key)
     return resp
+
+
+@router.post("/consent/parent/request")
+def request_parent_consent(
+    body: ParentConsentRequest,
+    request: Request,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Send (or re-send) the parent's consent code for the signed-in child's account.
+
+    Signed in as the child, not username + address in the clear: the screen this
+    serves is the child's own Settings, which has a session, and a route that took
+    a bare username would be one more place to probe which accounts exist and
+    which are children's. With no address on file — an under-13 who came in
+    through a provider sign-up before the parent path existed — the body has to
+    carry one; with one on file the body may omit it (a plain resend) or replace
+    it (the typo the child only notices when nothing arrives).
+
+    Braked exactly as resend-verification is: per (account, source), so a stranger
+    can only lock out themselves, with an account-wide backstop that bounds how
+    many codes can be recycled against one child across many sources.
+    """
+    if user["consent_status"] != "pending":
+        raise HTTPException(status_code=409, detail="this account doesn't need a parent's OK")
+    ip = _client_ip(request)
+    _rate_reserve_all(
+        (f"parent:user:{user['id']}:{ip}", _REGISTER_MAX, _REGISTER_WINDOW_S),
+        (f"parent:account:{user['id']}", _RESEND_MAX_ACCOUNT, _REGISTER_WINDOW_S),
+        (f"parent:ip:{ip}", _REGISTER_MAX, _REGISTER_WINDOW_S),
+    )
+    parent_email = user["parent_email"]
+    if body.parent_email:
+        candidate = _normalize_email(body.parent_email)
+        if not _EMAIL_RE.match(candidate) or len(candidate) > 254:
+            raise HTTPException(status_code=400, detail="enter a valid email address for a parent")
+        parent_email = candidate
+        conn.execute("UPDATE users SET parent_email = ? WHERE id = ?", (parent_email, user["id"]))
+    if not parent_email:
+        raise HTTPException(status_code=400, detail="enter a parent's email address")
+    code = _issue_parent_consent(conn, user["id"], parent_email, user["username"])
+    resp: dict = {"ok": True, "parent_email": email_send.masked(parent_email)}
+    if _dev_echo_enabled():
+        resp["dev_code"] = code
+    return resp
+
+
+@router.post("/consent/parent")
+def parent_consent(
+    body: ParentConsentCode,
+    request: Request,
+    user: sqlite3.Row = Depends(current_user),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict:
+    """Grant parental consent for the signed-in child's account with the code the
+    parent was emailed. Same shape of defence as verify-email: the slot is reserved
+    before the code is checked, the DB attempt counter is persisted before the 400
+    is raised so it survives the rollback, and every wrong-code case answers alike.
+    The one thing a right code does is flip consent_status; it issues nothing."""
+    ip = _client_ip(request)
+    user_key = f"parent-code:user:{user['id']}:{ip}"
+    account_key = f"parent-code:account:{user['id']}"
+    ip_key = f"parent-code:ip:{ip}"
+    _rate_reserve_all(
+        (user_key, _LOGIN_MAX_FAILS, _LOGIN_WINDOW_S),
+        (account_key, _LOGIN_MAX_FAILS_ACCOUNT, _LOGIN_WINDOW_S),
+        (ip_key, _LOGIN_MAX_FAILS_IP, _LOGIN_WINDOW_S),
+    )
+    GENERIC = "that code didn't match — try again, or ask for a new one"
+
+    def _uncharge() -> None:
+        _rate_refund(ip_key)
+        _rate_refund(user_key)
+        _rate_refund(account_key)
+
+    if user["consent_status"] != "pending":
+        _uncharge()
+        return {"consent_status": user["consent_status"], "changed": False}
+    row = conn.execute(
+        "SELECT * FROM parent_consents WHERE user_id = ?", (user["id"],)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=400, detail=GENERIC)
+    if row["attempts"] >= EMAIL_CODE_MAX_ATTEMPTS:
+        _uncharge()
+        raise HTTPException(status_code=429, detail="too many attempts — ask for a new code")
+    if cdb.utcnow_iso() > row["expires_at"]:
+        conn.execute("DELETE FROM parent_consents WHERE user_id = ?", (user["id"],))
+        conn.commit()
+        raise HTTPException(status_code=400, detail=GENERIC)
+    if not hmac.compare_digest(row["code_hash"], cdb.token_digest(body.code.strip())):
+        conn.execute(
+            "UPDATE parent_consents SET attempts = attempts + 1 WHERE user_id = ?",
+            (user["id"],),
+        )
+        conn.commit()
+        raise HTTPException(status_code=400, detail=GENERIC)
+    _uncharge()
+    now = cdb.utcnow_iso()
+    conn.execute(
+        "UPDATE users SET consent_status = 'granted', parent_consented_at = ? WHERE id = ?",
+        (now, user["id"]),
+    )
+    conn.execute("DELETE FROM parent_consents WHERE user_id = ?", (user["id"],))
+    log.info("consent.parent user_id=%s", user["id"])
+    return {"consent_status": "granted", "changed": True}
 
 
 @router.post("/oauth/google")

@@ -434,6 +434,44 @@ def test_0018_adds_the_birth_month_to_users_that_predate_it(pg_db, monkeypatch):
     assert "birth_month" in _columns(pg_db, "users")
 
 
+def test_0019_adds_the_parent_columns_and_table_to_a_database_that_predates_them(pg_db, monkeypatch):
+    """Both builders have to grow parent_email / parent_consented_at onto the EXISTING
+    users table and create parent_consents beside it; an existing row comes out with
+    no parent, which every reader treats as "no parent path on file"."""
+    from app import db_pg
+
+    monkeypatch.setenv("DATABASE_URL", pg_db)
+    _build_schema_like_boot()
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        c.execute("DROP TABLE parent_consents")
+        c.execute("ALTER TABLE users DROP COLUMN parent_email, DROP COLUMN parent_consented_at")
+        c.execute(
+            "INSERT INTO users (id, username, display_name, pass_salt, pass_hash,"
+            " created_at) VALUES (1, 'min', 'Min', ''::bytea, ''::bytea, '2026-08-03T09:00:00Z')"
+        )
+    assert "parent_email" not in _columns(pg_db, "users")
+    assert "parent_consents" not in _tables(pg_db)
+    migrate.main(["stamp", *(f"{name}.sql" for name in _expected() if name < "0019")])
+
+    migrate.main(["up"])
+
+    assert {"parent_email", "parent_consented_at"} <= _columns(pg_db, "users")
+    assert "parent_consents" in _tables(pg_db)
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        assert c.execute("SELECT parent_email, parent_consented_at FROM users").fetchone() == (None, None)
+
+    with psycopg.connect(pg_db, autocommit=True) as c:
+        c.execute("DROP TABLE parent_consents")
+        c.execute("ALTER TABLE users DROP COLUMN parent_email, DROP COLUMN parent_consented_at")
+    db_pg.reset_init_cache()
+    monkeypatch.setenv("TENTACLE_COMMUNITY_DB", pg_db)
+    from app.community import db as cdb
+
+    cdb.connect().close()
+    assert {"parent_email", "parent_consented_at"} <= _columns(pg_db, "users")
+    assert "parent_consents" in _tables(pg_db)
+
+
 def test_0020_adds_the_locale_to_device_tokens_that_predate_it(pg_db, monkeypatch):
     """Every live registration was stored without a language. Both builders have
     to grow the column onto the EXISTING table, and an old row has to come out

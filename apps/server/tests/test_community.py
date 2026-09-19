@@ -1183,6 +1183,11 @@ _MAY_WRITE_WITHOUT_CONSENT = {
     # school consent, and a child who cannot ask to be admitted can never be approved
     # (see join_classroom's docstring).
     ("POST", "/community/classrooms/join"): "the request a teacher then approves",
+    # The parent-consent door, for the same reason: these are how a pending under-13
+    # account BECOMES consented (a code the parent was emailed, and asking for one),
+    # so gating them on consent would lock the door from the inside.
+    ("POST", "/community/consent/parent"): "the parent's code that grants consent",
+    ("POST", "/community/consent/parent/request"): "asks the parent for that code",
     # Teacher-side classwork. Each of these is gated on the caller's CLASS ROLE
     # inside the handler (_require_teacher, or the owner check for the ones only an
     # owner may do) — not on the caller's account consent. The consent check sits

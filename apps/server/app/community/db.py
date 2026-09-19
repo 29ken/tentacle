@@ -86,6 +86,13 @@ def init_db(conn: db_pg.Conn) -> None:
             -- for the teacher to approve them). Legacy rows default to 'student';
             -- the backfill below promotes anyone who already owns a class.
             role            TEXT NOT NULL DEFAULT 'student',
+            -- An under-13's PARENT, and never the child's own address: the sign-up
+            -- collects the parent's email, a code goes there, and entering it in the
+            -- child's Settings is what grants consent (parent_consented_at). A row
+            -- with parent_email set is a server-native (username + password)
+            -- account even on a Firebase deployment — see auth.register.
+            parent_email        TEXT,
+            parent_consented_at TEXT,
             -- When this account first signed in, ever. Only /register reads it: an
             -- unverified username can be reclaimed by a fresh sign-up (the "wrong
             -- email?" resubmit flow), but only while the row has NEVER been used —
@@ -120,6 +127,9 @@ def init_db(conn: db_pg.Conn) -> None:
         ALTER TABLE users ADD COLUMN IF NOT EXISTS first_login_at TEXT;
         -- Databases created before the birth month was collected (migration 0018).
         ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_month SMALLINT;
+        -- Databases created before the parent path existed (migration 0019).
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS parent_email TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS parent_consented_at TEXT;
         CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY,
             user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -134,6 +144,18 @@ def init_db(conn: db_pg.Conn) -> None:
             user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
             code_hash  TEXT NOT NULL,
             email      TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            attempts   INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        -- A parent's consent code for an under-13 account (one row per child; a
+        -- resend overwrites it). Its own table, not email_verifications: that one's
+        -- row means "this account is confirming its own address" and /verify-email
+        -- hands out a session for a matching code, and a parent's code must do
+        -- exactly one thing — flip consent_status. Digest-only, like the others.
+        CREATE TABLE IF NOT EXISTS parent_consents (
+            user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            code_hash  TEXT NOT NULL,
             expires_at TEXT NOT NULL,
             attempts   INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL

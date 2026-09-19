@@ -140,6 +140,18 @@ it can actually decide:
       migration. **Verify:** sign in with a fresh Firebase uid for an email that already
       has a Firebase account → `409` with that `detail` (not "something went wrong on
       our end").
+- [ ] **Under-13 sign-up takes a PARENT's email — MIGRATION `0019_parent_consent.sql` +
+      IMAGE (branch `community`).** `users.parent_email` / `users.parent_consented_at` and
+      a `parent_consents` code table. `/register` with an under-13 birth date and
+      `parent_email` creates a `pending` row with NO child email and a session, and
+      emails the parent a code through the existing SMTP relay (no new env var);
+      `POST /community/consent/parent {code}` grants, `POST /community/consent/parent/request
+      {parent_email?}` (re)sends. This is the one password sign-up/sign-in that stays open
+      with Firebase configured; `/login` now answers `401` (not `403`) to a wrong password
+      for any username. Run `migrate up` before the image. **Verify:**
+      `python -m app.migrate status` lists `0019_parent_consent` as `[x]`; a `/register`
+      with `"birth_year": <this year − 9>, "parent_email": "…"` answers `200` with
+      `parent_consent_required: true` and `user.email: null`.
 - [ ] **Pushes in the device's language — MIGRATION `0020_device_tokens_locale.sql` +
       IMAGE (branch `community`).** `device_tokens.locale TEXT NULL`; `POST /push/register`
       takes an optional `locale` (BCP-47, reduced to one of the nine the app ships, else
