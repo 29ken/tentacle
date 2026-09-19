@@ -10,6 +10,7 @@ import {
   consentPanelState,
   identifierKind,
   looksLikeEmail,
+  providerAgeGateRoute,
   signupPath,
 } from "./parentConsent.ts";
 
@@ -57,6 +58,19 @@ describe("signupPath", () => {
       expect(completedYears(2013, 12, newYearInSeoul)).toBe(12);
       expect(completedYears(2013, null, newYearInSeoul)).toBe(13); // year only: the old rule, on the UTC year
     });
+  });
+});
+
+describe("providerAgeGateRoute", () => {
+  it("exchanges an adult's held token and sends a child to the username sign-up", () => {
+    // The token is a verified provider identity — an email of the child's — so a
+    // child's answer never retries it: the server would refuse, and the parent
+    // path is the only sign-up that takes a parent's address instead.
+    expect(providerAgeGateRoute(2013, 3, JUNE_2026)).toBe("exchange");
+    expect(providerAgeGateRoute(1990, null, JUNE_2026)).toBe("exchange");
+    expect(providerAgeGateRoute(2013, 9, JUNE_2026)).toBe("parent-path");
+    expect(providerAgeGateRoute(2013, 6, JUNE_2026)).toBe("parent-path"); // this month: err young
+    expect(providerAgeGateRoute(2014, null, JUNE_2026)).toBe("parent-path");
   });
 });
 

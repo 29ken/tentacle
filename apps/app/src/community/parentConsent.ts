@@ -47,6 +47,28 @@ export function signupPath(
   return completedYears(birthYear, birthMonth, today) < 13 ? "child" : "adult";
 }
 
+/**
+ * What the age screen shown after a provider sign-up does with its answer.
+ *
+ * That screen holds a verified Google/Firebase identity with no account yet. An
+ * adult's is exchanged for one with the answers attached ("exchange"). A child's
+ * is let go of: the identity is an email of the child's, and the server makes no
+ * account from it — an under-13's row has no email, and the parent's address is
+ * where the consent code goes — so the only way forward is the username sign-up,
+ * which asks for a parent's email ("parent-path"). Decided here, before the token
+ * goes out, by the rule the server would apply, so the refusal is the exception
+ * (api/community.ts isChildProviderRefusal) rather than the step.
+ */
+export type ProviderAgeGateRoute = "exchange" | "parent-path";
+
+export function providerAgeGateRoute(
+  birthYear: number,
+  birthMonth: BirthMonth | null,
+  today: Date = new Date(),
+): ProviderAgeGateRoute {
+  return signupPath(birthYear, birthMonth, today) === "child" ? "parent-path" : "exchange";
+}
+
 /** Mirrors the server's format check (community/_shared.py _EMAIL_RE), as a UX gate. */
 export function looksLikeEmail(raw: string): boolean {
   return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(raw.trim());

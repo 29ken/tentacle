@@ -975,8 +975,15 @@ export async function fetchWithDeadline(
 
 /** What the server wants before it will accept this account's data.
  *  `age_unknown`               — nobody ever asked this account's age; ask and retry.
- *  `parental_consent_required` — under-13, waiting on verifiable parental consent. */
-export type ConsentRequirement = "age_unknown" | "parental_consent_required";
+ *  `parental_consent_required` — under-13, waiting on verifiable parental consent.
+ *  `parent_signup_required`    — a provider sign-up answered under-13: no account
+ *                                is made from a provider identity (it is an email of
+ *                                the child's); sign up with a username and a parent's
+ *                                email instead. Sent on the 400 only. */
+export type ConsentRequirement =
+  | "age_unknown"
+  | "parental_consent_required"
+  | "parent_signup_required";
 
 /** An Error that keeps the bits of the response callers need to branch on.
  *  Still a plain Error to anyone who only reads `.message`, so existing
@@ -998,7 +1005,9 @@ export class ApiError extends Error {
     this.status = res.status;
     const h = res.headers.get("X-Consent-Required");
     this.consentRequired =
-      h === "age_unknown" || h === "parental_consent_required" ? h : null;
+      h === "age_unknown" || h === "parental_consent_required" || h === "parent_signup_required"
+        ? h
+        : null;
     this.fromApi = /\bjson\b/i.test(res.headers.get("Content-Type") ?? "");
   }
 }
@@ -1009,6 +1018,17 @@ export class ApiError extends Error {
  *  answers both the same way: ask for a birth year, then retry. */
 export function needsAgeGate(err: unknown): boolean {
   return err instanceof ApiError && err.consentRequired === "age_unknown";
+}
+
+/** True when a provider sign-up was refused because its age answer was under-13.
+ *  The held Google/Firebase identity is an email of the child's, which the parent
+ *  path never collects, so the server makes no account from it — and the client
+ *  must not retry the token: the way forward is the username sign-up, which asks
+ *  for a parent's email (community/parentConsent.ts providerAgeGateRoute decides
+ *  the same thing before the token goes out; this is for when the server answers
+ *  first, e.g. an old build that still sent the token). */
+export function isChildProviderRefusal(err: unknown): boolean {
+  return err instanceof ApiError && err.consentRequired === "parent_signup_required";
 }
 
 export const community = {
