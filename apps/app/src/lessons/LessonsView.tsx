@@ -23,6 +23,7 @@ import { LessonDetail } from "./LessonDetail.tsx";
 import { usePendingShare } from "../state/usePendingShare.ts";
 import { pickVideoAudio, videoImportAvailable } from "./videoImport.ts";
 import { runSharedLesson } from "./sharedLesson.ts";
+import { needsEnglishOnlyNote } from "./englishOnlyNotice.ts";
 import {
   estimatedMaxMinutes,
   nearingCap,
@@ -144,6 +145,9 @@ function ProcessingProgress({ progress }: { progress: LessonProgress | null }) {
  * the providers, and promises no deletion it cannot perform.
  */
 function ProcessingNotice() {
+  // Subscribed, not read once: the language can change under an open screen and
+  // the line must appear or go with it.
+  const locale = useLocale((s) => s.locale);
   return (
     <div
       style={{
@@ -154,6 +158,15 @@ function ProcessingNotice() {
         gap: 6,
       }}
     >
+      {needsEnglishOnlyNote(locale) && (
+        // Above the English, in the reader's language: the notice below and the
+        // consent sentence under it are legal text the dictionaries keep as the
+        // English source until reviewed copy exists (see englishOnlyNotice.ts), and
+        // this is the one line that can tell them so.
+        <p className="hint" style={{ margin: 0, fontStyle: "italic" }}>
+          This notice is currently available in English only.
+        </p>
+      )}
       <strong style={{ fontSize: 14 }}>Where this recording goes</strong>
       <ul className="hint" style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4 }}>
         <li>
