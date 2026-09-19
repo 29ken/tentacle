@@ -85,7 +85,6 @@ export function RecordingPlayer({
       <SilentModeNote>
         Your phone is on silent, so playback is muted — flip the ring/silent switch off to hear it.
       </SilentModeNote>
-      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
       <audio
         ref={ref}
         src={url}
