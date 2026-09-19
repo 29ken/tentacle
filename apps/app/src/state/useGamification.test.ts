@@ -41,21 +41,7 @@ function run(over: Partial<PracticeRun> = {}): PracticeRun {
 const NOW = new Date(2026, 5, 12, 12);
 
 beforeEach(() => {
-  useGamification.setState({
-    xp: 0,
-    awarded: [],
-    questsDone: 0,
-    unlocked: {},
-    totals: emptyTotals(),
-    bestStreak: 0,
-    lastSync: "",
-    freezes: 0,
-    freezesSpentAt: "",
-    freezeMonth: "",
-    frozenDays: [],
-    declinedRestore: "",
-    celebrations: [],
-  });
+  useGamification.setState({ ...normalizePersisted(null), celebrations: [] });
   // No practice sync mounted: nothing is waiting on a restore unless a test says so.
   useSyncStatus.setState({ restored: {} });
   settlePendingAbsorb(normalizePersisted(null));
@@ -247,11 +233,16 @@ describe("taking the anonymous bucket into the account", () => {
       expect(s.lastSync).toBe(anon.lastSync);
       expect(s.awarded).toContain("2026-06-12:warmup");
       // History has the bucket's runs already; the engine re-syncs on them and must
-      // find nothing new — or the afternoon would be paid now AND when the pull lands.
+      // pay no XP for them — or the afternoon would be paid now AND when the pull lands.
       const runs = [run({ date: "2026-06-11T14:00:00.000Z" }), run({ date: "2026-06-11T15:00:00.000Z" })];
       useGamification.getState().sync(runs, new Date("2026-06-12T15:30:00.000Z"));
       expect(useGamification.getState().xp).toBe(0);
-      expect(useGamification.getState().totals.runs).toBe(0);
+      // The run counters, by contrast, are read off the list, so they show the
+      // bucket's runs at once (they are on the device); the restore leaves them
+      // out of the device's side of the merge and adds the bucket once
+      // (usePracticeSync's restoredSnapshot tests).
+      expect(useGamification.getState().totals.runs).toBe(2);
+      expect(useGamification.getState().runsBase.runs).toBe(0);
     });
 
     it("leaves the wallet for the pull, so a rest day bought signed out is not charged to the account", () => {

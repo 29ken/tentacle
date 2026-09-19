@@ -41,8 +41,10 @@ import {
   gamifySnapshot,
   mergePersisted,
   normalizePersisted,
+  parkedIds,
   settlePendingAbsorb,
   useGamification,
+  type ParkedIds,
   type Persisted,
 } from "./useGamification.ts";
 import { accountScope } from "./accountScope.ts";
@@ -52,7 +54,10 @@ export type { FlushResult } from "./syncFlush.ts";
 // v3 added Inky's look to the deep backup. Nothing reads this number — every
 // field is normalized defensively — it's here to date a blob when debugging.
 // v5 replaced the won set with the Hatchery's append-only draw log.
-const SNAPSHOT_VERSION = 5;
+// v6 gave gamify a quest ledger and run-counter checkpoints (questsBanked,
+// questsFrom, runsBase, runsThrough); a v5 reader strips them and echoes the
+// totals, which normalizePersisted knows how to read back.
+const SNAPSHOT_VERSION = 6;
 /** This module's restore channel — anything gated on "the account has landed"
  *  waits for it (see syncStatus). Registered at module load, so a reader that
  *  asks before the first pull even starts still waits. */
@@ -128,13 +133,29 @@ export function normalizeSnapshot(data: unknown): PracticeSnapshot | null {
   };
 }
 
-/** Union two snapshots, losing nothing. The restored runs are marked as already
- *  counted (lastSync bumped past the newest run) so the gamification engine,
- *  which re-runs when history changes, won't re-award XP for loaded-back history
- *  — the merged totals are authoritative. */
-export function mergeSnapshots(a: PracticeSnapshot, b: PracticeSnapshot): PracticeSnapshot {
+/**
+ * Union two snapshots, losing nothing. The restored runs are marked as already
+ * counted (lastSync bumped past the newest run) so the gamification engine,
+ * which re-runs when history changes, won't re-award XP for loaded-back history
+ * — the merged XP is authoritative. The run counters are folded from the merged
+ * list itself (see mergePersisted), which is how a run each device recorded
+ * since they last met ends up counted on both.
+ *
+ * `parked` is a claimed anonymous bucket the restore is about to add to the
+ * result: its runs and keys are already on the device, indistinguishable from
+ * the account's own, so they are left out of the device's side of the merge
+ * here and added once afterwards (settlePendingAbsorb) rather than counted on
+ * both sides.
+ */
+export function mergeSnapshots(a: PracticeSnapshot, b: PracticeSnapshot, parked?: ParkedIds): PracticeSnapshot {
   const runs = mergeRuns(a.runs, b.runs);
-  const gamify = mergePersisted(a.gamify, b.gamify);
+  const own = parked
+    ? {
+        runs: a.runs.filter((r) => !parked.runIds.has(r.id)),
+        gamify: { ...a.gamify, awarded: a.gamify.awarded.filter((k) => !parked.awardKeys.has(k)) },
+      }
+    : { runs: a.runs, gamify: a.gamify };
+  const gamify = mergePersisted(own.gamify, b.gamify, { a: own.runs, b: b.runs, all: runs });
   const lastSync = runs.reduce((m, r) => (r.date > m ? r.date : m), gamify.lastSync);
   return {
     runs,
@@ -161,8 +182,8 @@ export function restoredSnapshot(
   local: PracticeSnapshot,
   server: PracticeSnapshot | null,
 ): PracticeSnapshot {
-  const union = server ? mergeSnapshots(local, server) : local;
-  return { ...union, gamify: settlePendingAbsorb(union.gamify) };
+  const union = server ? mergeSnapshots(local, server, parkedIds() ?? undefined) : local;
+  return { ...union, gamify: settlePendingAbsorb(union.gamify, union.runs) };
 }
 
 /** A cheap content signature, so we only upload on a real change (sheet bodies

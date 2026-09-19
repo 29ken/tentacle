@@ -17,6 +17,7 @@ import { create } from "zustand";
 import { accountScope, scopedKey } from "./accountScope.ts";
 import { PRACTICE_CHANNEL, useLocalStateComplete, useSyncStatus } from "./syncStatus.ts";
 import {
+  MAX_RUNS,
   dayOf,
   monthOf,
   restoreOffer,
@@ -26,24 +27,53 @@ import {
   type RestoreOffer,
 } from "./history.ts";
 import {
+  RUN_COUNTERS,
+  addCounters,
   applyRunToTotals,
+  countRuns,
+  emptyCounters,
   emptyTotals,
+  maxCounters,
   mergeTotals,
   newlyUnlocked,
+  pickCounters,
+  subCounters,
+  withCounters,
   ACHIEVEMENTS,
   type LifetimeTotals,
+  type RunCounters,
   type Tier,
 } from "./achievements.ts";
 import { dailyQuests, levelFromXp, questProgress, runXp, type Glyph } from "./quests.ts";
 import { buildWidgetSnapshot, publishWidgetSnapshot } from "./widgetBridge.ts";
-import { useHistory } from "./useHistory.ts";
+import { readRunsBucket, useHistory } from "./useHistory.ts";
 import { usePieceBests } from "./usePieceBests.ts";
 import { useCommunityAuth } from "./useCommunityAuth.ts";
 import { useStudioSession } from "./useStudioSession.ts";
 import { canStore } from "./canStore.ts";
 
 const KEY = "tentacle.gamify.v1";
-const MAX_AWARD_KEYS = 100; // only today's keys are ever re-checked
+/**
+ * How long a cleared quest stays in the ledger before it is folded into the
+ * banked count. Two devices that both cleared quests since they last met add
+ * their ledgers together, so the window is how long a device may stay offline
+ * and still have every quest it cleared count in the account — past it, the
+ * quests it cleared are still paid on that device but the merge takes the
+ * larger banked count rather than the sum (see mergePersisted).
+ */
+const QUEST_LEDGER_DAYS = 40;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Three quests a day for forty days is 120 keys; the cap only ever bites a
+ *  hand-edited or corrupt snapshot, and a key it drops is not banked. */
+const MAX_AWARD_KEYS = 150;
+/**
+ * Runs newer than the checkpoint are counted from the history list; the
+ * checkpoint sits this many runs back. Half the list's cap, so that two
+ * devices that both filled their window since they last met still have both
+ * windows in the merged list — the list is a union of ids capped at MAX_RUNS,
+ * and anything past the cap is gone from the fold.
+ */
+const RUN_WINDOW = MAX_RUNS / 2;
 const MAX_FREEZES = 3; // most streak-freezes you can bank
 const MONTHLY_FREEZE = 1; // free freezes granted each new month
 const MAX_FROZEN_DAYS = 60; // bounded history of protected days
@@ -61,18 +91,62 @@ export interface Celebration {
 
 export interface Persisted {
   xp: number;
-  awarded: string[]; // quest award keys ("YYYY-MM-DD:quest-id")
+  /**
+   * The quest ledger: award keys ("YYYY-MM-DD:quest-id") of every quest
+   * cleared in the last QUEST_LEDGER_DAYS, sorted. Merged as a set union, so a
+   * quest two devices both cleared is one key, and quests they cleared apart
+   * are both here — which is what makes `questsDone` add up across devices
+   * instead of keeping the busier one. Keys older than the window are folded
+   * into `questsBanked` (never dropped), and `questsFrom` records where the
+   * fold reached.
+   */
+  awarded: string[];
   /**
    * Daily quests cleared, ever — what the purse is paid on (QUEST_GLIMMERS).
    *
-   * A COUNT rather than a derivation over `awarded`, because that list is
-   * capped at the last hundred keys: deriving from it would quietly un-earn a
-   * player's oldest quests as the cap rolled, and a purse must never shrink.
-   * Monotonic and merged with a max, exactly like `xp` and `bestStreak`.
+   * DERIVED: `questsBanked` plus the ledger's length, recomputed by every writer.
+   * It is stored, not computed on read, so that everything that shows the purse
+   * — and a build from before the ledger, which reads and echoes this number —
+   * sees one figure. Nothing may add to it directly: a key pays exactly once
+   * however many devices earned it because it is counted from the keys.
    */
   questsDone: number;
+  /**
+   * Quests whose keys have left the ledger — every key lexicographically below
+   * `questsFrom`. Merged by taking the larger, after each copy's own ledger keys
+   * below the other's `questsFrom` are folded in (mergePersisted), so a stale
+   * copy never adds a key the other side already banked.
+   */
+  questsBanked: number;
+  /**
+   * The ledger's lower bound, in key space: keys at or after it are in `awarded`,
+   * keys before it are counted in `questsBanked`. A bare day ("2026-08-10") when
+   * the pruner set it, since every key of that day sorts after it; a whole key
+   * when adopted from a snapshot that predates the ledger, where the oldest key
+   * kept is the only certain boundary between what the list holds and what its
+   * count remembered. "" until anything has been banked.
+   */
+  questsFrom: string;
   unlocked: Record<string, string>; // achievement id → ISO unlock date
+  /**
+   * The lifetime totals as every reader wants them. The six run counters in
+   * here are DERIVED — `runsBase` plus a fold over the runs newer than
+   * `runsThrough` in the history list — and rewritten by every writer, for the
+   * same reasons `questsDone` is stored (see there). The flags and key lists
+   * are folded once per new run and merged as unions, as they always were.
+   */
   totals: LifetimeTotals;
+  /**
+   * The run counters as of `runsThrough`. Runs dated at or before it are counted
+   * here and nowhere else; runs after it are counted from the history list, so
+   * two devices that both practised since they last met both count (the list
+   * is a union of run ids). The checkpoint moves only when the list is deep
+   * enough that the runs behind it are safe to stop looking at (RUN_WINDOW), and
+   * nothing behind it is ever un-earned: a base only grows.
+   */
+  runsBase: RunCounters;
+  /** ISO date of the newest run inside `runsBase`; "" when the base is empty. */
+  runsThrough: string;
   bestStreak: number;
   lastSync: string; // ISO date of the newest run already counted
   /** Streak-freezes on hand (rest days you can bank). */
@@ -98,8 +172,12 @@ function emptyPersisted(): Persisted {
     xp: 0,
     awarded: [],
     questsDone: 0,
+    questsBanked: 0,
+    questsFrom: "",
     unlocked: {},
     totals: emptyTotals(),
+    runsBase: emptyCounters(),
+    runsThrough: "",
     bestStreak: 0,
     lastSync: "",
     freezes: 0,
@@ -169,30 +247,110 @@ function spentLater(a: Persisted, b: Persisted): boolean {
   return a.freezes >= b.freezes;
 }
 
+/* ---- the quest ledger and the run window ---------------------------------- */
+
+/** The ledger a copy would hold if its bound were `from`: sorted, deduplicated,
+ *  nothing below the bound, and capped from the old end. */
+function ledgerFrom(keys: Iterable<string>, from: string): string[] {
+  return [...new Set(keys)]
+    .filter((k) => k >= from)
+    .sort()
+    .slice(-MAX_AWARD_KEYS);
+}
+
+/**
+ * What a copy has banked as of a bound at or past its own: its banked count
+ * plus the ledger keys that bound would have folded. Two copies read at the
+ * same bound are counts of the same thing — distinct quests below it — so the
+ * larger is the more complete picture and neither can be double-paid.
+ */
+function questsBankedAt(p: Persisted, from: string): number {
+  let n = p.questsBanked;
+  for (const k of p.awarded) if (k < from) n += 1;
+  return n;
+}
+
+/** The counters a copy has as of a checkpoint at or past its own: its base plus
+ *  the runs it holds between the two. The run-counter twin of questsBankedAt. */
+function runsBaseAt(p: Persisted, runs: PracticeRun[], through: string): RunCounters {
+  return addCounters(
+    p.runsBase,
+    countRuns(runs.filter((r) => r.date > p.runsThrough && r.date <= through)),
+  );
+}
+
+/** The fold over the runs a checkpoint leaves to the list. */
+function windowCounters(runs: PracticeRun[], through: string): RunCounters {
+  return countRuns(runs.filter((r) => r.date > through));
+}
+
+/** The run lists a merge folds: each copy's own, and their union. */
+export interface MergeRuns {
+  a: PracticeRun[];
+  b: PracticeRun[];
+  all: PracticeRun[];
+}
+
 /**
  * Reconcile two gamification snapshots (the device and the account backup) on
- * sign-in. XP and the lifetime counters are monotonic, so the larger wins;
- * unlocked badges union keeping the earliest unlock date; the protected days
- * union and the freeze wallet follows whichever copy moved last (mergeWallet).
+ * sign-in. XP is monotonic, so the larger wins; unlocked badges union keeping
+ * the earliest unlock date; the protected days union and the freeze wallet
+ * follows whichever copy moved last (mergeWallet).
  *
  * "The larger wins" reads each copy as a picture of the same total, which holds
  * whenever one side last synced from the other. Two copies that both accrued
  * since they last met (a school iPad off the network and the phone at home)
- * keep only the busier one's count — the same trade addXp documents for a
- * potion. The one bucket known to be an addition rather than a picture, the
- * anonymous one, is taken in by absorbPersisted instead, which sums.
+ * keep only the busier one's XP — the same trade addXp documents for a potion.
+ * The one bucket known to be an addition rather than a picture, the anonymous
+ * one, is taken in by absorbPersisted instead, which sums.
+ *
+ * Quests and run counters do NOT take that trade any more. Each is a banked
+ * count behind a checkpoint plus a set the two copies union — the quest ledger,
+ * the run list — so what both devices did since they last met is counted from
+ * the set, once per key or id, and only what fell behind a checkpoint is still
+ * "the larger wins". The checkpoint is the later of the two; the copy with the
+ * earlier one has its own set folded up to it first (questsBankedAt,
+ * runsBaseAt), so both banked counts are counts of the same thing before they
+ * are compared. Whichever device asks, the answer is the same.
+ *
+ * A snapshot from a build that predates the ledger arrives without the
+ * checkpoint fields and with its totals echoed as plain numbers. normalizePersisted
+ * gives it a checkpoint at the edge of what its lists hold (its counts are
+ * honest for everything behind that edge, and the lists are honest in front of
+ * it), so the derivation above holds for it too: its echoed total is never
+ * added to anything — it is read back into a bank and a ledger and counted
+ * from the keys — and a device that holds keys the old build's shorter cap
+ * dropped keeps them, because its ledger unions in. The one cost is that such
+ * a copy's checkpoint sits at its newest key, so keys the other device cleared
+ * before that and has not synced yet fall behind it and are merged by max.
+ *
+ * `runs` is what lets the counters be folded; a merge without it (a test, or a
+ * caller that has no history to hand) falls back to the larger of the stored
+ * counters and the larger base, which is the old lossy picture merge.
  */
-export function mergePersisted(a: Persisted, b: Persisted): Persisted {
+export function mergePersisted(a: Persisted, b: Persisted, runs?: MergeRuns): Persisted {
   const unlocked: Record<string, string> = { ...a.unlocked };
   for (const [id, date] of Object.entries(b.unlocked)) {
     if (!unlocked[id] || date < unlocked[id]) unlocked[id] = date;
   }
+  const questsFrom = a.questsFrom > b.questsFrom ? a.questsFrom : b.questsFrom;
+  const awarded = ledgerFrom([...a.awarded, ...b.awarded], questsFrom);
+  const questsBanked = Math.max(questsBankedAt(a, questsFrom), questsBankedAt(b, questsFrom));
+  const runsThrough = a.runsThrough > b.runsThrough ? a.runsThrough : b.runsThrough;
+  const runsBase = runs
+    ? maxCounters(runsBaseAt(a, runs.a, runsThrough), runsBaseAt(b, runs.b, runsThrough))
+    : maxCounters(a.runsBase, b.runsBase);
+  const totals = mergeTotals(a.totals, b.totals);
   return {
     xp: Math.max(a.xp, b.xp),
-    awarded: [...new Set([...a.awarded, ...b.awarded])].sort().slice(-MAX_AWARD_KEYS),
-    questsDone: Math.max(a.questsDone, b.questsDone),
+    awarded,
+    questsDone: questsBanked + awarded.length,
+    questsBanked,
+    questsFrom,
     unlocked,
-    totals: mergeTotals(a.totals, b.totals),
+    totals: runs ? withCounters(totals, addCounters(runsBase, windowCounters(runs.all, runsThrough))) : totals,
+    runsBase,
+    runsThrough,
     bestStreak: Math.max(a.bestStreak, b.bestStreak),
     lastSync: a.lastSync > b.lastSync ? a.lastSync : b.lastSync,
     freezes: mergeWallet(a, b),
@@ -205,6 +363,13 @@ export function mergePersisted(a: Persisted, b: Persisted): Persisted {
     // answer, and an older anchor can only re-open a streak that's long gone.
     declinedRestore: a.declinedRestore > b.declinedRestore ? a.declinedRestore : b.declinedRestore,
   };
+}
+
+/** What the anonymous bucket's runs look like from the account's side: the
+ *  history list they were merged into, and which of its ids were the bucket's. */
+export interface AbsorbCtx {
+  runs: PracticeRun[];
+  anonIds: ReadonlySet<string>;
 }
 
 /**
@@ -222,6 +387,19 @@ export function mergePersisted(a: Persisted, b: Persisted): Persisted {
  * reason; the counters that grow with practice sum too. Everything that is a
  * high-water mark or a union still merges as it does for a backup.
  *
+ * The quests and the run counters are additions to the ACCOUNT'S BANK, behind
+ * the account's own checkpoint, never a new checkpoint: the bucket's keys and
+ * runs newer than it join the ledger and the list, where they are counted once
+ * with whatever the account did on its other devices, and only what is older
+ * (or fell off the bucket's own capped list) is added to the bank. Moving the
+ * checkpoint up to the bucket's newest instead would have folded the other
+ * device's unsynced week behind it, to be merged by max and lost — an ordinary
+ * sign-in must not cost a run on the iPad. What the ledger already holds of the
+ * bucket's keys is not added again, and the bucket's runs that the list will
+ * fold are taken off its counts before they are banked (`ctx`); without the
+ * list to hand, the counts are simply summed, which is right whenever the
+ * bucket's runs are not in the list.
+ *
  * The freeze wallet is the larger of the two, as the backup merge did before it
  * learned about spends. The bucket's wallet was granted to that copy, one freeze a
  * month, exactly as the account's was — so it is neither an addition (summing would
@@ -231,23 +409,31 @@ export function mergePersisted(a: Persisted, b: Persisted): Persisted {
  * emptied a wallet the account never spent. The larger is the most the one player
  * could have banked on either side, and it is bounded by the cap.
  */
-export function absorbPersisted(account: Persisted, anon: Persisted): Persisted {
+export function absorbPersisted(account: Persisted, anon: Persisted, ctx?: AbsorbCtx): Persisted {
   const merged = mergePersisted(account, anon);
-  const at = account.totals;
-  const bt = anon.totals;
+  const questsFrom = account.questsFrom;
+  const held = new Set(account.awarded);
+  let questsBanked = account.questsBanked + anon.questsBanked;
+  for (const k of anon.awarded) if (k < questsFrom && !held.has(k)) questsBanked += 1;
+  const awarded = ledgerFrom([...account.awarded, ...anon.awarded], questsFrom);
+  const runsThrough = account.runsThrough;
+  const inWindow = ctx
+    ? countRuns(ctx.runs.filter((r) => ctx.anonIds.has(r.id) && r.date > runsThrough))
+    : emptyCounters();
+  const runsBase = addCounters(account.runsBase, subCounters(pickCounters(anon.totals), inWindow));
+  const counters = ctx
+    ? addCounters(runsBase, windowCounters(ctx.runs, runsThrough))
+    : addCounters(pickCounters(account.totals), pickCounters(anon.totals));
   return {
     ...merged,
     xp: account.xp + anon.xp,
-    questsDone: account.questsDone + anon.questsDone,
-    totals: {
-      ...merged.totals,
-      runs: at.runs + bt.runs,
-      greens: at.greens + bt.greens,
-      perfects: at.perfects + bt.perfects,
-      liveRuns: at.liveRuns + bt.liveRuns,
-      reportRuns: at.reportRuns + bt.reportRuns,
-      greatRuns: at.greatRuns + bt.greatRuns,
-    },
+    awarded,
+    questsDone: questsBanked + awarded.length,
+    questsBanked,
+    questsFrom,
+    totals: withCounters(merged.totals, counters),
+    runsBase,
+    runsThrough,
     freezes: Math.max(account.freezes, anon.freezes),
   };
 }
@@ -265,6 +451,12 @@ export function absorbPersisted(account: Persisted, anon: Persisted): Persisted 
  * re-paid the same way; the unlock dates and the high-water marks are the same
  * either side of the pull.
  *
+ * The bank and the checkpoints stay the account's. The engine's next sync counts
+ * the bucket's runs and keys from the list and the ledger it just joined, so
+ * the purse shows them at once — honestly, they are on the device — and when
+ * the pull lands the restore takes them back out of the account's own copy
+ * before merging (parkedIds), then adds the bucket, so nothing is paid twice.
+ *
  * The wallet waits with the numbers, protected days included. Until the pull
  * lands this copy is not the account's, and mergeWallet reads whatever it holds
  * as a picture of the account's: the bucket's spend stamp would make its
@@ -278,19 +470,17 @@ export function absorbPersisted(account: Persisted, anon: Persisted): Persisted 
  */
 function adoptBookkeeping(account: Persisted, anon: Persisted): Persisted {
   const merged = mergePersisted(account, anon);
+  const awarded = ledgerFrom([...account.awarded, ...anon.awarded], account.questsFrom);
   return {
     ...merged,
     xp: account.xp,
-    questsDone: account.questsDone,
-    totals: {
-      ...merged.totals,
-      runs: account.totals.runs,
-      greens: account.totals.greens,
-      perfects: account.totals.perfects,
-      liveRuns: account.totals.liveRuns,
-      reportRuns: account.totals.reportRuns,
-      greatRuns: account.totals.greatRuns,
-    },
+    awarded,
+    questsDone: account.questsBanked + awarded.length,
+    questsBanked: account.questsBanked,
+    questsFrom: account.questsFrom,
+    totals: account.totals,
+    runsBase: account.runsBase,
+    runsThrough: account.runsThrough,
     freezes: account.freezes,
     freezesSpentAt: account.freezesSpentAt,
     freezeMonth: account.freezeMonth,
@@ -302,20 +492,35 @@ function adoptBookkeeping(account: Persisted, anon: Persisted): Persisted {
  * A claimed bucket the backup has not yet been added to, under the account's own
  * scoped key so a kill or a sign-out before the pull lands (clearAccount keeps it
  * under the practice hold) does not lose it. Mirrored in memory for the session.
+ *
+ * The bucket's run ids ride with it: by the time the pull lands its runs are in
+ * the history list, indistinguishable from the account's, and the restore needs
+ * to know which ones to leave out of the account's own count (parkedIds) and
+ * which ones the list's fold will pay (absorbPersisted's ctx).
  */
 const PENDING_KEY = "tentacle.gamify.pending.v1";
 
-function loadPending(): Persisted | null {
+interface Parked {
+  gamify: Persisted;
+  runIds: string[];
+}
+
+function loadPending(): Parked | null {
   if (!canStore()) return null;
   try {
     const raw = localStorage.getItem(scopedKey(PENDING_KEY));
-    return raw ? parsePersisted(raw) : null;
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Partial<Parked> & Partial<Persisted>;
+    // A bucket parked by a build that stored the bare snapshot: its runs are
+    // in the list under no id we know, so they count from the list alone.
+    if (!p.gamify) return { gamify: coercePersisted(p), runIds: [] };
+    return { gamify: coercePersisted(p.gamify), runIds: Array.isArray(p.runIds) ? p.runIds : [] };
   } catch {
     return null;
   }
 }
 
-function savePending(p: Persisted | null): void {
+function savePending(p: Parked | null): void {
   if (!canStore()) return;
   try {
     if (p) localStorage.setItem(scopedKey(PENDING_KEY), JSON.stringify(p));
@@ -325,7 +530,7 @@ function savePending(p: Persisted | null): void {
   }
 }
 
-let pendingAbsorb: Persisted | null = loadPending();
+let pendingAbsorb: Parked | null = loadPending();
 
 /** Whether the account's backup has been merged into this device for the current
  *  sign-in. A channel nobody registered is one no restore will ever come from. */
@@ -335,7 +540,10 @@ function backupLanded(): boolean {
 
 /**
  * The accountScope adapter's absorb, on the live store: `raw` is the anonymous
- * bucket's serialized snapshot (null when there is none).
+ * bucket's serialized snapshot (null when there is none), `anonRuns` the runs
+ * of the same bucket — which history has ALREADY merged into its list, since
+ * it registered with the scope first (this module imports it, so its body ran
+ * first) and the scope absorbs in registration order.
  *
  * The sum has to land on the account's numbers, and on a scope the sign-out purged
  * those are not on the device until usePracticeSync's pull lands — a pull with no
@@ -349,58 +557,109 @@ function backupLanded(): boolean {
  * more signed-out practice, the same account back) folds into the first — both are
  * additions, so they add.
  */
-export function absorbAnonGamify(raw: string | null): void {
+export function absorbAnonGamify(raw: string | null, anonRuns: PracticeRun[] = []): void {
   if (!raw) return;
   const anon = parsePersisted(raw);
   const local = gamifySnapshot(useGamification.getState());
+  const runIds = anonRuns.map((r) => r.id);
   // hydrate() persists the result under the account's scoped key.
   if (backupLanded()) {
-    useGamification.getState().hydrate(absorbPersisted(local, anon));
+    const runs = useHistory.getState().runs;
+    useGamification.getState().hydrate(absorbPersisted(local, anon, { runs, anonIds: new Set(runIds) }));
     return;
   }
-  pendingAbsorb = pendingAbsorb ? absorbPersisted(pendingAbsorb, anon) : anon;
+  pendingAbsorb = pendingAbsorb
+    ? { gamify: absorbPersisted(pendingAbsorb.gamify, anon), runIds: [...new Set([...pendingAbsorb.runIds, ...runIds])] }
+    : { gamify: anon, runIds };
   savePending(pendingAbsorb);
   useGamification.getState().hydrate(adoptBookkeeping(local, anon));
+}
+
+/** What the parked bucket put on the device ahead of the pull — so the restore
+ *  can leave it out of the device's own copy before merging, and add it once. */
+export interface ParkedIds {
+  runIds: ReadonlySet<string>;
+  awardKeys: ReadonlySet<string>;
+}
+
+export function parkedIds(): ParkedIds | null {
+  const pending = pendingAbsorb ?? loadPending();
+  if (!pending) return null;
+  return { runIds: new Set(pending.runIds), awardKeys: new Set(pending.gamify.awarded) };
 }
 
 /**
  * The restored account with the parked bucket added in. usePracticeSync calls this
  * on the merged snapshot before applying it, so the sum rides the same hydrate and
- * push as the restore; a no-op when nothing is parked.
+ * push as the restore; a no-op when nothing is parked. `runs` is the merged list
+ * the account's counters will be folded over from here on.
  */
-export function settlePendingAbsorb(restored: Persisted): Persisted {
+export function settlePendingAbsorb(restored: Persisted, runs: PracticeRun[] = []): Persisted {
   const pending = pendingAbsorb ?? loadPending();
   if (!pending) return restored;
   pendingAbsorb = null;
   savePending(null);
-  return absorbPersisted(restored, pending);
+  return absorbPersisted(restored, pending.gamify, { runs, anonIds: new Set(pending.runIds) });
 }
 
 /** Test seam: what is parked for the active scope, if anything. */
 export function _pendingAbsorbForTests(): Persisted | null {
-  return pendingAbsorb;
+  return pendingAbsorb?.gamify ?? null;
+}
+/**
+ * Coerce a partial/untrusted snapshot (e.g. the account backup) into a valid
+ * Persisted, filling any missing field with its empty default — same posture as
+ * load(): trust our own serialized shape, defend only against missing keys.
+ *
+ * A snapshot without the checkpoints — written by this device before they
+ * existed, or by another device still on a build without them, which strips
+ * unknown fields and echoes the totals as plain numbers — is given checkpoints
+ * at the edge of what its lists hold, so that the derivation everything else
+ * relies on holds for it:
+ *
+ *   · quests: its count is honest for every key it ever paid, and its list is
+ *     the newest of them (the old cap sliced from the old end), so the keys it
+ *     no longer holds are exactly those below the oldest it does. That key is
+ *     the bound; the count less the list is what sits behind it. Never the
+ *     empty string: a bound below every key would have the merge read the
+ *     banked count as older than keys the OTHER device still holds in its
+ *     ledger, and pay them twice.
+ *   · runs: its totals cover every run up to `lastSync` (that is what the
+ *     engine folds), so that instant is the checkpoint and the totals are the
+ *     base. Anything in its list after it is the window.
+ *
+ * Neither adoption is ever applied to a snapshot that carries the fields, even
+ * one whose ledger is empty — "" there is a real bound with nothing behind it.
+ */
+function coercePersisted(p: Partial<Persisted>): Persisted {
+  const out: Persisted = {
+    ...emptyPersisted(),
+    ...p,
+    totals: { ...emptyTotals(), ...(p.totals ?? {}) },
+    runsBase: { ...emptyCounters(), ...(p.runsBase ?? {}) },
+  };
+  if (p.questsFrom === undefined) {
+    const keys = [...new Set(out.awarded)].sort();
+    out.questsFrom = keys[0] ?? "";
+    out.questsBanked = Math.max(0, Math.floor(out.questsDone) - keys.length);
+    out.awarded = keys.slice(-MAX_AWARD_KEYS);
+    out.questsDone = out.questsBanked + out.awarded.length;
+  }
+  if (p.runsThrough === undefined) {
+    out.runsBase = pickCounters(out.totals);
+    out.runsThrough = out.lastSync;
+  }
+  return out;
 }
 
-/** Coerce a partial/untrusted snapshot (e.g. the account backup) into a valid
- *  Persisted, filling any missing field with its empty default — same posture as
- *  load(): trust our own serialized shape, defend only against missing keys. */
 export function normalizePersisted(p: Partial<Persisted> | null | undefined): Persisted {
-  return {
-    ...emptyPersisted(),
-    ...(p ?? {}),
-    totals: { ...emptyTotals(), ...(p?.totals ?? {}) },
-  };
+  return coercePersisted(p ?? {});
 }
 
 function parsePersisted(raw: string | null): Persisted {
   try {
     if (!raw) return emptyPersisted();
-    const p = JSON.parse(raw) as Partial<Persisted>;
-    return {
-      ...emptyPersisted(),
-      ...p,
-      totals: { ...emptyTotals(), ...(p.totals ?? {}) },
-    };
+    return coercePersisted(JSON.parse(raw) as Partial<Persisted>);
   } catch {
     return emptyPersisted();
   }
@@ -448,8 +707,12 @@ export function gamifySnapshot(s: Persisted): Persisted {
     xp: s.xp,
     awarded: s.awarded,
     questsDone: s.questsDone,
+    questsBanked: s.questsBanked,
+    questsFrom: s.questsFrom,
     unlocked: s.unlocked,
     totals: s.totals,
+    runsBase: s.runsBase,
+    runsThrough: s.runsThrough,
     bestStreak: s.bestStreak,
     lastSync: s.lastSync,
     freezes: s.freezes,
@@ -478,6 +741,32 @@ export const useGamification = create<GamifyState>((set, get) => ({
       totals = applyRunToTotals(totals, r);
     }
     const lastSync = newRuns.reduce((m, r) => (r.date > m ? r.date : m), s.lastSync);
+
+    // The run counters are not what the loop above folded: they are the base
+    // behind the checkpoint plus every run the list holds after it, so a run
+    // another device recorded in the same window is counted when it arrives in
+    // the list and never lost to "the larger wins". The checkpoint advances
+    // only when the list is deep enough that the runs behind it are safe to
+    // stop looking at — the newest RUN_WINDOW stay in front — folding what it
+    // passes into the base before the list's cap can drop it.
+    let runsBase = s.runsBase;
+    let runsThrough = s.runsThrough;
+    const dated = runs.map((r) => r.date).sort((x, y) => (x < y ? 1 : x > y ? -1 : 0));
+    const edge = dated[RUN_WINDOW];
+    if (edge !== undefined && edge > runsThrough) {
+      runsBase = addCounters(runsBase, countRuns(runs.filter((r) => r.date > runsThrough && r.date <= edge)));
+      runsThrough = edge;
+    }
+    // Counts never go down. The list only ever loses a run to "clear practice
+    // history", and earned is earned: whatever the window counted and can no
+    // longer see is banked at that moment, so the trophies and the lifetime
+    // figures survive the clear exactly as they did when they were plain
+    // running totals. (A merge cannot get here with less: it folds the same
+    // list it hydrates, and the union is never smaller than the device's.)
+    const derived = addCounters(runsBase, windowCounters(runs, runsThrough));
+    const lost = subCounters(pickCounters(s.totals), derived);
+    runsBase = addCounters(runsBase, lost);
+    totals = withCounters(totals, addCounters(derived, lost));
 
     // Level-up moment: a silent number becomes a felt one.
     const prevLevel = levelFromXp(s.xp).level;
@@ -516,16 +805,27 @@ export const useGamification = create<GamifyState>((set, get) => ({
     }
 
     // Daily quests: pay XP and glimmers exactly once per (day, quest). Only
-    // TODAY's keys are ever re-checked, and today's are the newest in the list,
-    // so the hundred-key cap can never resurrect a quest to be paid twice.
-    const awarded = [...s.awarded];
-    let questsDone = s.questsDone;
-    for (const q of questProgress(dailyQuests(dayOf(now.toISOString())), runs, now, bests)) {
+    // TODAY's keys are ever re-checked, and today's are the newest in the
+    // ledger, so neither the window below nor the cap can resurrect a quest to
+    // be paid twice. Keys older than the window leave the ledger for the bank
+    // first: the ledger is what two devices union, the bank is what they
+    // compare, and a key stays in the ledger exactly as long as the other
+    // device could still bring a different key of the same age.
+    const today = dayOf(now.toISOString());
+    const cutoff = dayOf(new Date(now.getTime() - QUEST_LEDGER_DAYS * DAY_MS).toISOString());
+    let questsBanked = s.questsBanked;
+    let questsFrom = s.questsFrom;
+    let awarded = [...s.awarded];
+    if (cutoff > questsFrom) {
+      questsBanked += awarded.filter((k) => k < cutoff).length;
+      awarded = awarded.filter((k) => k >= cutoff);
+      questsFrom = cutoff;
+    }
+    for (const q of questProgress(dailyQuests(today), runs, now, bests)) {
       if (q.done && !awarded.includes(q.awardKey)) {
         awarded.push(q.awardKey);
         track("practice_completed", { kind: "quest" });
         xp += q.def.xp;
-        questsDone += 1;
         fresh.push({
           kind: "quest",
           title: "Quest complete!",
@@ -551,12 +851,18 @@ export const useGamification = create<GamifyState>((set, get) => ({
       });
     }
 
+    awarded = awarded.slice(-MAX_AWARD_KEYS);
+    const questsDone = questsBanked + awarded.length;
+
     const changed =
       xp !== s.xp ||
       lastSync !== s.lastSync ||
       bestStreak !== s.bestStreak ||
       awarded.length !== s.awarded.length ||
       questsDone !== s.questsDone ||
+      questsFrom !== s.questsFrom ||
+      runsThrough !== s.runsThrough ||
+      RUN_COUNTERS.some((k) => totals[k] !== s.totals[k] || runsBase[k] !== s.runsBase[k]) ||
       Object.keys(unlocked).length !== Object.keys(s.unlocked).length ||
       freezes !== s.freezes ||
       freezeMonth !== s.freezeMonth ||
@@ -565,10 +871,14 @@ export const useGamification = create<GamifyState>((set, get) => ({
 
     const next: Persisted = {
       xp,
-      awarded: awarded.slice(-MAX_AWARD_KEYS),
+      awarded,
       questsDone,
+      questsBanked,
+      questsFrom,
       unlocked,
       totals,
+      runsBase,
+      runsThrough,
       bestStreak,
       lastSync,
       freezes,
@@ -644,7 +954,7 @@ accountScope.register({
   },
   // Not the backup merge: the bucket is practice the account has never seen, and
   // its counters ADD (see absorbPersisted) — once the backup is here to add to.
-  absorbAnon: (readAnon) => absorbAnonGamify(readAnon(KEY)),
+  absorbAnon: (readAnon) => absorbAnonGamify(readAnon(KEY), readRunsBucket(readAnon)),
 });
 
 /**
