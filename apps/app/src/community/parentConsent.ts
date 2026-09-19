@@ -106,6 +106,30 @@ export function consentPanelState(profile: {
   return { show: true, needsAddress: sentTo === null, sentTo };
 }
 
+/**
+ * The three ways the panel sends the parent's code, and what each carries.
+ *
+ * "first" — no address on file; the typed one goes out, if it looks like one.
+ * "resend" — "Send a new code": the address ON FILE, always. The button sits
+ *   next to the collapsed "Wrong email?" field, and whatever is typed there —
+ *   half an address, or a whole one not yet submitted — is not a decision to
+ *   replace; only that form's own button is.
+ * "replace" — that form's button: the typed address goes out, if it looks like one.
+ *
+ * `address: undefined` is the API's "the one on file"; `ok: false` means this
+ * send must not go out at all.
+ */
+export type ParentCodeSend = "first" | "resend" | "replace";
+
+export function parentCodeSend(
+  kind: ParentCodeSend,
+  typed: string,
+): { ok: true; address: string | undefined } | { ok: false } {
+  if (kind === "resend") return { ok: true, address: undefined };
+  const address = typed.trim();
+  return looksLikeEmail(address) ? { ok: true, address } : { ok: false };
+}
+
 /** Whether the code field holds something worth sending: the server's codes are
  *  six digits, and a partial entry should not burn one of the capped guesses. */
 export function codeReady(raw: string): boolean {

@@ -10,6 +10,7 @@ import {
   consentPanelState,
   identifierKind,
   looksLikeEmail,
+  parentCodeSend,
   providerAgeGateRoute,
   signupPath,
 } from "./parentConsent.ts";
@@ -103,6 +104,27 @@ describe("consentPanelState", () => {
     });
     // An older server that sends neither field: nothing to show.
     expect(consentPanelState({}).show).toBe(false);
+  });
+});
+
+describe("parentCodeSend", () => {
+  it("re-sends to the address on file whatever is typed in the replace field", () => {
+    // "Send a new code" sits next to a collapsed "Wrong email?" field. A
+    // half-typed address in it must not go out as a replacement — and neither
+    // must a complete one: only the replace form's own button replaces.
+    expect(parentCodeSend("resend", "mu")).toEqual({ ok: true, address: undefined });
+    expect(parentCodeSend("resend", "mum@example.com")).toEqual({ ok: true, address: undefined });
+    expect(parentCodeSend("resend", "")).toEqual({ ok: true, address: undefined });
+  });
+
+  it("only sends a first or replacement address that looks like one", () => {
+    expect(parentCodeSend("replace", "mu")).toEqual({ ok: false });
+    expect(parentCodeSend("replace", " Mum@example.com ")).toEqual({
+      ok: true,
+      address: "Mum@example.com",
+    });
+    expect(parentCodeSend("first", "")).toEqual({ ok: false });
+    expect(parentCodeSend("first", "dad@example.com")).toEqual({ ok: true, address: "dad@example.com" });
   });
 });
 

@@ -16,7 +16,13 @@ import { community, type Profile } from "../api/community.ts";
 import { useTf } from "../i18n.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { FormError } from "../ui/FormError.tsx";
-import { codeReady, consentPanelState, looksLikeEmail } from "./parentConsent.ts";
+import {
+  codeReady,
+  consentPanelState,
+  looksLikeEmail,
+  parentCodeSend,
+  type ParentCodeSend,
+} from "./parentConsent.ts";
 
 export function ParentConsentPanel({ token, user }: { token: string; user: Profile }) {
   const setUser = useCommunityAuth((s) => s.setUser);
@@ -33,17 +39,20 @@ export function ParentConsentPanel({ token, user }: { token: string; user: Profi
 
   if (!state.show) return null;
 
-  const send = async (e?: FormEvent) => {
+  // Which of the three sends this is decides what goes out (parentCodeSend): a
+  // plain resend carries no address, so nothing typed in the collapsed "Wrong
+  // email?" field can leave with it — only that form's own submit replaces.
+  const send = async (kind: ParentCodeSend, e?: FormEvent) => {
     e?.preventDefault();
     if (busy) return;
-    const address = parentEmail.trim();
-    if (sentTo === null && !looksLikeEmail(address)) return;
+    const decision = parentCodeSend(kind, parentEmail);
+    if (!decision.ok) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await community.requestParentConsent(token, address || undefined);
+      const res = await community.requestParentConsent(token, decision.address);
       setSentTo(res.parent_email);
-      setParentEmail("");
+      if (decision.address !== undefined) setParentEmail("");
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -80,7 +89,7 @@ export function ParentConsentPanel({ token, user }: { token: string; user: Profi
             Because you're under 13, a parent or guardian has to approve this account. Enter
             their email and we'll send them a code to give their OK.
           </p>
-          <form onSubmit={send} className="auth-form">
+          <form onSubmit={(e) => void send("first", e)} className="auth-form">
             <label>
               Parent's email
               <input
@@ -131,7 +140,12 @@ export function ParentConsentPanel({ token, user }: { token: string; user: Profi
               <button type="submit" className="tonal" disabled={busy || !codeReady(code)}>
                 {busy ? "Checking…" : "Confirm"}
               </button>
-              <button type="button" className="text-btn" onClick={() => void send()} disabled={busy}>
+              <button
+                type="button"
+                className="text-btn"
+                onClick={() => void send("resend")}
+                disabled={busy}
+              >
                 Send a new code
               </button>
             </div>
@@ -142,7 +156,7 @@ export function ParentConsentPanel({ token, user }: { token: string; user: Profi
             <summary className="hint" style={{ margin: 0, cursor: "pointer" }}>
               Wrong email?
             </summary>
-            <form onSubmit={send} className="auth-form" style={{ marginTop: 8 }}>
+            <form onSubmit={(e) => void send("replace", e)} className="auth-form" style={{ marginTop: 8 }}>
               <label>
                 Parent's email
                 <input
