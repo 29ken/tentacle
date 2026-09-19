@@ -27,13 +27,19 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   community,
+  isChildProviderRefusal,
   needsAgeGate,
   type AuthResponse,
   type Profile,
 } from "../api/community.ts";
 import { BirthMonthSelect } from "../community/BirthMonthSelect.tsx";
 import type { BirthMonth } from "../community/birthMonth.ts";
-import { identifierKind, looksLikeEmail, signupPath } from "../community/parentConsent.ts";
+import {
+  identifierKind,
+  looksLikeEmail,
+  providerAgeGateRoute,
+  signupPath,
+} from "../community/parentConsent.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { isGoogleSignInAvailable, signInWithGoogle } from "../state/googleSignIn.ts";
 import {
@@ -203,6 +209,12 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   // because the age gate is unanswered. Held across the "agegate" phase so the same
   // token can be re-exchanged with the answers — no second trip through Google.
   const [pendingProviderToken, setPendingProviderToken] = useState<string | null>(null);
+  // The birth date (as `year-month`) the SERVER refused a provider sign-up over,
+  // as an under-13's. The client reads the same date by the same rule, so the two
+  // only differ when a clock is wrong; when they do, the server's verdict is the
+  // one that will be applied to the next request too, so it wins for as long as
+  // that date stands — a changed date is judged afresh.
+  const [refusedAsChild, setRefusedAsChild] = useState<string | null>(null);
   // Whether "Continue with Google" can complete on this build and platform: a native
   // shell with the client ids this platform's side of the plugin reads. Offered
   // otherwise, the button was a tap that always failed — on the web with the plugin's
@@ -243,9 +255,13 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const birthYearOk = /^\d{4}$/.test(birthYear) && +birthYear >= 1900 && +birthYear <= yearNow;
   const birthDateOk = birthYearOk && birthMonth !== null;
   // Which sign-up this is, by the SAME rule the server applies to the date it is
-  // sent (community/parentConsent.ts). Decided at step 0 so step 1 asks a child
-  // for a parent's address and nobody for an email that will not be used.
-  const childSignup = birthDateOk && signupPath(Number(birthYear), birthMonth) === "child";
+  // sent (community/parentConsent.ts) — or by the server's own word on this exact
+  // date, if it has given one. Decided at step 0 so step 1 asks a child for a
+  // parent's address and nobody for an email that will not be used.
+  const dateKey = `${birthYear}-${birthMonth ?? ""}`;
+  const childSignup =
+    birthDateOk &&
+    (refusedAsChild === dateKey || signupPath(Number(birthYear), birthMonth) === "child");
   // Mirror the server's format check (community/api.py _EMAIL_RE) as a UX gate only.
   const emailOk = looksLikeEmail(email);
   const parentEmailOk = looksLikeEmail(parentEmail);
@@ -459,6 +475,12 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
         finish();
       }
     } catch (err) {
+      // The wizard only reaches a provider sign-up with an adult's date, so this
+      // refusal means the server read the same date as a child's: take its word.
+      if (isChildProviderRefusal(err)) {
+        toParentPath((err as Error).message);
+        return;
+      }
       setError((err as Error).message);
       setBusy(false);
     }
@@ -501,6 +523,13 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
         track("signup", { method: "password" });
         startSetup(res.token, res.user);
       } catch (err) {
+        if (isChildProviderRefusal(err)) {
+          // The date in joinDetails() read as an adult's here and a child's on
+          // the server: the verified address is theirs, so no account is made
+          // from it — the username sign-up with a parent's email is the way in.
+          toParentPath((err as Error).message);
+          return;
+        }
         if (!needsAgeGate(err)) throw err;
         // joinDetails() carries the wizard's answers, but a sign-up resumed in a
         // fresh launch has none — ask rather than 400 on a screen with nothing
@@ -610,11 +639,35 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
     }
   };
 
+  // An under-13 has answered the age screen — or the server has just said so. The
+  // held provider identity is an email of the child's, which the parent path never
+  // collects and the server makes no account from, so it is let go of rather than
+  // retried, and the sign-up wizard resumes at its identity step, which asks a
+  // child for a username and a PARENT's email. The date they typed stays in state,
+  // so the wizard already knows which sign-up this is; the server's refusal, when
+  // it is what brought them here, is shown as the reason.
+  const toParentPath = (serverDetail: string | null) => {
+    if (serverDetail !== null) setRefusedAsChild(dateKey);
+    setPendingProviderToken(null);
+    setMode("join");
+    setStep(1);
+    setError(serverDetail);
+    setPhase("account");
+    setBusy(false);
+  };
+
   // The age screen shown after a provider sign-up was refused for want of one.
-  // Retries the very same (already-verified) provider token, now with the answers.
+  // Retries the very same (already-verified) provider token, now with the answers
+  // — for an adult. A child's answer never sends the token (toParentPath above):
+  // the decision is made here, by the server's rule, so its refusal is the
+  // exception (a clock that disagrees) and is routed the same way when it comes.
   const submitAgeGate = async (e: FormEvent) => {
     e.preventDefault();
     if (!pendingProviderToken || !birthDateOk || !acceptedTerms) return;
+    if (providerAgeGateRoute(Number(birthYear), birthMonth) === "parent-path") {
+      toParentPath(null);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -626,6 +679,10 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
         }),
       );
     } catch (err) {
+      if (isChildProviderRefusal(err)) {
+        toParentPath((err as Error).message);
+        return;
+      }
       // The held provider token can expire (Google/Firebase ID tokens last ~1h),
       // so a user who lingered on this screen fails here with no way forward but
       // the token is dead. Don't strand them on a screen whose one button replays
@@ -984,8 +1041,11 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
             </form>
 
             {/* Google + "or" only where it belongs — login, or the first sign-up step — and
-                only where the flow can complete (googleAvailable, above). */}
-            {googleAvailable && (mode === "login" || step === 0) && (
+                only where the flow can complete (googleAvailable, above). Not for an
+                under-13: a Google identity is an email of the child's, which their
+                sign-up never collects and the server makes no account from, so once
+                the date on this step says child the button would only lead to a refusal. */}
+            {googleAvailable && (mode === "login" || (step === 0 && !childSignup)) && (
               <>
                 <div
                   className="welcome-or reveal"
