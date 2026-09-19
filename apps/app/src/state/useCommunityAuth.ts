@@ -177,10 +177,20 @@ let authEpoch = 0;
  * account — that copy waits for the approval, not for the sign-in. Fixed English
  * strings on purpose: the DOM translator matches exact source text, so each has a
  * dictionary entry in every locale.
+ *
+ * `parked` is the third thing that can stay behind: a scan the account never took
+ * (library/shelf/scanSync). Its bytes, page plan, marks and takes are kept on the
+ * device under this account's name and sent when it signs back in, and the player is
+ * told so — this used to be silent, on the grounds that an oversize scan would say it
+ * at every sign-out, but a sentence that repeats is better than sheet music that seems
+ * to vanish, and the reader now offers to send an oversize scan so it need not repeat.
+ * Still one line: the practice and the shelf come first, since either of those
+ * sentences already says the library stays.
  */
 export function heldNotice(
   held: { practice: FlushResult | null; library: FlushResult | null },
   consent: Profile["consent_status"],
+  parked = false,
 ): string | null {
   // Practice first when both are held: it is the one the player watched accrue.
   if (held.practice) {
@@ -195,6 +205,7 @@ export function heldNotice(
       ? "Your library stays on this device until a parent approves your account."
       : "Tell us your birth year in Settings to back up your library.";
   }
+  if (parked) return "Scans that haven't reached your account stay on this device until they do.";
   return null;
 }
 
@@ -378,6 +389,7 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // now — the token and scope here are someone else's, and tearing them down would
     // sign THAT session out and purge under the wrong name.
     if (authEpoch !== epoch) return;
+    let parked = false;
     if (username && user) {
       if (held.practice) accountScope.holdPractice(username, user.created_at);
       else if (opts.purge) accountScope.releasePractice(username);
@@ -391,10 +403,9 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
       // under this account's name now, while the scope and token are still its own,
       // and the library is held while anything waits — clearAccount keeps the parked
       // rows only under the hold. The next sign-in as this account lists and sends
-      // them (library/shelf). Quietly, when only scans are waiting: they are kept, not
-      // lost, and an oversize scan would otherwise announce itself at every sign-out.
+      // them (library/shelf), and the player is told they stay (heldNotice) — with
+      // their page plan, marks and takes, not just their bytes (library/purgeLibrary).
       // A deleted account has nothing coming back to it, so nothing is parked for it.
-      let parked = false;
       if (!opts.purge) {
         const { parkUnsentScans } = await import("../library/shelf/scanSync.ts");
         if (authEpoch !== epoch) return;
@@ -434,7 +445,7 @@ export const useCommunityAuth = create<CommunityAuthState>((set, get) => ({
     // a product call about shared devices, not something to change quietly here.
     accountScope.switchTo(null);
     accountScope.clearAccount(username);
-    const notice = heldNotice(held, user?.consent_status);
+    const notice = heldNotice(held, user?.consent_status, parked);
     if (notice) {
       const { notify } = await import("../ui/notices.ts");
       notify({ text: notice, key: "practice-held" });

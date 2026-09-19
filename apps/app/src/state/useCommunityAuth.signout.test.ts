@@ -210,9 +210,28 @@ describe("signOut", () => {
     expect(accountScope.libraryHeld("ken")).toBe(true);
     expect(storage.dump()[FOLDERS]).toBe("[]");
     expect(storage.dump()[HISTORY]).toBeUndefined();
-    // …quietly: the bytes are kept and sent on the next sign-in, and an oversize scan
-    // would otherwise announce itself at every sign-out for as long as it is kept.
-    expect(notices.notify).not.toHaveBeenCalled();
+    // …and says so: the scan, its plan, its marks and its takes stay on the device under
+    // this name until the account has them. Sheet music that seems to vanish at sign-out
+    // is worse than a line that repeats, and the reader can send an oversize scan now.
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+    expect(notices.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Scans that haven't reached your account stay on this device until they do.",
+        key: "practice-held",
+      }),
+    );
+  });
+
+  it("does not repeat the scans line under a library line that already says it stays", async () => {
+    useCommunityAuth.setState({ user: { ...KEN_PROFILE, consent_status: "pending" } as never });
+    _setFlusherForTests(async () => "synced");
+    shelf.flushShelfSync.mockResolvedValue("blocked");
+    scans.parkUnsentScans.mockReturnValue(true);
+    await useCommunityAuth.getState().signOut();
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+    expect(notices.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Your library stays on this device until a parent approves your account." }),
+    );
   });
 
   it("parks while the scope and token are still the account's", async () => {
