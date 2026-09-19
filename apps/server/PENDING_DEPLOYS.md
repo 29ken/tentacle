@@ -89,6 +89,11 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **The licence gate is an allow-list — NO DEPLOY NEEDED.** CI only:
+      `tests/test_licenses.py` used to refuse copyleft families by regex and pass
+      everything else, so `UNLICENSED`, `SEE LICENSE IN …` and any id it had not heard
+      of went through; every shipped package must now carry an SPDX id from `ALLOWED`
+      (any `OR` arm; every `AND` arm). **Verify:** nothing to run.
 - [ ] **A re-created provider identity on a bound email is a 409, not a 500 — IMAGE
       (branch `community`).** `/oauth/firebase` and `/oauth/google` used to INSERT a
       second verified row for an email already bound to an OLD firebase_uid / google_sub

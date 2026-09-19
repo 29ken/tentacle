@@ -114,7 +114,7 @@ def test_a_pr_to_prose_the_server_suite_asserts_on_runs_the_server_suite(tmp_pat
     """"Prose can't break a build" is true of the build and false of the suite: tests
     hold PENDING_DEPLOYS.md's counts to its checkboxes, README.md to the server it
     documents, .gitignore to the credential names it must refuse, the npm lockfile to a
-    copyleft gate, and the advisory gate to its own unit tests. A PR touching only one
+    licence allow-list, and the advisory gate to its own unit tests. A PR touching only one
     of those used to run no job at all and merge green (dependabot.yml alone did, in
     #986); the failure then surfaced on the next unrelated server PR, whose author
     debugged the wrong change. The lockfile is the sharpest case: the only PR shape
