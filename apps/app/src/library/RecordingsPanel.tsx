@@ -264,7 +264,7 @@ export function RecordingsPanel({
       <audio ref={audioRef} src={activeUrl ?? undefined} preload="metadata" />
 
       <div style={headerStyle}>
-        <span style={{ fontSize: 15, fontWeight: 600 }}>Recordings</span>
+        <span style={{ fontSize: "0.9375rem", fontWeight: 600 }}>Recordings</span>
         <span style={{ flex: 1 }} />
         <button
           aria-label="Close recordings"
@@ -404,7 +404,7 @@ export function RecordingsPanel({
                       aria-label="Seek recording"
                       style={{ flex: 1, accentColor: "var(--accent, #4f8cff)" }}
                     />
-                    <span style={{ fontSize: 11, opacity: 0.75, minWidth: 66, textAlign: "right" }}>
+                    <span style={{ fontSize: "0.6875rem", opacity: 0.75, minWidth: 66, textAlign: "right" }}>
                       {fmtClock(current)} / {fmtClock(dur)}
                     </span>
                   </div>
@@ -446,7 +446,7 @@ const iconBtnStyle: CSSProperties = {
   borderRadius: 10,
   background: "transparent",
   color: "#fff",
-  fontSize: 16,
+  fontSize: 16, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   cursor: "pointer",
 };
 
@@ -461,7 +461,7 @@ const recStartStyle: CSSProperties = {
   borderRadius: 12,
   background: "#e5484d",
   color: "#fff",
-  fontSize: 15,
+  fontSize: "0.9375rem",
   fontWeight: 600,
   cursor: "pointer",
 };
@@ -479,11 +479,11 @@ const ghostBtnStyle: CSSProperties = {
   borderRadius: 12,
   background: "transparent",
   color: "#fff",
-  fontSize: 14,
+  fontSize: "0.875rem",
   cursor: "pointer",
 };
 
-const errStyle: CSSProperties = { margin: 0, fontSize: 12, color: "#ff9ea1" };
+const errStyle: CSSProperties = { margin: 0, fontSize: "0.75rem", color: "#ff9ea1" };
 
 const listStyle: CSSProperties = {
   display: "flex",
@@ -496,7 +496,7 @@ const listStyle: CSSProperties = {
 
 const emptyStyle: CSSProperties = {
   margin: "6px 2px",
-  fontSize: 13,
+  fontSize: "0.8125rem",
   lineHeight: 1.4,
   color: "rgba(255,255,255,.7)",
 };
@@ -529,7 +529,7 @@ const titleBtnStyle: CSSProperties = {
   border: "none",
   background: "transparent",
   color: "#fff",
-  fontSize: 14,
+  fontSize: "0.875rem",
   textAlign: "left",
   padding: 0,
   cursor: "text",
@@ -541,7 +541,7 @@ const renameInputStyle: CSSProperties = {
   borderRadius: 8,
   background: "rgba(0,0,0,.4)",
   color: "#fff",
-  fontSize: 14,
+  fontSize: 14, // px on purpose: a control, not a label — see the 16px zoom guard on textInputStyle
   padding: "3px 6px",
 };
 
@@ -551,7 +551,7 @@ const metaRowStyle: CSSProperties = {
   flexWrap: "wrap",
   gap: 6,
   marginTop: 3,
-  fontSize: 11,
+  fontSize: "0.6875rem",
   color: "rgba(255,255,255,.6)",
 };
 
@@ -559,7 +559,7 @@ const tagStyle: CSSProperties = {
   padding: "1px 6px",
   borderRadius: 999,
   background: "rgba(255,255,255,.14)",
-  fontSize: 10,
+  fontSize: "0.625rem",
   textTransform: "uppercase",
   letterSpacing: 0.4,
 };
@@ -570,6 +570,6 @@ const pageTagStyle: CSSProperties = {
   border: "1px solid rgba(255,255,255,.3)",
   background: "transparent",
   color: "rgba(255,255,255,.85)",
-  fontSize: 11,
+  fontSize: "0.6875rem",
   cursor: "pointer",
 };

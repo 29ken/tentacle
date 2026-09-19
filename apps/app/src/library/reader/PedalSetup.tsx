@@ -140,7 +140,7 @@ const learnBtnStyle = (armed: boolean): CSSProperties => ({
   background: armed ? "#fff" : "rgba(255,255,255,.12)",
   color: armed ? "#111" : "#fff",
   fontFamily: "inherit",
-  fontSize: 13,
+  fontSize: "0.8125rem",
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -149,7 +149,7 @@ const learnBtnStyle = (armed: boolean): CSSProperties => ({
 const noteStyle: CSSProperties = {
   margin: 0,
   padding: "4px 8px 8px",
-  fontSize: 11,
+  fontSize: "0.6875rem",
   lineHeight: 1.4,
   color: "rgba(255,255,255,.5)",
 };

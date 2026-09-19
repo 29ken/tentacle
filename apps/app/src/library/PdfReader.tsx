@@ -6605,6 +6605,7 @@ export function PdfReader({
           }}
         >
           <RecorderIcon />
+          {/* px: a count inside an icon slot, kept in line with the glyph beside it. */}
           {recordingCount > 0 && <span style={{ fontSize: 11, marginLeft: 1 }}>{recordingCount}</span>}
         </button>
 
@@ -7376,7 +7377,7 @@ const exportBtnStyle: CSSProperties = {
   border: "none",
   background: "transparent",
   color: "#fff",
-  fontSize: 17,
+  fontSize: 17, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -7393,7 +7394,7 @@ const toolBtnStyle = (on: boolean): CSSProperties => ({
   border: "none",
   background: on ? "#fff" : "transparent",
   color: on ? "#111" : "#fff",
-  fontSize: 16,
+  fontSize: 16, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -7433,7 +7434,7 @@ const textInputStyle: CSSProperties = {
   border: "1px solid rgba(255,255,255,.3)",
   background: "rgba(255,255,255,.08)",
   color: "#fff",
-  fontSize: 15,
+  fontSize: 16, // px on purpose: 16px keeps iOS from zooming the page on focus
 };
 
 const exportNoteStyle: CSSProperties = {
@@ -7443,7 +7444,7 @@ const exportNoteStyle: CSSProperties = {
   transform: "translateX(-50%)",
   zIndex: 1001,
   maxWidth: "88%",
-  fontSize: 12,
+  fontSize: "0.75rem",
   color: "#fff",
   background: "rgba(0,0,0,.7)",
   padding: "6px 12px",
@@ -7475,7 +7476,7 @@ const renderErrorStyle: CSSProperties = {
   transform: "translateX(-50%)",
   zIndex: 1001,
   maxWidth: "88%",
-  fontSize: 12,
+  fontSize: "0.75rem",
   color: "#fff",
   background: "rgba(140,0,0,.75)",
   padding: "6px 12px",
@@ -7535,7 +7536,7 @@ const thumbTileStyle = (current: boolean, box: PageBox | undefined): CSSProperti
   border: current ? "2px solid #4c9aff" : "1px solid rgba(255,255,255,.25)",
   background: "#fff",
   color: "#555",
-  fontSize: 11,
+  fontSize: "0.6875rem",
   cursor: "pointer",
   overflow: "hidden",
 });
@@ -7552,14 +7553,14 @@ const thumbImgStyle: CSSProperties = {
 /** Shown until the page's thumbnail has been generated, so a tile is never blank. */
 const thumbNumStyle: CSSProperties = {
   color: "#888",
-  fontSize: 12,
+  fontSize: "0.75rem",
 };
 
 const thumbBookmarkStyle: CSSProperties = {
   position: "absolute",
   top: 1,
   right: 2,
-  fontSize: 10,
+  fontSize: 10, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   color: "#f5a623",
   textShadow: "0 0 2px rgba(0,0,0,.6)",
   pointerEvents: "none",
@@ -7606,7 +7607,7 @@ const topBarNameBtnStyle: CSSProperties = {
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
   color: "#fff",
-  fontSize: 14,
+  fontSize: "0.875rem",
   fontFamily: "inherit",
   background: "transparent",
   border: "none",
@@ -7620,7 +7621,7 @@ const topBarNameInputStyle: CSSProperties = {
   maxWidth: "100%",
   width: "min(60vw, 360px)",
   color: "#fff",
-  fontSize: 14,
+  fontSize: 14, // px on purpose: a control, not a label — see the 16px zoom guard on textInputStyle
   fontFamily: "inherit",
   textAlign: "center",
   padding: "1px 8px",
@@ -7632,7 +7633,7 @@ const topBarNameInputStyle: CSSProperties = {
 
 const topBarPageStyle: CSSProperties = {
   color: "rgba(255,255,255,.7)",
-  fontSize: 12,
+  fontSize: "0.75rem",
 };
 
 /** Bar buttons. Same white-fill/dark-glyph "on" idiom as `StampPalette`, so a pressed control
@@ -7648,7 +7649,7 @@ const barBtnStyle = (on: boolean): CSSProperties => ({
   border: "none",
   background: on ? "#fff" : "transparent",
   color: on ? "#111" : "#fff",
-  fontSize: 18,
+  fontSize: 18, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -7675,7 +7676,7 @@ const perfExitStyle: CSSProperties = {
   border: "none",
   background: "rgba(0,0,0,.5)",
   color: "#fff",
-  fontSize: 18,
+  fontSize: 18, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
 };
