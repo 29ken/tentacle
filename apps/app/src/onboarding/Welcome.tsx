@@ -31,6 +31,8 @@ import {
   type AuthResponse,
   type Profile,
 } from "../api/community.ts";
+import { BirthMonthSelect } from "../community/BirthMonthSelect.tsx";
+import type { BirthMonth } from "../community/birthMonth.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { isGoogleSignInAvailable, signInWithGoogle } from "../state/googleSignIn.ts";
 import {
@@ -188,6 +190,9 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [birthYear, setBirthYear] = useState("");
+  // Asked with the year on both age screens: on its own the year counts a
+  // 12-year-old as 13 from the first of January (community/birthMonth.ts).
+  const [birthMonth, setBirthMonth] = useState<BirthMonth | null>(null);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   // A verified provider (Google/Firebase) ID token whose account couldn't be created
   // because the age gate is unanswered. Held across the "agegate" phase so the same
@@ -231,6 +236,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const setUser = useCommunityAuth((s) => s.setUser);
   const yearNow = new Date().getFullYear();
   const birthYearOk = /^\d{4}$/.test(birthYear) && +birthYear >= 1900 && +birthYear <= yearNow;
+  const birthDateOk = birthYearOk && birthMonth !== null;
   // Mirror the server's format check (community/api.py _EMAIL_RE) as a UX gate only.
   const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
   // Sign-up wizard: last step index and per-step "can advance / can submit" gate.
@@ -241,7 +247,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
     s === 0
       ? role !== null && !!username.trim() && emailOk
       : s === 1
-        ? birthYearOk
+        ? birthDateOk
         : passwordOk && confirmOk && acceptedTerms;
 
   // The typewriter: type a line, hold, delete, advance — forever. One timer
@@ -311,6 +317,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
     username: username.trim().toLowerCase() || undefined,
     displayName: displayName.trim() || undefined,
     birthYear: birthYearOk ? Number(birthYear) : undefined,
+    birthMonth: birthMonth ?? undefined,
     acceptedTerms,
     role: role ?? undefined,
   });
@@ -365,6 +372,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
           Number(birthYear),
           acceptedTerms,
           role ?? "student",
+          birthMonth ?? undefined,
         );
         // A code was emailed; the account isn't usable (no session) until it's
         // entered — collect it before letting them in.
@@ -517,7 +525,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   // identity — so a returning user effectively sends nothing extra.
   const exchangeProviderToken = async (
     token: string,
-    gate?: { birthYear: number; acceptedTerms: boolean },
+    gate?: { birthYear: number; birthMonth?: number; acceptedTerms: boolean },
   ) =>
     FIREBASE
       ? await community.loginWithFirebase(token, {
@@ -569,13 +577,14 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   // Retries the very same (already-verified) provider token, now with the answers.
   const submitAgeGate = async (e: FormEvent) => {
     e.preventDefault();
-    if (!pendingProviderToken || !birthYearOk || !acceptedTerms) return;
+    if (!pendingProviderToken || !birthDateOk || !acceptedTerms) return;
     setBusy(true);
     setError(null);
     try {
       afterProviderAuth(
         await exchangeProviderToken(pendingProviderToken, {
           birthYear: Number(birthYear),
+          birthMonth: birthMonth ?? undefined,
           acceptedTerms,
         }),
       );
@@ -782,19 +791,22 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                 </label>
               )}
               {mode === "join" && step === 1 && (
-                <label>
-                  Birth year <span className="hint-inline">(required)</span>
-                  <input
-                    type="number"
-                    name="birth-year"
-                    inputMode="numeric"
-                    value={birthYear}
-                    onChange={(e) => setBirthYear(e.target.value)}
-                    placeholder="e.g. 2010"
-                    min={1900}
-                    max={yearNow}
-                  />
-                </label>
+                <>
+                  <label>
+                    Birth year <span className="hint-inline">(required)</span>
+                    <input
+                      type="number"
+                      name="birth-year"
+                      inputMode="numeric"
+                      value={birthYear}
+                      onChange={(e) => setBirthYear(e.target.value)}
+                      placeholder="e.g. 2010"
+                      min={1900}
+                      max={yearNow}
+                    />
+                  </label>
+                  <BirthMonthSelect value={birthMonth} onChange={setBirthMonth} disabled={busy} />
+                </>
               )}
 
               {/* Step 2 (join) / login: password (twice on sign-up) + terms. */}
@@ -1000,6 +1012,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                   autoFocus
                 />
               </label>
+              <BirthMonthSelect value={birthMonth} onChange={setBirthMonth} disabled={busy} />
               <label
                 className="hint"
                 style={{ display: "flex", alignItems: "flex-start", gap: 8, lineHeight: 1.35 }}
@@ -1019,7 +1032,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
               <button
                 type="submit"
                 className="primary welcome-cta"
-                disabled={busy || !birthYearOk || !acceptedTerms}
+                disabled={busy || !birthDateOk || !acceptedTerms}
               >
                 <span>{busy ? "One moment…" : "Continue →"}</span>
               </button>
