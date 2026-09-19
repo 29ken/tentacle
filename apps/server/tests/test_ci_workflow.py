@@ -290,11 +290,36 @@ def test_the_node_check_refuses_a_version_below_the_declared_floor(tmp_path):
     assert "setup.sh" in below.stdout, below.stdout
 
 
+def _node_range_admits(version: tuple[int, int], engines: str) -> bool:
+    """Does an npm `engines.node` range accept `version`?
+
+    The ranges in this lock are `||`-alternations of `^x.y.z` and `>=x.y.z`, so that
+    is all this reads — any other shape fails loudly rather than being guessed at.
+    The first version of the floor test took the LOWEST number in the range and
+    compared against that, which is wrong for exactly the range eslint 10 ships:
+    `^20.19.0 || ^22.13.0 || >=24` admits 20.19 and 22.13 but not 22.12, which sits
+    in the gap between the two carets — and a declared floor of 22.12 passed."""
+    for alt in engines.split("||"):
+        m = re.fullmatch(r"\s*(\^|>=)(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*", alt)
+        assert m, f"unrecognised engines.node clause {alt!r} in {engines!r} — teach this test the shape"
+        op, major, minor = m.group(1), int(m.group(2)), int(m.group(3) or 0)
+        if op == "^" and version[0] == major and version >= (major, minor):
+            return True
+        if op == ">=" and version >= (major, minor):
+            return True
+    return False
+
+
 def test_the_declared_node_floor_is_one_the_toolchain_actually_supports():
     """package.json said `>=20` while the lock's vitest and @capacitor/cli declare Node
     22 floors: the number a newcomer reads is the one the test runner refuses. npm
     does not enforce engines, so nothing but this notices. The floor is derived from
-    the lock — a devDependency raising its own moves this without an edit here."""
+    the lock — a devDependency raising its own moves this without an edit here.
+
+    eslint joined the list with its move to 10, whose 22 line starts at 22.13 while
+    the floor here said 22.12: the linter is a CI step like the other two, and a
+    newcomer on the version package.json promised would have been on one the
+    linter's own engines field excludes."""
     import json
 
     root = json.loads((REPO / "package.json").read_text())
@@ -303,13 +328,26 @@ def test_the_declared_node_floor_is_one_the_toolchain_actually_supports():
     floor = (int(declared.group(1)), int(declared.group(2) or 0))
 
     lock = json.loads((REPO / "package-lock.json").read_text())
-    for name in ("node_modules/vitest", "node_modules/@capacitor/cli"):
-        engines = lock["packages"][name].get("engines", {}).get("node", "")
-        lowest = min(
-            (int(a), int(b or 0))
-            for a, b in re.findall(r"(\d+)(?:\.(\d+)(?:\.\d+)?)?", engines)
+    for name in ("node_modules/vitest", "node_modules/@capacitor/cli", "node_modules/eslint"):
+        engines = lock["packages"][name]["engines"]["node"]
+        assert _node_range_admits(floor, engines), (
+            f"{name} needs Node {engines}; package.json promises {floor[0]}.{floor[1]}"
         )
-        assert floor >= lowest, f"{name} needs Node {engines}; package.json promises {floor}"
+
+
+def test_the_engines_reader_understands_carets_and_floors():
+    cases = [
+        ((22, 12), "^20.19.0 || ^22.13.0 || >=24", False),  # the gap the min() check missed
+        ((22, 13), "^20.19.0 || ^22.13.0 || >=24", True),
+        ((20, 19), "^20.19.0 || ^22.13.0 || >=24", True),
+        ((21, 0), "^20.19.0 || ^22.13.0 || >=24", False),
+        ((26, 0), "^20.19.0 || ^22.13.0 || >=24", True),
+        ((22, 12), "^22.12.0 || ^24.0.0 || >=26.0.0", True),
+        ((22, 0), ">=22.0.0", True),
+        ((21, 9), ">=22.0.0", False),
+    ]
+    for version, engines, admitted in cases:
+        assert _node_range_admits(version, engines) is admitted, (version, engines)
 
 
 def test_the_notation_library_s_native_webgl_backend_stays_stubbed():
