@@ -537,7 +537,8 @@ def test_a_cleanup_the_provider_refuses_is_said_out_loud(monkeypatch, caplog):
 # transcribing it would run a lesson on a recording outside every erasure path.
 # The lesson fails at that point instead: no transcription request (that is what is
 # billed), a 'failed' job (the app keeps the take pending and offers Try again), a
-# warning naming the host, and the delete still attempted for what did land.
+# warning naming the host — and NO DELETE for what did land, because the key must
+# never go to that host either; the ledger row stays so the sweep keeps asking.
 
 class _OffProvider(_RecordingGladia):
     """Gladia answering /upload with an address that is not its own."""
@@ -565,8 +566,9 @@ def test_an_upload_that_lands_off_the_provider_fails_before_transcription(monkey
     # Nothing past the upload: the transcription request is what the provider
     # bills, and it was never sent.
     assert [u.rsplit("/", 1)[-1] for u in _RecordingGladia.posted] == ["upload"]
-    # The key never left for that host either — the delete was attempted (that is
-    # the promise) and refused at the same check, out loud.
+    # The key never left for that host either: the cleanup refuses at the same host
+    # check BEFORE building a request, so the fake's delete() is never reached — no
+    # DELETE leaves the process for a foreign host. The refusal is said out loud.
     assert _RecordingGladia.deleted == [], _RecordingGladia.deleted
     lines = [r.getMessage() for r in caplog.records]
     landed = [ln for ln in lines if "landed off the provider" in ln]

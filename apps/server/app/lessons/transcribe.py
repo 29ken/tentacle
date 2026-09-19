@@ -285,10 +285,20 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=
                 # device as pending and can be retried, and the log names the host
                 # so the fix — adding it to PROVIDER_HOSTS once it is known to be
                 # the provider's — is a one-line change with the evidence beside
-                # it. The delete is still attempted for the URL we were given: it
-                # is refused at the same host check, and says so, and the ledger
-                # row stays so the sweep keeps asking. That is as far as the
-                # promise can be kept for a file that is not where it should be.
+                # it.
+                #
+                # The _forget below is NOT a network request. It runs the same
+                # host check first and refuses before a client call is built, so
+                # for an off-provider URL no DELETE leaves this process, ever: the
+                # key rides the DELETE's headers, and sending it to a foreign host
+                # to erase a copy would be a worse leak than the copy. What the
+                # call buys is the warning line naming the host. The ledger row
+                # written above is kept (release() runs only on a confirmed
+                # delete), so the sweep re-asks — and is refused, out loud, at a
+                # cadence that backs off to once a day — until PROVIDER_HOSTS is
+                # updated or the row is dealt with by hand. That standing warning
+                # is as far as the promise can be kept for a file that is not
+                # where it should be.
                 logging.getLogger("tentacle").warning(
                     "transcription upload landed off the provider host=%s "
                     "job_id=%s — the lesson was not sent for transcription",
