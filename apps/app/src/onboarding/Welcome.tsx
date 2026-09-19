@@ -33,6 +33,7 @@ import {
 } from "../api/community.ts";
 import { BirthMonthSelect } from "../community/BirthMonthSelect.tsx";
 import type { BirthMonth } from "../community/birthMonth.ts";
+import { identifierKind, looksLikeEmail, signupPath } from "../community/parentConsent.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { isGoogleSignInAvailable, signInWithGoogle } from "../state/googleSignIn.ts";
 import {
@@ -193,6 +194,10 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   // Asked with the year on both age screens: on its own the year counts a
   // 12-year-old as 13 from the first of January (community/birthMonth.ts).
   const [birthMonth, setBirthMonth] = useState<BirthMonth | null>(null);
+  // An under-13's PARENT's address. The child's own email is never asked for on
+  // that path: the birth date is collected first (step 0) so the identity step
+  // knows which of the two addresses to ask for.
+  const [parentEmail, setParentEmail] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   // A verified provider (Google/Firebase) ID token whose account couldn't be created
   // because the age gate is unanswered. Held across the "agegate" phase so the same
@@ -237,17 +242,23 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const yearNow = new Date().getFullYear();
   const birthYearOk = /^\d{4}$/.test(birthYear) && +birthYear >= 1900 && +birthYear <= yearNow;
   const birthDateOk = birthYearOk && birthMonth !== null;
+  // Which sign-up this is, by the SAME rule the server applies to the date it is
+  // sent (community/parentConsent.ts). Decided at step 0 so step 1 asks a child
+  // for a parent's address and nobody for an email that will not be used.
+  const childSignup = birthDateOk && signupPath(Number(birthYear), birthMonth) === "child";
   // Mirror the server's format check (community/api.py _EMAIL_RE) as a UX gate only.
-  const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
+  const emailOk = looksLikeEmail(email);
+  const parentEmailOk = looksLikeEmail(parentEmail);
   // Sign-up wizard: last step index and per-step "can advance / can submit" gate.
+  // Birth date first, then identity: the date decides whose address step 1 asks for.
   const LAST_JOIN_STEP = 2;
   const passwordOk = password.length >= MIN_PASSWORD_LENGTH;
   const confirmOk = confirm === password;
   const stepValid = (s: number): boolean =>
     s === 0
-      ? role !== null && !!username.trim() && emailOk
+      ? role !== null && birthDateOk
       : s === 1
-        ? birthDateOk
+        ? !!username.trim() && (childSignup ? parentEmailOk : emailOk)
         : passwordOk && confirmOk && acceptedTerms;
 
   // The typewriter: type a line, hold, delete, advance — forever. One timer
@@ -343,6 +354,29 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
     setError(null);
     try {
       if (mode === "join") {
+        if (childSignup && birthMonth !== null) {
+          // An under-13 is a server-native account whatever the build's identity
+          // provider: a username, a password and a PARENT's email, never their
+          // own (Firebase allows one account per address, and the parent's is
+          // shared by their own account and every child of theirs). The session
+          // comes back at once — there is no email of theirs to confirm — and
+          // the account waits, pending, for the code the parent was emailed to
+          // be entered in Settings.
+          const r = await community.registerChild(
+            username.trim(),
+            password,
+            displayName.trim() || undefined,
+            Number(birthYear),
+            birthMonth,
+            acceptedTerms,
+            parentEmail.trim(),
+            role ?? "student",
+          );
+          signIn(r.token, r.user);
+          track("signup", { method: "password" });
+          startSetup(r.token, r.user);
+          return;
+        }
         if (FIREBASE) {
           // Firebase owns the credentials and emails a verification LINK. An
           // already-registered email resumes (firebaseSignUp signs in with the
@@ -386,7 +420,10 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
         setPhase("verify");
         setBusy(false);
       } else {
-        if (FIREBASE) {
+        // On a Firebase build the one identity field is an email — except for an
+        // under-13's account, which has none and signs in by username against the
+        // server itself (the one password sign-in Firebase leaves open).
+        if (FIREBASE && identifierKind(email) === "email") {
           const res = await firebaseSignIn(email.trim(), password);
           if (!res.emailVerified) {
             // Signed in but never confirmed the address — back to the link step
@@ -416,7 +453,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
           }
           return;
         }
-        const res = await community.login(username.trim(), password);
+        const res = await community.login((FIREBASE ? email : username).trim(), password);
         signIn(res.token, res.user);
         track("signin", { method: "password" });
         finish();
@@ -730,8 +767,28 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                   </p>
                 </div>
               )}
-              {/* Step 0 (join) / login: identity. */}
-              {((mode === "join" && step === 0) || (mode === "login" && !FIREBASE)) && (
+              {/* Step 0 (join): the birth date, before any address is asked for —
+                  it decides whether step 1 wants the player's email or a parent's. */}
+              {mode === "join" && step === 0 && (
+                <>
+                  <label>
+                    Birth year <span className="hint-inline">(required)</span>
+                    <input
+                      type="number"
+                      name="birth-year"
+                      inputMode="numeric"
+                      value={birthYear}
+                      onChange={(e) => setBirthYear(e.target.value)}
+                      placeholder="e.g. 2010"
+                      min={1900}
+                      max={yearNow}
+                    />
+                  </label>
+                  <BirthMonthSelect value={birthMonth} onChange={setBirthMonth} disabled={busy} />
+                </>
+              )}
+              {/* Step 1 (join) / login: identity. */}
+              {((mode === "join" && step === 1) || (mode === "login" && !FIREBASE)) && (
                 <label>
                   Username <span className="hint-inline">(what other players will see)</span>
                   <input
@@ -748,9 +805,34 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                   />
                 </label>
               )}
-              {((mode === "join" && step === 0) || (mode === "login" && FIREBASE)) && (
+              {mode === "join" && step === 1 && childSignup && (
+                <>
+                  <label>
+                    Parent's email{" "}
+                    <span className="hint-inline">(we'll send them a code to give their OK)</span>
+                    <input
+                      type="email"
+                      name="parent-email"
+                      id="welcome-parent-email"
+                      value={parentEmail}
+                      onChange={(e) => setParentEmail(e.target.value)}
+                      placeholder="parent@example.com"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      autoComplete="off"
+                      inputMode="email"
+                      required
+                    />
+                  </label>
+                  <p className="hint-inline">
+                    Because you're under 13, a parent or guardian gets an email to approve the
+                    account. We don't ask for your own email.
+                  </p>
+                </>
+              )}
+              {((mode === "join" && step === 1 && !childSignup) || (mode === "login" && FIREBASE)) && (
                 <label>
-                  Email{" "}
+                  {mode === "login" ? "Email or username" : "Email"}{" "}
                   <span className="hint-inline">
                     {mode === "join"
                       ? FIREBASE
@@ -759,7 +841,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                       : "(the one you signed up with)"}
                   </span>
                   <input
-                    type="email"
+                    type={mode === "login" ? "text" : "email"}
                     name="email"
                     id="welcome-email"
                     value={email}
@@ -767,7 +849,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                     placeholder="you@example.com"
                     autoCapitalize="none"
                     autoCorrect="off"
-                    autoComplete="email"
+                    autoComplete={mode === "login" ? "username" : "email"}
                     inputMode="email"
                     required
                   />
@@ -786,27 +868,8 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                     placeholder="Anna K"
                     autoComplete="name"
                     maxLength={40}
-                    autoFocus
                   />
                 </label>
-              )}
-              {mode === "join" && step === 1 && (
-                <>
-                  <label>
-                    Birth year <span className="hint-inline">(required)</span>
-                    <input
-                      type="number"
-                      name="birth-year"
-                      inputMode="numeric"
-                      value={birthYear}
-                      onChange={(e) => setBirthYear(e.target.value)}
-                      placeholder="e.g. 2010"
-                      min={1900}
-                      max={yearNow}
-                    />
-                  </label>
-                  <BirthMonthSelect value={birthMonth} onChange={setBirthMonth} disabled={busy} />
-                </>
               )}
 
               {/* Step 2 (join) / login: password (twice on sign-up) + terms. */}
@@ -901,7 +964,11 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                 className="primary welcome-cta"
                 disabled={
                   busy ||
-                  (mode === "join" ? !stepValid(step) : FIREBASE ? !emailOk : !username)
+                  (mode === "join"
+                    ? !stepValid(step)
+                    : FIREBASE
+                      ? !(emailOk || (identifierKind(email) === "username" && !!email.trim()))
+                      : !username)
                 }
               >
                 <span>

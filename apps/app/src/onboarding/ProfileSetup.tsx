@@ -249,8 +249,9 @@ export function ProfileSetup({
             and bio aren&rsquo;t saved yet.
           </p>
           <p className="hint reveal" style={{ ["--i" as string]: 10, textAlign: "center" }}>
-            Everything you practise on this device works now and keeps working. Ask them to
-            approve it and you can fill this in from Settings.
+            Everything you practise on this device works now and keeps working. Your parent
+            gets an email with a code — enter it in Settings → Account and you can fill this
+            in there.
           </p>
           <SetupActions onNext={done} nextLabel="Start practising →" />
         </>
