@@ -55,6 +55,32 @@ def _is_child_signup(creds: Credentials) -> bool:
     return _check_age_and_terms(creds) == "pending"
 
 
+def _provider_signup_consent(body: GoogleAuth | FirebaseAuth) -> str:
+    """The age gate for a NEW provider account — which an under-13 cannot be.
+
+    A provider identity IS an email: Google's, or the one Firebase verified. A row
+    provisioned from it would carry the child's own address, which the parent
+    path exists never to collect — an under-13's row has no email, and the
+    parent's address is where the consent code goes (_register_child). So on
+    these routes the gate's 'pending' is a refusal, raised before anything is
+    recorded or inserted, whose detail sends them back to the sign-up that asks
+    for a username, a password and a parent's email. It rides the same header
+    the gate's own 400s use, so the client can tell it from any other 400 and
+    route on it. Only creation comes through here: a returning child, found by
+    their provider id or linked by their verified email in the steps above each
+    caller, signs in as before and is never re-asked.
+    """
+    consent_status = _check_age_and_terms(body)
+    if consent_status == "pending":
+        raise HTTPException(
+            status_code=400,
+            detail="under-13s sign up with a username, a password and a parent's email "
+            "— go back and choose that",
+            headers={"X-Consent-Required": "parent_signup_required"},
+        )
+    return consent_status
+
+
 @router.post("/register")
 def register(
     creds: Credentials, request: Request, conn: sqlite3.Connection = Depends(get_db)
@@ -627,8 +653,9 @@ def oauth_google(
     if user is None:
         # The age gate runs on EVERY account creation (400s if the fields are
         # absent; the client answers with the age screen and retries). New-account
-        # branch only — a returning Google user is never re-asked.
-        consent_status = _check_age_and_terms(body)
+        # branch only — a returning Google user is never re-asked. An under-13 is
+        # refused here outright: see _provider_signup_consent.
+        consent_status = _provider_signup_consent(body)
         _rate_record(ip_key, _REGISTER_WINDOW_S)  # a NEW account is what the brake is for
         username = _unique_username(conn, email, identity.name)
         salt = cdb.new_salt()
@@ -746,8 +773,9 @@ def oauth_firebase(
         # only here in the new-account branch (a returning user is never re-asked).
         # /oauth/firebase is the ONLY live signup path when Firebase is configured
         # (/register is closed), so this gate is load-bearing. 400s if the fields
-        # are absent; the client answers with the age screen and retries.
-        consent_status = _check_age_and_terms(body)
+        # are absent; the client answers with the age screen and retries. An
+        # under-13 is refused here outright: see _provider_signup_consent.
+        consent_status = _provider_signup_consent(body)
         _rate_record(ip_key, _REGISTER_WINDOW_S)  # a NEW account is what the brake is for
         tos_at, tos_ver = cdb.utcnow_iso(), TOS_VERSION
         # The name the user TYPED is theirs to choose, so it is filtered like any

@@ -19,7 +19,16 @@ import datetime as _dt
 
 import pytest
 
-from test_community import GOOD_PW, client, register  # noqa: F401 - fixtures
+from test_community import (  # noqa: F401 - fixtures
+    GOOD_PW,
+    _adult_gate,
+    _fb_identity,
+    _identity,
+    client,
+    firebase,
+    google,
+    register,
+)
 
 CHILD_YEAR = _dt.date.today().year - 9
 ADULT_YEAR = _dt.date.today().year - 30
@@ -278,6 +287,88 @@ def test_a_childs_username_is_never_reclaimable(client, mailer):
     )
     assert r.status_code == 409
     assert _row("kiddo")["parent_email"] == "mum@example.com"
+
+
+PROVIDER_REFUSAL = "under-13s sign up with a username, a password and a parent's email — go back and choose that"
+
+
+def _no_row_holds(email):
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM users WHERE email = ?", (email,)).fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_a_provider_signup_by_an_under_13_is_refused_and_nothing_is_kept(client, mailer, google, firebase):
+    """A provider identity IS an email — Google's, or the one Firebase verified — so
+    a row provisioned from it carries the child's own address, which the parent path
+    exists never to collect. The gate's 'pending' is a refusal on these routes: no
+    row, no email on file, no session, and a detail that sends them to the sign-up
+    that asks for a parent's address."""
+    google["tok-g"] = _identity("google-child", email="child@gmail.com", name="Kid")
+    r = client.post(
+        "/community/oauth/google",
+        json={"id_token": "tok-g", "birth_year": CHILD_YEAR, "birth_month": 3, "accepted_terms": True},
+    )
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"] == PROVIDER_REFUSAL
+    assert r.headers["X-Consent-Required"] == "parent_signup_required"
+    assert _no_row_holds("child@gmail.com")
+
+    firebase["tok-f"] = _fb_identity("fb-child", email="child@example.com", provider="google.com")
+    r = client.post(
+        "/community/oauth/firebase",
+        json={"id_token": "tok-f", "username": "kiddo", "birth_year": CHILD_YEAR,
+              "birth_month": 3, "accepted_terms": True},
+    )
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"] == PROVIDER_REFUSAL
+    assert r.headers["X-Consent-Required"] == "parent_signup_required"
+    assert _no_row_holds("child@example.com")
+    assert _row("kiddo") is None
+    assert mailer == []
+    # The year-only rule refuses the same way: a client that sends no month is
+    # judged on the year, and an under-13 by that reading is still an under-13.
+    r = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok-g"}, birth_year=CHILD_YEAR))
+    assert r.status_code == 400 and r.json()["detail"] == PROVIDER_REFUSAL
+    # An adult's provider sign-up is untouched by any of this.
+    google["tok-adult"] = _identity("google-adult", email="adult@gmail.com")
+    assert client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok-adult"})).status_code == 200
+
+
+def test_a_returning_under_13_still_signs_in_through_a_provider(client, mailer, google, firebase):
+    """The refusal is on CREATION only. A child whose row already exists — bound to
+    a provider id, or holding the verified email a provider now vouches for — is
+    found by the steps above the new-account branch and signs in as before, with
+    no age gate in the body at all."""
+    from app.community import db as cdb
+
+    # Rows from before the refusal existed, put there directly: with Firebase
+    # configured (the fixture) the classic sign-up is closed, and these are the
+    # verified pending under-13 rows a provider sign-up used to leave behind.
+    conn = cdb.connect()
+    for username, email, uid in (("fb_kid", "fbkid@example.com", "fb-kid-uid"), ("g_kid", "gkid@example.com", None)):
+        conn.execute(
+            "INSERT INTO users (username, display_name, email, firebase_uid, pass_salt, pass_hash, "
+            "created_at, email_verified, birth_year, consent_status) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'pending')",
+            (username, username, email, uid, cdb.new_salt(), cdb.random_password_hash(),
+             cdb.utcnow_iso(), CHILD_YEAR),
+        )
+    conn.commit()
+    conn.close()
+    firebase["tok-f"] = _fb_identity("fb-kid-uid", email="fbkid@example.com")
+    r = client.post("/community/oauth/firebase", json={"id_token": "tok-f"})  # step 1: by uid
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == "fb_kid"
+    assert r.json()["user"]["consent_status"] == "pending"
+
+    google["tok-g"] = _identity("google-kid", email="gkid@example.com")
+    r = client.post("/community/oauth/google", json={"id_token": "tok-g"})  # links by verified email
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == "g_kid"
 
 
 def test_a_childs_account_is_a_students_whatever_role_was_sent(client, mailer):

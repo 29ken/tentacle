@@ -1050,18 +1050,21 @@ def test_no_signup_path_can_mint_a_none_account(client, firebase, google):
     assert all(r["consent_status"] in ("granted", "pending") for r in rows), rows
 
 
-def test_under_13_provider_signup_is_pending_and_cannot_post(client, firebase):
+def test_under_13_provider_signup_is_refused_towards_the_parent_path(client, firebase):
+    # This used to provision a pending row carrying the child's own Google email.
+    # An under-13 signs up with a username, a password and a PARENT's email, and
+    # a provider identity is an email of the child's — so the gate's 'pending' is
+    # a refusal on the provider routes (test_community_parent_consent.py has the
+    # full shape: nothing kept, a returning child still signs in). A pending
+    # account's writes stay gated: test_consent_gate_covers_the_previously_unguarded_writes.
     firebase["tok"] = _fb_identity("fb-child", email="child@gmail.com", provider="google.com")
     r = client.post(
         "/community/oauth/firebase",
         json=_adult_gate({"id_token": "tok"}, birth_year=2019),  # ~6 years old
     )
-    assert r.status_code == 200, r.text
-    auth = {"Authorization": f"Bearer {r.json()['token']}"}
-
-    post = client.post("/community/posts", json={"caption": "hi"}, headers=auth)
-    assert post.status_code == 403
-    assert post.headers["X-Consent-Required"] == "parental_consent_required"
+    assert r.status_code == 400, r.text
+    assert r.headers["X-Consent-Required"] == "parent_signup_required"
+    assert "parent's email" in r.json()["detail"]
 
 
 def test_legacy_none_account_is_blocked_then_can_resolve_the_gate(client):

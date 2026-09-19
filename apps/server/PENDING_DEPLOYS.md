@@ -154,6 +154,16 @@ it can actually decide:
       `python -m app.migrate status` lists `0019_parent_consent` as `[x]`; a `/register`
       with `"birth_year": <this year − 9>, "parent_email": "…"` answers `200` with
       `parent_consent_required: true` and `user.email: null`.
+- [ ] **An under-13 cannot sign up through a provider — IMAGE (branch `community`;
+      rides on the parent-path entry above).** `/oauth/google` and `/oauth/firebase`
+      used to provision a `pending` row carrying the child's own provider email; a NEW
+      account whose age gate answers under-13 is now refused with
+      `400 "under-13s sign up with a username, a password and a parent's email — go back
+      and choose that"` and `X-Consent-Required: parent_signup_required`, and nothing is
+      inserted. A returning under-13 (row found by provider id or verified email) signs
+      in as before. No stack, no migration. **Verify:** a fresh Google/Firebase token with
+      `"birth_year": <this year − 9>, "accepted_terms": true` answers `400` with that
+      header, and `SELECT 1 FROM users WHERE email = <that address>` finds nothing.
 - [ ] **Pushes in the device's language — MIGRATION `0020_device_tokens_locale.sql` +
       IMAGE (branch `community`).** `device_tokens.locale TEXT NULL`; `POST /push/register`
       takes an optional `locale` (BCP-47, reduced to one of the nine the app ships, else
