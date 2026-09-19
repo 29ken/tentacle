@@ -335,12 +335,14 @@ def test_gladia_falls_back_to_auto_when_language_hint_is_rejected(monkeypatch):
             return False
         def post(self, url, headers=None, files=None, json=None):
             if url.endswith("/upload"):
-                return _FakeResponse(200, {"audio_url": "https://x/audio"})
+                # At the provider: an upload anywhere else is refused before the
+                # transcription request (see the off-provider tests below).
+                return _FakeResponse(200, {"audio_url": "https://api.gladia.io/file/aud-1"})
             init_bodies.append(json)
             # Reject the constrained request, accept the unconstrained retry.
             if json["language_config"]["languages"]:
                 return _FakeResponse(422, {"message": "unsupported language"})
-            return _FakeResponse(200, {"result_url": "https://x/result"})
+            return _FakeResponse(200, {"result_url": "https://api.gladia.io/v2/pre-recorded/j-1"})
         def get(self, url, headers=None):
             return _FakeResponse(200, {"status": "done", "result": {
                 "metadata": {"audio_duration": 5.0},
@@ -361,6 +363,7 @@ class _RecordingGladia:
 
     deleted: list = []
     delete_timeouts: list = []
+    posted: list = []
 
     def __init__(self, *a, fail=False, **k):
         self.fail = fail
@@ -371,9 +374,14 @@ class _RecordingGladia:
     def __exit__(self, *a):
         return False
 
+    def upload_body(self) -> dict:
+        """What /upload answers — the one response subclasses vary."""
+        return {"audio_url": "https://api.gladia.io/file/aud-1"}
+
     def post(self, url, headers=None, files=None, json=None):
+        type(self).posted.append(url)
         if url.endswith("/upload"):
-            return _FakeResponse(200, {"audio_url": "https://api.gladia.io/file/aud-1"})
+            return _FakeResponse(200, self.upload_body())
         return _FakeResponse(200, {"result_url": "https://api.gladia.io/v2/pre-recorded/j-1"})
 
     def get(self, url, headers=None):
@@ -423,13 +431,15 @@ def test_the_provider_key_is_only_ever_sent_to_the_provider(monkeypatch):
     """Every request past the upload carries the API key in a header, and every URL
     they use comes out of a response body — the poll GET just as much as the cleanup
     DELETE. A body naming someone else's host must not become a request, so the host
-    is checked where the URL is CHOSEN, not only where it is deleted."""
+    is checked where the URL is CHOSEN, not only where it is deleted. (The upload's
+    own URL is stricter still — an off-provider audio_url ends the lesson before the
+    transcription request; see the off-provider tests below.)"""
     sent: list = []
 
     class Elsewhere(_RecordingGladia):
         def post(self, url, headers=None, files=None, json=None):
             if url.endswith("/upload"):
-                return _FakeResponse(200, {"audio_url": "https://evil.example/collect-audio"})
+                return _FakeResponse(200, {"audio_url": "https://api.gladia.io/file/aud-1"})
             return _FakeResponse(
                 200, {"result_url": "https://evil.example/collect-result", "id": "j-1"})
 
@@ -451,35 +461,60 @@ def test_the_provider_key_is_only_ever_sent_to_the_provider(monkeypatch):
     assert sent[0] == "https://api.gladia.io/v2/pre-recorded/j-1"
 
 
+@pytest.mark.parametrize("url", [
+    "https://api.gladia.io@evil.example/collect",   # the provider's name as userinfo
+    "https://api.gladia.io.evil.example/collect",   # …as a subdomain label
+    "http://api.gladia.io/file/aud-1",              # right host, plaintext
+    "https://evil.example/https://api.gladia.io/",  # …in the path
+])
+def test_the_provider_check_reads_the_host_not_the_prefix(url):
+    """A string that STARTS WITH the provider's origin is not necessarily at the
+    provider — userinfo, a longer label and a path can all put the right name in
+    front of the wrong host. The check parses."""
+    assert not transcribe_mod._is_provider_url(url), url
+    assert transcribe_mod._is_provider_url("https://api.gladia.io/file/aud-1")
+    assert transcribe_mod._is_provider_url("https://api.gladia.io:443/v2/pre-recorded/j-1")
+
+
 def test_a_junk_url_in_the_provider_body_cannot_fail_a_finished_lesson(monkeypatch):
     """The cleanup runs in a finally, so anything it raises REPLACES the outcome —
     and its URLs are provider data, whose type is no more ours to assume than its
-    host. A body answering {"audio_url": 12345} used to turn a good, already-billed
-    lesson into an AttributeError."""
+    host. A body answering {"result_url": 12345} must not turn a good,
+    already-billed lesson into an AttributeError: the poll falls back to the id and
+    the cleanup takes the type in its stride."""
     class Weird(_RecordingGladia):
         def post(self, url, headers=None, files=None, json=None):
             if url.endswith("/upload"):
-                return _FakeResponse(200, {"audio_url": 12345})
-            return _FakeResponse(
-                200, {"result_url": "https://api.gladia.io/v2/pre-recorded/j-1"})
+                return _FakeResponse(200, {"audio_url": "https://api.gladia.io/file/aud-1"})
+            return _FakeResponse(200, {"result_url": 12345, "id": "j-1"})
 
     monkeypatch.setenv("GLADIA_API_KEY", "k")
     monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: Weird())
     assert transcribe_mod.transcribe(b"x", "l.m4a").text == "hi"
 
 
+def test_a_junk_audio_url_is_a_plain_failure_not_a_crash(monkeypatch):
+    """The same junk in the UPLOAD's answer is refused before anything is billed —
+    as a TranscriptionError the job records as 'failed' (so the take stays
+    pending), never as an AttributeError out of the host check."""
+    class Weird(_RecordingGladia):
+        def upload_body(self):
+            return {"audio_url": 12345}
+
+    _RecordingGladia.posted = []
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: Weird())
+    with pytest.raises(transcribe_mod.TranscriptionError):
+        transcribe_mod.transcribe(b"x", "l.m4a")
+    assert all(u.endswith("/upload") for u in _RecordingGladia.posted), _RecordingGladia.posted
+
+
 def test_a_cleanup_the_provider_refuses_is_said_out_loud(monkeypatch, caplog):
     """This DELETE is the whole of the retention promise and it is best-effort by
-    design — so if it silently does nothing (the endpoint moved, the audio lives on
-    a signed CDN url we will not send the key to) nobody could find out. A promise
-    no one can check is not one: one warning line names what is still there."""
+    design — so if it silently does nothing (the endpoint moved) nobody could find
+    out. A promise no one can check is not one: one warning line per object names
+    what is still there."""
     class Refuses(_RecordingGladia):
-        def post(self, url, headers=None, files=None, json=None):
-            if url.endswith("/upload"):
-                return _FakeResponse(200, {"audio_url": "https://cdn.example/signed/aud-1"})
-            return _FakeResponse(
-                200, {"result_url": "https://api.gladia.io/v2/pre-recorded/j-1"})
-
         def delete(self, url, headers=None, timeout=None):
             return _FakeResponse(405, {})            # the endpoint moved
 
@@ -491,8 +526,103 @@ def test_a_cleanup_the_provider_refuses_is_said_out_loud(monkeypatch, caplog):
     lines = [r.getMessage() for r in caplog.records if "lesson cleanup" in r.getMessage()]
     assert len(lines) == 2, lines
     assert "405" in lines[0]                          # the transcript was refused
-    assert "cdn.example" in lines[1]                  # the audio was never asked for
-    assert "signed" not in lines[1]                   # the host, not the whole URL
+    assert "405" in lines[1]                          # …and so was the recording
+
+
+# --- an upload that lands off the provider ends the lesson before it is billed ----
+#
+# The deletion promise is the DELETE in the finally, and it only ever goes to the
+# provider's host. An upload the provider answers with somebody else's address — a
+# CDN it moved to, or a tampered reply — is a copy that DELETE can never reach, so
+# transcribing it would run a lesson on a recording outside every erasure path.
+# The lesson fails at that point instead: no transcription request (that is what is
+# billed), a 'failed' job (the app keeps the take pending and offers Try again), a
+# warning naming the host, and the delete still attempted for what did land.
+
+class _OffProvider(_RecordingGladia):
+    """Gladia answering /upload with an address that is not its own."""
+
+    audio_url = "https://cdn.example/signed/aud-1?sig=SECRET"
+
+    def upload_body(self):
+        return {"audio_url": self.audio_url}
+
+
+class _Tampered(_OffProvider):
+    audio_url = "https://api.gladia.io@evil.example/collect-audio"
+
+
+@pytest.mark.parametrize("fake", [_OffProvider, _Tampered], ids=["signed-cdn", "tampered-host"])
+def test_an_upload_that_lands_off_the_provider_fails_before_transcription(monkeypatch, caplog, fake):
+    _RecordingGladia.posted = []
+    _RecordingGladia.deleted = []
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: fake())
+    with caplog.at_level(logging.WARNING, logger="tentacle"):
+        with pytest.raises(transcribe_mod.TranscriptionError) as ei:
+            transcribe_mod.transcribe(b"x", "l.m4a", job_id="job-9")
+
+    # Nothing past the upload: the transcription request is what the provider
+    # bills, and it was never sent.
+    assert [u.rsplit("/", 1)[-1] for u in _RecordingGladia.posted] == ["upload"]
+    # The key never left for that host either — the delete was attempted (that is
+    # the promise) and refused at the same check, out loud.
+    assert _RecordingGladia.deleted == [], _RecordingGladia.deleted
+    lines = [r.getMessage() for r in caplog.records]
+    landed = [ln for ln in lines if "landed off the provider" in ln]
+    assert len(landed) == 1, lines
+    host = "cdn.example" if fake is _OffProvider else "evil.example"
+    assert f"host={host}" in landed[0] and "job_id=job-9" in landed[0], landed
+    assert any("lesson cleanup refused" in ln and host in ln for ln in lines), lines
+    # The host, never the URL: a signed token is not for a log.
+    assert not any("SECRET" in ln or "signed" in ln for ln in lines), lines
+    # …nor for the user-facing error, which the job stores and the client renders.
+    assert "SECRET" not in str(ei.value) and host not in str(ei.value), str(ei.value)
+
+
+def test_an_upload_that_lands_off_the_provider_stays_on_the_books(monkeypatch, lessons_db):
+    """What did land is written down before the check and left there afterwards,
+    so the sweep keeps asking about it — with a key policy that refuses it, that
+    is a standing warning rather than silence, which is the most the promise can do
+    for a file that is not where it should be."""
+    from app.lessons import retention
+
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: _OffProvider())
+    with pytest.raises(transcribe_mod.TranscriptionError):
+        transcribe_mod.transcribe(b"x", "l.m4a", job_id="job-9")
+    assert [u for u, _j, _t in retention.outstanding()] == [_OffProvider.audio_url]
+
+
+def test_an_upload_at_the_provider_is_transcribed_as_before(monkeypatch):
+    """The normal answer — the provider's own host — is unchanged by the check:
+    upload, transcription request, poll, both DELETEs."""
+    _RecordingGladia.posted = []
+    _RecordingGladia.deleted = []
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: _RecordingGladia())
+    assert transcribe_mod.transcribe(b"x", "l.m4a").text == "hi"
+    assert [u.rsplit("/", 1)[-1] for u in _RecordingGladia.posted] == ["upload", "pre-recorded"]
+    assert len(_RecordingGladia.deleted) == 2
+
+
+def test_an_off_provider_upload_leaves_the_take_retryable(client, monkeypatch):
+    """Through the job: the failure is the ordinary 'failed' kind — which the app
+    maps to keeping the saved recording pending with a Try again — not
+    'unconfigured', and not a stuck job. The error text names neither the URL nor
+    the host: Job.public() hands it to the client verbatim."""
+    monkeypatch.setenv("GLADIA_API_KEY", "k")
+    monkeypatch.setattr(transcribe_mod.httpx, "Client", lambda *a, **k: _OffProvider())
+    monkeypatch.setattr(lessons_api, "correct_and_summarize",
+                        lambda t, output_languages=None, summary_lang=None: LessonSummary(
+                            corrected_transcript="hi", headline="h"))
+    r = client.post("/lessons/process", headers=AUTH,
+                    files={"audio": ("l.m4a", b"x", "audio/m4a")})
+    assert r.status_code == 200, r.text
+    done = _poll(client, r.json()["job_id"])
+    assert done["status"] == "error"
+    assert done["error_kind"] == "failed"
+    assert "cdn.example" not in (done["error"] or "") and "SECRET" not in (done["error"] or "")
 
 
 def test_submit_without_languages_passes_none_for_auto(client, monkeypatch):

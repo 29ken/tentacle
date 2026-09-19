@@ -41,9 +41,17 @@ from .glossary import STRING_TERMS
 from .model import Transcript, TranscriptSegment
 
 GLADIA_BASE = "https://api.gladia.io/v2"
-# The one host the API key may be sent to. Both URLs we DELETE below come out of a
-# provider response body, and the delete carries the key in a header, so the host is
-# checked rather than trusted.
+# The hosts a URL out of a provider response body may name — the one place the
+# provider's identity is written down. Every URL this module uses after the upload
+# (the transcription request's audio_url, the poll's result_url, both DELETEs) comes
+# out of a response body, and each of those requests carries the API key in a
+# header, so the host is checked against this set rather than trusted. It is also
+# the deletion promise: an upload that lands anywhere else is a copy the cleanup
+# below will never send the key to, so it is refused up front rather than
+# transcribed (see ``_gladia_transcribe``). If Gladia ever moves uploads to a CDN
+# of its own, every lesson fails at that check until the new host is added here —
+# one line, on purpose, because the alternative is a recording nobody can retract.
+PROVIDER_HOSTS = frozenset({"api.gladia.io"})
 GLADIA_ORIGIN = "https://api.gladia.io/"
 # A lesson is long; give the async job real time but bound it.
 _POLL_TIMEOUT_S = float(os.environ.get("TENTACLE_LESSON_POLL_TIMEOUT_S", "600"))
@@ -130,14 +138,25 @@ def _is_provider_url(url) -> bool:
     ``{"audio_url": 12345}`` must not become an ``AttributeError`` thrown from
     inside a finally, replacing the real error and losing a paid transcript.
     """
-    return isinstance(url, str) and url.startswith(GLADIA_ORIGIN)
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    # Parsed, not prefix-matched: "https://api.gladia.io@evil.example/" starts with
+    # the provider's name and is somebody else's host. The scheme is pinned too — the
+    # key must not ride a plaintext URL even to the right host.
+    return parts.scheme == "https" and (parts.hostname or "") in PROVIDER_HOSTS
 
 
 def _host_of(url) -> str:
     """A URL's host, for a log line. Never the whole URL — these carry signed
-    tokens, and a log is not the place to put one."""
+    tokens, and a log is not the place to put one. The hostname alone, not the
+    netloc: ``user:secret@host`` is a credential too, and a tampered reply that
+    spells the provider's name as userinfo would otherwise log as the provider."""
     try:
-        return urlsplit(str(url)).netloc or "?"
+        return urlsplit(str(url)).hostname or "?"
     except Exception:  # noqa: BLE001 - a log line must not raise either
         return "?"
 
@@ -255,6 +274,30 @@ def _gladia_transcribe(audio: bytes, filename: str, on_progress=None, languages=
             # Written down BEFORE it is used: from here on a dead process would
             # otherwise leave a recording at the provider that nothing could name.
             retention.remember(audio_url, job_id)
+            if not _is_provider_url(audio_url):
+                # The upload landed somewhere this module will never send the key
+                # to — a CDN the provider moved to, or a tampered reply — which
+                # means the cleanup in the finally below could not retract it, and
+                # the lesson would run on a copy outside every erasure path this
+                # server has. So it does not run. Nothing has been billed yet (the
+                # transcription request is what is charged, and it is not sent),
+                # the error is a plain failure upstream so the take stays on the
+                # device as pending and can be retried, and the log names the host
+                # so the fix — adding it to PROVIDER_HOSTS once it is known to be
+                # the provider's — is a one-line change with the evidence beside
+                # it. The delete is still attempted for the URL we were given: it
+                # is refused at the same host check, and says so, and the ledger
+                # row stays so the sweep keeps asking. That is as far as the
+                # promise can be kept for a file that is not where it should be.
+                logging.getLogger("tentacle").warning(
+                    "transcription upload landed off the provider host=%s "
+                    "job_id=%s — the lesson was not sent for transcription",
+                    _host_of(audio_url), job_id or "")
+                if _forget(client, headers, audio_url):
+                    retention.release(audio_url)
+                raise TranscriptionError(
+                    "the transcription provider stored the upload somewhere unexpected; "
+                    "the lesson was not transcribed")
 
             # 2) request transcription. language_config is the CURRENT v2 schema —
             #    the legacy top-level detect_language/enable_code_switching flags
