@@ -45,6 +45,7 @@ import {
 import { ProfileSetup } from "./ProfileSetup.tsx";
 import { LegalLinks } from "../ui/legalLinks.tsx";
 import { Logo } from "../ui/Logo.tsx";
+import { Segmented } from "../ui/Segmented.tsx";
 import { canStore } from "../state/canStore.ts";
 import { FormError } from "../ui/FormError.tsx";
 import { useModalDialog } from "../ui/useFocusTrap.ts";
@@ -678,28 +679,16 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
             {/* Mode toggle only on the first sign-up step (and on login); once the
                 wizard is underway, Back/Next takes over. */}
             {(mode === "login" || step === 0) && (
-              <div
-                className="segmented reveal"
-                role="group"
-                aria-label="New or returning"
-                style={{ ["--i" as string]: 9, marginBottom: 14 }}
-              >
-                <button
-                  type="button"
-                  aria-pressed={mode === "join"}
-                  className={["segment", mode === "join" ? "segment-active" : ""].join(" ")}
-                  onClick={() => switchMode("join")}
-                >
-                  New here
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={mode === "login"}
-                  className={["segment", mode === "login" ? "segment-active" : ""].join(" ")}
-                  onClick={() => switchMode("login")}
-                >
-                  Returning
-                </button>
+              <div className="reveal" style={{ ["--i" as string]: 9, marginBottom: 14 }}>
+                <Segmented
+                  label="New or returning"
+                  value={mode}
+                  onChange={switchMode}
+                  options={[
+                    { key: "join", label: "New here" },
+                    { key: "login", label: "Returning" },
+                  ]}
+                />
               </div>
             )}
 
@@ -711,27 +700,18 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                   <span className="hint-inline" style={{ display: "block", marginBottom: 6 }}>
                     I'm signing up as a…
                   </span>
-                  <div className="segmented" role="group" aria-label="Account type">
-                    {(
-                      [
-                        ["student", "Student"],
-                        ["teacher", "Teacher"],
-                      ] as const
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        aria-pressed={role === id}
-                        className={["segment", role === id ? "segment-active" : ""].join(" ")}
-                        onClick={() => {
-                          setRole(id);
-                          setError(null);
-                        }}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+                  <Segmented
+                    label="Account type"
+                    value={role}
+                    onChange={(id) => {
+                      setRole(id);
+                      setError(null);
+                    }}
+                    options={[
+                      { key: "student", label: "Student" },
+                      { key: "teacher", label: "Teacher" },
+                    ]}
+                  />
                   <p className="hint-inline" style={{ marginTop: 6 }}>
                     {role === "teacher"
                       ? "Teachers create classes and approve who joins."

@@ -2000,7 +2000,7 @@ html[data-skin="deep"] .ink-part {
     background 140ms ease,
     border-color 140ms ease;
 }
-html[data-skin="deep"] .ink-part.is-on {
+html[data-skin="deep"] .ink-part.is-selected {
   border-color: color-mix(in srgb, var(--sk-hero-glow) 70%, transparent);
   background: color-mix(in srgb, var(--sk-hero-glow) 15%, #04101c 55%);
 }
@@ -2061,7 +2061,7 @@ html[data-skin="deep"] .ink-cat {
     background 140ms ease,
     border-color 140ms ease;
 }
-html[data-skin="deep"] .ink-cat.is-on {
+html[data-skin="deep"] .ink-cat.is-selected {
   border-color: var(--sk-hero-glow);
   background: color-mix(in srgb, var(--sk-hero-glow) 16%, #04101c 55%);
 }
@@ -2091,7 +2091,7 @@ html[data-skin="deep"] .ink-cat-name {
   text-overflow: ellipsis;
   opacity: 0.7;
 }
-html[data-skin="deep"] .ink-cat.is-on .ink-cat-name {
+html[data-skin="deep"] .ink-cat.is-selected .ink-cat-name {
   opacity: 1;
 }
 /* An empty hat or extras slot still needs a picture, so it shows that
@@ -4188,7 +4188,7 @@ html[data-skin="deep"] .hxb-tab {
 }
 html[data-skin="deep"] .hxb-tab img,
 html[data-skin="deep"] .hxb-tab .hx-swatch { width: 28px; height: 28px; flex-shrink: 0; object-fit: contain; border-radius: 50%; }
-html[data-skin="deep"] .hxb-tab.is-on {
+html[data-skin="deep"] .hxb-tab.is-selected {
   opacity: 1;
   border-color: var(--hx-banner);
   background: color-mix(in srgb, var(--hx-banner) 14%, rgba(9, 19, 32, 0.7));
