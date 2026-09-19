@@ -1106,7 +1106,7 @@ const buttonStyle = (on: boolean): CSSProperties => ({
   border: "none",
   background: on ? "#fff" : "transparent",
   color: on ? "#111" : "#fff",
-  fontSize: 17,
+  fontSize: 17, // px on purpose: an icon slot, not text — the glyphs size themselves, and scaling the slot tips the row out of line
   lineHeight: 1,
   cursor: "pointer",
   flex: "0 0 auto",
@@ -1172,13 +1172,13 @@ const optionStyle = (on: boolean): CSSProperties => ({
   border: on ? "2px solid #fff" : "1px solid rgba(255,255,255,.28)",
   background: on ? "rgba(255,255,255,.18)" : "transparent",
   color: "#fff",
-  fontSize: 14,
+  fontSize: "0.875rem",
   cursor: "pointer",
   flex: "0 0 auto",
 });
 
 const sectionStyle: CSSProperties = {
-  fontSize: 12,
+  fontSize: "0.75rem",
   fontWeight: 700,
   letterSpacing: ".08em",
   textTransform: "uppercase",
@@ -1187,7 +1187,7 @@ const sectionStyle: CSSProperties = {
 };
 
 const groupLabelStyle: CSSProperties = {
-  fontSize: 11,
+  fontSize: "0.6875rem",
   opacity: 0.6,
   marginBottom: 4,
 };

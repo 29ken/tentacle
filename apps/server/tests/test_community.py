@@ -1,5 +1,6 @@
 """Community API: accounts, profiles, follows, posts, feed, likes, comments."""
 
+import datetime as _dt
 import re
 
 import pytest
@@ -338,6 +339,104 @@ def test_under_13_is_flagged_pending(client):
     status = conn.execute("SELECT consent_status FROM users WHERE username='kid'").fetchone()[0]
     conn.close()
     assert status == "pending"
+
+
+def test_the_birth_month_decides_the_13_boundary(client, monkeypatch):
+    """A birth YEAR alone counts a 12-year-old as 13 from the first of January —
+    the December-born child skipped the parental-consent path for eleven months.
+    With the month the boundary moves to the month, and inside the birth month
+    itself (the day is unknown) the answer is the younger one."""
+    from app.community import _shared, db as cdb
+
+    monkeypatch.setattr(cdb, "utcnow_iso", lambda: "2026-06-15T12:00:00Z")
+    born = 2013  # turns 13 some time in 2026
+
+    def status(month):
+        return _shared._check_age_and_terms(
+            _shared.AgeGate(birth_year=born, birth_month=month, accepted_terms=True)
+        )
+
+    assert status(3) == "granted"   # birthday already passed this year
+    assert status(6) == "pending"   # this month — day unknown, err towards the child
+    assert status(9) == "pending"   # birthday still to come
+    assert status(None) == "granted"  # a client that predates the month: year only
+    # A year either side is unambiguous whatever the month says.
+    assert _shared._check_age_and_terms(
+        _shared.AgeGate(birth_year=born - 1, birth_month=12, accepted_terms=True)
+    ) == "granted"
+    assert _shared._check_age_and_terms(
+        _shared.AgeGate(birth_year=born + 1, birth_month=1, accepted_terms=True)
+    ) == "pending"
+
+
+def test_register_stores_the_birth_month_and_gates_on_it(client, monkeypatch):
+    from app.community import db as cdb
+
+    # Pinned for the gate only; nothing below needs a session.
+    monkeypatch.setattr(cdb, "utcnow_iso", lambda: "2026-06-15T12:00:00Z")
+    body = {"password": GOOD_PW, "accepted_terms": True, "birth_year": 2013}
+    r = client.post(
+        "/community/register",
+        json={**body, "username": "later", "email": "later@example.com", "birth_month": 11},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/community/register",
+        json={**body, "username": "earlier", "email": "earlier@example.com", "birth_month": 2},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(
+        "/community/register",
+        json={**body, "username": "yearonly", "email": "yearonly@example.com"},
+    )
+    assert r.status_code == 200, r.text
+    assert client.post(
+        "/community/register",
+        json={**body, "username": "bad", "email": "bad@example.com", "birth_month": 13},
+    ).status_code == 422
+
+    conn = cdb.connect()
+    rows = {
+        r["username"]: (r["birth_month"], r["consent_status"])
+        for r in conn.execute("SELECT username, birth_month, consent_status FROM users")
+    }
+    conn.close()
+    assert rows["later"] == (11, "pending")
+    assert rows["earlier"] == (2, "granted")
+    assert rows["yearonly"] == (None, "granted")
+
+
+def test_is_adult_uses_the_month_when_it_has_one(client, monkeypatch):
+    """With a month, 18 completed years is the answer (still erring young inside
+    the birth month); without one the year-only rule keeps asking for 19."""
+    from app.community import db as cdb
+
+    cases = {
+        "passed": (2008, 3, True),     # 18 in March
+        "same": (2008, 6, False),      # 18 this month — day unknown
+        "ahead": (2008, 9, False),     # 18 in September
+        "yearonly": (2008, None, False),  # could be 17: fail closed, as before
+        "sure": (2007, None, True),    # 19 by the year alone
+    }
+    auths = {}
+    # Sign everyone up on the real clock (a session minted under a pinned June
+    # date would already be past the 90-day cutoff); pin it only for the reads.
+    for name, (year, month, _) in cases.items():
+        r = client.post(
+            "/community/register",
+            json={
+                "username": name, "email": f"{name}@example.com", "password": GOOD_PW,
+                "accepted_terms": True, "birth_year": year, "birth_month": month,
+            },
+        )
+        assert r.status_code == 200, r.text
+        v = client.post(
+            "/community/verify-email", json={"username": name, "code": r.json()["dev_code"]}
+        )
+        auths[name] = {"Authorization": f"Bearer {v.json()['token']}"}
+    monkeypatch.setattr(cdb, "utcnow_iso", lambda: "2026-06-15T12:00:00Z")
+    for name, (_, _, adult) in cases.items():
+        assert client.get("/community/me", headers=auths[name]).json()["is_adult"] is adult, name
 
 
 def test_export_my_data(client):
@@ -819,43 +918,65 @@ def test_firebase_taken_username_rejected(client, firebase):
     assert r.status_code == 409
 
 
-def test_firebase_recreated_identity_on_a_bound_email_is_refused(client, firebase):
+def test_firebase_recreated_identity_on_a_bound_email_is_rebound(client, firebase):
     # Anna joined through Firebase, then her Firebase account was deleted and
     # re-created upstream (or the project moved): the SAME verified email now
     # arrives under a NEW uid. Step 1 misses (new uid), step 2 skips the row (its
     # firebase_uid is not NULL), and step 3's INSERT used to trip
-    # idx_users_verified_email — a 500 on every attempt, forever. It is a refusal.
+    # idx_users_verified_email — a 500 on every attempt, forever. The provider
+    # vouched for the address, so the row is RE-BOUND to the new uid and she
+    # carries on as herself; the sign-up-only fields she sent are ignored, exactly
+    # as they are for any returning user.
     firebase["tok-old"] = _fb_identity("fb-uid-old", email="anna@example.com")
     first = client.post(
         "/community/oauth/firebase",
         json=_adult_gate({"id_token": "tok-old", "username": "anna"}),
     )
     assert first.status_code == 200, first.text
+    old_token = first.json()["token"]
 
     firebase["tok-new"] = _fb_identity("fb-uid-new", email="anna@example.com")
     r = client.post(
         "/community/oauth/firebase",
         json=_adult_gate({"id_token": "tok-new", "username": "anna2"}),
     )
-    assert r.status_code == 409, r.text
-    assert "different sign-in" in r.json()["detail"]
-    # Nothing was provisioned on the side: the handle she asked for is still free,
-    # and her original account is untouched.
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == "anna"
+    # Nothing was provisioned on the side: the handle in the sign-up body stays free.
     assert _username_free(client, "anna2")
-    again = client.post("/community/oauth/firebase", json={"id_token": "tok-old"})
+    # The old identity's devices are signed out — the re-bind is the one moment a
+    # mailbox takeover would show, and a stale session must not ride through it.
+    me = client.get("/community/me", headers={"Authorization": f"Bearer {old_token}"})
+    assert me.status_code == 401
+    # The new uid is what step 1 finds from now on.
+    again = client.post("/community/oauth/firebase", json={"id_token": "tok-new"})
     assert again.status_code == 200 and again.json()["user"]["username"] == "anna"
+    # …and because the address still belongs to the row, a sign-in from the OLD
+    # uid re-binds it straight back rather than provisioning "anna3".
+    stale = client.post(
+        "/community/oauth/firebase",
+        json=_adult_gate({"id_token": "tok-old", "username": "anna3"}),
+    )
+    assert stale.status_code == 200 and stale.json()["user"]["username"] == "anna"
+    assert _username_free(client, "anna3")
 
 
-def test_google_reissued_identity_on_a_bound_email_is_refused(client, google):
+def test_google_reissued_identity_on_a_bound_email_is_rebound(client, google):
     # The same shape on the Google path: a verified row bound to an OLD google_sub.
     google["tok-old"] = _identity("google-sub-old", email="anna@gmail.com")
     first = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok-old"}))
     assert first.status_code == 200, first.text
+    username = first.json()["user"]["username"]
+    old_token = first.json()["token"]
 
     google["tok-new"] = _identity("google-sub-new", email="anna@gmail.com")
     r = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok-new"}))
-    assert r.status_code == 409, r.text
-    assert "different sign-in" in r.json()["detail"]
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == username
+    me = client.get("/community/me", headers={"Authorization": f"Bearer {old_token}"})
+    assert me.status_code == 401
+    again = client.post("/community/oauth/google", json={"id_token": "tok-new"})
+    assert again.status_code == 200 and again.json()["user"]["username"] == username
 
 
 def test_firebase_signup_requires_terms_with_age(client, firebase):
@@ -929,18 +1050,21 @@ def test_no_signup_path_can_mint_a_none_account(client, firebase, google):
     assert all(r["consent_status"] in ("granted", "pending") for r in rows), rows
 
 
-def test_under_13_provider_signup_is_pending_and_cannot_post(client, firebase):
+def test_under_13_provider_signup_is_refused_towards_the_parent_path(client, firebase):
+    # This used to provision a pending row carrying the child's own Google email.
+    # An under-13 signs up with a username, a password and a PARENT's email, and
+    # a provider identity is an email of the child's — so the gate's 'pending' is
+    # a refusal on the provider routes (test_community_parent_consent.py has the
+    # full shape: nothing kept, a returning child still signs in). A pending
+    # account's writes stay gated: test_consent_gate_covers_the_previously_unguarded_writes.
     firebase["tok"] = _fb_identity("fb-child", email="child@gmail.com", provider="google.com")
     r = client.post(
         "/community/oauth/firebase",
         json=_adult_gate({"id_token": "tok"}, birth_year=2019),  # ~6 years old
     )
-    assert r.status_code == 200, r.text
-    auth = {"Authorization": f"Bearer {r.json()['token']}"}
-
-    post = client.post("/community/posts", json={"caption": "hi"}, headers=auth)
-    assert post.status_code == 403
-    assert post.headers["X-Consent-Required"] == "parental_consent_required"
+    assert r.status_code == 400, r.text
+    assert r.headers["X-Consent-Required"] == "parent_signup_required"
+    assert "parent's email" in r.json()["detail"]
 
 
 def test_legacy_none_account_is_blocked_then_can_resolve_the_gate(client):
@@ -1062,15 +1186,25 @@ _MAY_WRITE_WITHOUT_CONSENT = {
     # school consent, and a child who cannot ask to be admitted can never be approved
     # (see join_classroom's docstring).
     ("POST", "/community/classrooms/join"): "the request a teacher then approves",
-    # Teacher-side classwork. The class can only exist because a consented account
-    # created it (POST /community/classrooms is consent-gated), and each of these is
-    # checked against that teacher's ownership inside the handler.
+    # The parent-consent door, for the same reason: these are how a pending under-13
+    # account BECOMES consented (a code the parent was emailed, and asking for one),
+    # so gating them on consent would lock the door from the inside.
+    ("POST", "/community/consent/parent"): "the parent's code that grants consent",
+    ("POST", "/community/consent/parent/request"): "asks the parent for that code",
+    # Teacher-side classwork. Each of these is gated on the caller's CLASS ROLE
+    # inside the handler (_require_teacher, or the owner check for the ones only an
+    # owner may do) — not on the caller's account consent. The consent check sits
+    # one step earlier, where that role is handed out: the class can only exist
+    # because a consented teacher account created it (POST /community/classrooms
+    # is consent-gated), and set_member_role only promotes a consented teacher
+    # account. Anyone holding the role already passed that door.
     ("PATCH", "/community/classrooms/{class_id}"): "teacher edits the class",
     ("DELETE", "/community/classrooms/{class_id}"): "teacher deletes the class",
     ("POST", "/community/classrooms/{class_id}/code"): "teacher rerolls the join code",
     ("POST", "/community/classrooms/{class_id}/members/{username}/approve"): "teacher admits",
     ("POST", "/community/classrooms/{class_id}/members/{username}/deny"): "teacher declines",
     ("POST", "/community/classrooms/{class_id}/members/{username}/role"): "teacher sets a role",
+    ("POST", "/community/classrooms/{class_id}/owner"): "owner hands the class over",
     ("DELETE", "/community/classrooms/{class_id}/posts/{post_id}"): "teacher removes a post",
     ("DELETE", "/community/classrooms/{class_id}/topics/{topic_id}"): "teacher removes a topic",
     ("POST", "/community/classrooms/{class_id}/assignments/{assignment_id}/attachment"):
@@ -1116,6 +1250,10 @@ _SCHOOL_CONSENT_IS_ENOUGH = {
     ("POST", "/community/classrooms/{class_id}/assignments/{assignment_id}/submissions"):
         "turning the work in",
     ("PUT", "/community/me/practice-minutes"): "the minutes the classwork earned",
+    # The device's practice backup: private to the account (never shown to another
+    # user), and the sign-out flush promises every player it landed — it failed for
+    # every class-approved under-13 while this sat behind the parent-only gate.
+    ("PUT", "/community/me/state"): "the account's own practice backup",
     ("POST", "/student/events"): "student-model ingest",
     ("POST", "/student/goals"): "student-model ingest",
     ("POST", "/student/notes"): "student-model ingest",
@@ -4146,10 +4284,22 @@ def test_teacher_renames_a_class(client):
     ).status_code == 403
 
 
+def _class_with_a_teacher_member(client, helper, *students):
+    """A class whose roster holds an approved TEACHER-account member (`helper`, not
+    yet promoted) plus approved students; returns (auth_t, cid, auth_helper,
+    [student auths]). Promotion to co-teacher is only open to a teacher account
+    with consent, so the tests that exercise co-teacher powers start from one."""
+    auth_t, cid, auths = _class_with_students(client, *students)
+    auth_h, _ = register(client, helper, role="teacher")
+    _join(client, auth_h, client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"])
+    _approve(client, auth_t, cid, helper)
+    return auth_t, cid, auth_h, auths
+
+
 def test_owner_promotes_a_co_teacher(client):
     """A co-teacher gets teacher powers over this class — and only the owner can
     hand them out, so the first co-teacher can't demote the class's owner."""
-    auth_t, cid, (auth_a, auth_b) = _class_with_students(client, "anna", "ben")
+    auth_t, cid, auth_a, (auth_b,) = _class_with_a_teacher_member(client, "anna", "ben")
     aid = _piece_assignment(client, auth_t, cid)
     # Before promotion Anna is a student: no gradebook.
     assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_a).status_code == 403
@@ -4185,11 +4335,138 @@ def test_owner_promotes_a_co_teacher(client):
     ).status_code == 400
 
 
+def test_only_a_consented_teacher_account_can_be_made_a_co_teacher(client):
+    """A co-teacher sees every classmate's recordings, grades and private feedback,
+    so the class role is only handed to an account that signed up as a teacher and
+    has cleared its own consent — the owner's judgement alone is not enough to put
+    a child's audio in front of another child. Demotion stays open."""
+    auth_t, cid, (auth_a,) = _class_with_students(client, "anna")
+    # A student account, however senior, is refused…
+    r = client.post(
+        f"/community/classrooms/{cid}/members/anna/role", json={"role": "teacher"}, headers=auth_t
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "only a teacher account with consent can be made a co-teacher"
+    assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_a).status_code == 403
+
+    # …and so is a teacher account whose own consent is still pending (an under-13
+    # who picked "teacher" at sign-up).
+    code = client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"]
+    auth_kid, _ = register(client, "kidteacher", role="teacher", birth_year=_dt.date.today().year - 10)
+    _join(client, auth_kid, code)
+    _approve(client, auth_t, cid, "kidteacher")
+    r = client.post(
+        f"/community/classrooms/{cid}/members/kidteacher/role", json={"role": "teacher"},
+        headers=auth_t,
+    )
+    assert r.status_code == 409, r.text
+
+    # A consented teacher account is the allowed case.
+    auth_h, _ = register(client, "helper", role="teacher")
+    _join(client, auth_h, code)
+    _approve(client, auth_t, cid, "helper")
+    ok = client.post(
+        f"/community/classrooms/{cid}/members/helper/role", json={"role": "teacher"}, headers=auth_t
+    )
+    assert ok.status_code == 200, ok.text
+    assert client.get(f"/community/classrooms/{cid}/grades", headers=auth_h).status_code == 200
+    # Demotion is never gated.
+    assert client.post(
+        f"/community/classrooms/{cid}/members/helper/role", json={"role": "student"}, headers=auth_t
+    ).status_code == 200
+
+
+def test_owner_hands_the_class_to_a_co_teacher(client):
+    """Ownership moves to the named co-teacher; the old owner stays in the class as
+    a teacher (nothing they wrote is touched), and the owner-only powers follow
+    the ownership."""
+    auth_t, cid, auth_a, (auth_b,) = _class_with_a_teacher_member(client, "anna", "ben")
+    aid = _piece_assignment(client, auth_t, cid)
+    assert client.post(
+        f"/community/classrooms/{cid}/members/anna/role", json={"role": "teacher"}, headers=auth_t
+    ).status_code == 200
+
+    handed = client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "anna"}, headers=auth_t
+    )
+    assert handed.status_code == 200, handed.text
+    assert handed.json()["owner"]["username"] == "anna"
+    assert handed.json()["is_owner"] is False
+    assert handed.json()["role"] == "teacher"
+    roles = {m["user"]["username"]: m["role"] for m in handed.json()["members"]}
+    assert roles == {"teacher": "teacher", "anna": "teacher", "ben": "student"}
+    # The class's records are exactly as they were.
+    detail = client.get(f"/community/classrooms/{cid}", headers=auth_a)
+    assert detail.json()["is_owner"] is True
+    assert [a["id"] for a in detail.json()["assignments"]] == [aid]
+    assert detail.json()["assignments"][0]["author"]["username"] == "teacher"
+    # Owner-only powers went with it: the new owner sets roles, the old one cannot.
+    assert client.post(
+        f"/community/classrooms/{cid}/members/teacher/role", json={"role": "student"},
+        headers=auth_a,
+    ).status_code == 200
+    assert client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "anna"}, headers=auth_t
+    ).status_code == 403
+
+
+def test_the_class_can_only_be_handed_to_an_eligible_co_teacher(client):
+    """Ownership is the one class power nobody can take back, so the target has to
+    be an active co-teacher whose ACCOUNT is a consented teacher's — not a
+    student, not a pending join, not a child who signed up as a teacher."""
+    auth_t, cid, auth_h, (auth_a,) = _class_with_a_teacher_member(client, "helper", "anna")
+    code = client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["code"]
+
+    # Not the owner.
+    assert client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "helper"}, headers=auth_a
+    ).status_code == 403
+    # A student (class role) is refused, and so is a teacher-account member who
+    # has not been made a co-teacher yet.
+    r = client.post(f"/community/classrooms/{cid}/owner", json={"username": "anna"}, headers=auth_t)
+    assert r.status_code == 409, r.text
+    assert "co-teachers" in r.json()["detail"]
+    assert client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "helper"}, headers=auth_t
+    ).status_code == 409
+    # Someone not in the class at all.
+    register(client, "stranger", role="teacher")
+    assert client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "stranger"}, headers=auth_t
+    ).status_code == 404
+    # A co-teacher whose account consent is pending: the role was granted before the
+    # promotion rule existed, so it is seeded the way such a roster looks.
+    auth_kid, _ = register(client, "kidteacher", role="teacher", birth_year=_dt.date.today().year - 10)
+    _join(client, auth_kid, code)
+    _approve(client, auth_t, cid, "kidteacher")
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    conn.execute(
+        "UPDATE classroom_members SET role = 'teacher' WHERE classroom_id = ? "
+        "AND user_id = (SELECT id FROM users WHERE username = 'kidteacher')",
+        (cid,),
+    )
+    conn.commit()
+    conn.close()
+    r = client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "kidteacher"}, headers=auth_t
+    )
+    assert r.status_code == 409, r.text
+    assert "consent" in r.json()["detail"]
+    # Yourself.
+    assert client.post(
+        f"/community/classrooms/{cid}/owner", json={"username": "teacher"}, headers=auth_t
+    ).status_code == 409
+    # Still the same owner after all of that.
+    assert client.get(f"/community/classrooms/{cid}", headers=auth_t).json()["is_owner"] is True
+
+
 def test_only_the_owner_can_delete_a_class(client):
     """Deleting cascades the roster, every assignment, every grade and every turned-in
-    recording — irreversibly. A co-teacher is a promoted student, so that decision
+    recording — irreversibly. A co-teacher is a promoted member, so that decision
     belongs to whoever's class it is. They can leave instead."""
-    auth_t, cid, (auth_a, auth_b) = _class_with_students(client, "anna", "ben")
+    auth_t, cid, auth_a, (auth_b,) = _class_with_a_teacher_member(client, "anna", "ben")
     client.post(
         f"/community/classrooms/{cid}/members/anna/role", json={"role": "teacher"}, headers=auth_t
     )

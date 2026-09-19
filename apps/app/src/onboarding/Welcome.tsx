@@ -27,14 +27,24 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   community,
+  isChildProviderRefusal,
   needsAgeGate,
   type AuthResponse,
   type Profile,
 } from "../api/community.ts";
+import { BirthMonthSelect } from "../community/BirthMonthSelect.tsx";
+import type { BirthMonth } from "../community/birthMonth.ts";
+import {
+  identifierKind,
+  looksLikeEmail,
+  providerAgeGateRoute,
+  signupPath,
+} from "../community/parentConsent.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { isGoogleSignInAvailable, signInWithGoogle } from "../state/googleSignIn.ts";
 import {
   isFirebaseAuthEnabled,
+  firebaseDiscardIdentity,
   firebaseSignUp,
   firebaseSignIn,
   firebaseVerifiedIdToken,
@@ -188,11 +198,24 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [birthYear, setBirthYear] = useState("");
+  // Asked with the year on both age screens: on its own the year counts a
+  // 12-year-old as 13 from the first of January (community/birthMonth.ts).
+  const [birthMonth, setBirthMonth] = useState<BirthMonth | null>(null);
+  // An under-13's PARENT's address. The child's own email is never asked for on
+  // that path: the birth date is collected first (step 0) so the identity step
+  // knows which of the two addresses to ask for.
+  const [parentEmail, setParentEmail] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   // A verified provider (Google/Firebase) ID token whose account couldn't be created
   // because the age gate is unanswered. Held across the "agegate" phase so the same
   // token can be re-exchanged with the answers — no second trip through Google.
   const [pendingProviderToken, setPendingProviderToken] = useState<string | null>(null);
+  // The birth date (as `year-month`) the SERVER refused a provider sign-up over,
+  // as an under-13's. The client reads the same date by the same rule, so the two
+  // only differ when a clock is wrong; when they do, the server's verdict is the
+  // one that will be applied to the next request too, so it wins for as long as
+  // that date stands — a changed date is judged afresh.
+  const [refusedAsChild, setRefusedAsChild] = useState<string | null>(null);
   // Whether "Continue with Google" can complete on this build and platform: a native
   // shell with the client ids this platform's side of the plugin reads. Offered
   // otherwise, the button was a tap that always failed — on the web with the plugin's
@@ -231,17 +254,28 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   const setUser = useCommunityAuth((s) => s.setUser);
   const yearNow = new Date().getFullYear();
   const birthYearOk = /^\d{4}$/.test(birthYear) && +birthYear >= 1900 && +birthYear <= yearNow;
+  const birthDateOk = birthYearOk && birthMonth !== null;
+  // Which sign-up this is, by the SAME rule the server applies to the date it is
+  // sent (community/parentConsent.ts) — or by the server's own word on this exact
+  // date, if it has given one. Decided at step 0 so step 1 asks a child for a
+  // parent's address and nobody for an email that will not be used.
+  const dateKey = `${birthYear}-${birthMonth ?? ""}`;
+  const childSignup =
+    birthDateOk &&
+    (refusedAsChild === dateKey || signupPath(Number(birthYear), birthMonth) === "child");
   // Mirror the server's format check (community/api.py _EMAIL_RE) as a UX gate only.
-  const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
+  const emailOk = looksLikeEmail(email);
+  const parentEmailOk = looksLikeEmail(parentEmail);
   // Sign-up wizard: last step index and per-step "can advance / can submit" gate.
+  // Birth date first, then identity: the date decides whose address step 1 asks for.
   const LAST_JOIN_STEP = 2;
   const passwordOk = password.length >= MIN_PASSWORD_LENGTH;
   const confirmOk = confirm === password;
   const stepValid = (s: number): boolean =>
     s === 0
-      ? role !== null && !!username.trim() && emailOk
+      ? role !== null && birthDateOk
       : s === 1
-        ? birthYearOk
+        ? !!username.trim() && (childSignup ? parentEmailOk : emailOk)
         : passwordOk && confirmOk && acceptedTerms;
 
   // The typewriter: type a line, hold, delete, advance — forever. One timer
@@ -311,6 +345,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
     username: username.trim().toLowerCase() || undefined,
     displayName: displayName.trim() || undefined,
     birthYear: birthYearOk ? Number(birthYear) : undefined,
+    birthMonth: birthMonth ?? undefined,
     acceptedTerms,
     role: role ?? undefined,
   });
@@ -336,6 +371,29 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
     setError(null);
     try {
       if (mode === "join") {
+        if (childSignup && birthMonth !== null) {
+          // An under-13 is a server-native account whatever the build's identity
+          // provider: a username, a password and a PARENT's email, never their
+          // own (Firebase allows one account per address, and the parent's is
+          // shared by their own account and every child of theirs). The session
+          // comes back at once — there is no email of theirs to confirm — and
+          // the account waits, pending, for the code the parent was emailed to
+          // be entered in Settings.
+          const r = await community.registerChild(
+            username.trim(),
+            password,
+            displayName.trim() || undefined,
+            Number(birthYear),
+            birthMonth,
+            acceptedTerms,
+            parentEmail.trim(),
+            role ?? "student",
+          );
+          signIn(r.token, r.user);
+          track("signup", { method: "password" });
+          startSetup(r.token, r.user);
+          return;
+        }
         if (FIREBASE) {
           // Firebase owns the credentials and emails a verification LINK. An
           // already-registered email resumes (firebaseSignUp signs in with the
@@ -365,6 +423,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
           Number(birthYear),
           acceptedTerms,
           role ?? "student",
+          birthMonth ?? undefined,
         );
         // A code was emailed; the account isn't usable (no session) until it's
         // entered — collect it before letting them in.
@@ -378,7 +437,10 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
         setPhase("verify");
         setBusy(false);
       } else {
-        if (FIREBASE) {
+        // On a Firebase build the one identity field is an email — except for an
+        // under-13's account, which has none and signs in by username against the
+        // server itself (the one password sign-in Firebase leaves open).
+        if (FIREBASE && identifierKind(email) === "email") {
           const res = await firebaseSignIn(email.trim(), password);
           if (!res.emailVerified) {
             // Signed in but never confirmed the address — back to the link step
@@ -408,12 +470,18 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
           }
           return;
         }
-        const res = await community.login(username.trim(), password);
+        const res = await community.login((FIREBASE ? email : username).trim(), password);
         signIn(res.token, res.user);
         track("signin", { method: "password" });
         finish();
       }
     } catch (err) {
+      // The wizard only reaches a provider sign-up with an adult's date, so this
+      // refusal means the server read the same date as a child's: take its word.
+      if (isChildProviderRefusal(err)) {
+        toParentPath((err as Error).message);
+        return;
+      }
       setError((err as Error).message);
       setBusy(false);
     }
@@ -456,6 +524,13 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
         track("signup", { method: "password" });
         startSetup(res.token, res.user);
       } catch (err) {
+        if (isChildProviderRefusal(err)) {
+          // The date in joinDetails() read as an adult's here and a child's on
+          // the server: the verified address is theirs, so no account is made
+          // from it — the username sign-up with a parent's email is the way in.
+          toParentPath((err as Error).message);
+          return;
+        }
         if (!needsAgeGate(err)) throw err;
         // joinDetails() carries the wizard's answers, but a sign-up resumed in a
         // fresh launch has none — ask rather than 400 on a screen with nothing
@@ -517,7 +592,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
   // identity — so a returning user effectively sends nothing extra.
   const exchangeProviderToken = async (
     token: string,
-    gate?: { birthYear: number; acceptedTerms: boolean },
+    gate?: { birthYear: number; birthMonth?: number; acceptedTerms: boolean },
   ) =>
     FIREBASE
       ? await community.loginWithFirebase(token, {
@@ -565,21 +640,55 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
     }
   };
 
+  // An under-13 has answered the age screen — or the server has just said so. The
+  // held provider identity is an email of the child's, which the parent path never
+  // collects and the server makes no account from, so it is let go of rather than
+  // retried, and the sign-up wizard resumes at its identity step, which asks a
+  // child for a username and a PARENT's email. The date they typed stays in state,
+  // so the wizard already knows which sign-up this is; the server's refusal, when
+  // it is what brought them here, is shown as the reason.
+  const toParentPath = (serverDetail: string | null) => {
+    if (serverDetail !== null) setRefusedAsChild(dateKey);
+    setPendingProviderToken(null);
+    // Dropping the token is not enough on a Firebase build: the one-tap already
+    // created a Firebase user carrying the child's address, and it is deleted
+    // (or at least signed out) rather than left in the project. Not awaited —
+    // the child is moved on regardless, and the helper never throws.
+    if (FIREBASE) void firebaseDiscardIdentity();
+    setMode("join");
+    setStep(1);
+    setError(serverDetail);
+    setPhase("account");
+    setBusy(false);
+  };
+
   // The age screen shown after a provider sign-up was refused for want of one.
-  // Retries the very same (already-verified) provider token, now with the answers.
+  // Retries the very same (already-verified) provider token, now with the answers
+  // — for an adult. A child's answer never sends the token (toParentPath above):
+  // the decision is made here, by the server's rule, so its refusal is the
+  // exception (a clock that disagrees) and is routed the same way when it comes.
   const submitAgeGate = async (e: FormEvent) => {
     e.preventDefault();
-    if (!pendingProviderToken || !birthYearOk || !acceptedTerms) return;
+    if (!pendingProviderToken || !birthDateOk || !acceptedTerms) return;
+    if (providerAgeGateRoute(Number(birthYear), birthMonth) === "parent-path") {
+      toParentPath(null);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       afterProviderAuth(
         await exchangeProviderToken(pendingProviderToken, {
           birthYear: Number(birthYear),
+          birthMonth: birthMonth ?? undefined,
           acceptedTerms,
         }),
       );
     } catch (err) {
+      if (isChildProviderRefusal(err)) {
+        toParentPath((err as Error).message);
+        return;
+      }
       // The held provider token can expire (Google/Firebase ID tokens last ~1h),
       // so a user who lingered on this screen fails here with no way forward but
       // the token is dead. Don't strand them on a screen whose one button replays
@@ -721,8 +830,28 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                   </p>
                 </div>
               )}
-              {/* Step 0 (join) / login: identity. */}
-              {((mode === "join" && step === 0) || (mode === "login" && !FIREBASE)) && (
+              {/* Step 0 (join): the birth date, before any address is asked for —
+                  it decides whether step 1 wants the player's email or a parent's. */}
+              {mode === "join" && step === 0 && (
+                <>
+                  <label>
+                    Birth year <span className="hint-inline">(required)</span>
+                    <input
+                      type="number"
+                      name="birth-year"
+                      inputMode="numeric"
+                      value={birthYear}
+                      onChange={(e) => setBirthYear(e.target.value)}
+                      placeholder="e.g. 2010"
+                      min={1900}
+                      max={yearNow}
+                    />
+                  </label>
+                  <BirthMonthSelect value={birthMonth} onChange={setBirthMonth} disabled={busy} />
+                </>
+              )}
+              {/* Step 1 (join) / login: identity. */}
+              {((mode === "join" && step === 1) || (mode === "login" && !FIREBASE)) && (
                 <label>
                   Username <span className="hint-inline">(what other players will see)</span>
                   <input
@@ -739,9 +868,34 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                   />
                 </label>
               )}
-              {((mode === "join" && step === 0) || (mode === "login" && FIREBASE)) && (
+              {mode === "join" && step === 1 && childSignup && (
+                <>
+                  <label>
+                    Parent's email{" "}
+                    <span className="hint-inline">(we'll send them a code to give their OK)</span>
+                    <input
+                      type="email"
+                      name="parent-email"
+                      id="welcome-parent-email"
+                      value={parentEmail}
+                      onChange={(e) => setParentEmail(e.target.value)}
+                      placeholder="parent@example.com"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      autoComplete="off"
+                      inputMode="email"
+                      required
+                    />
+                  </label>
+                  <p className="hint-inline">
+                    Because you're under 13, a parent or guardian gets an email to approve the
+                    account. We don't ask for your own email.
+                  </p>
+                </>
+              )}
+              {((mode === "join" && step === 1 && !childSignup) || (mode === "login" && FIREBASE)) && (
                 <label>
-                  Email{" "}
+                  {mode === "login" ? "Email or username" : "Email"}{" "}
                   <span className="hint-inline">
                     {mode === "join"
                       ? FIREBASE
@@ -750,7 +904,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                       : "(the one you signed up with)"}
                   </span>
                   <input
-                    type="email"
+                    type={mode === "login" ? "text" : "email"}
                     name="email"
                     id="welcome-email"
                     value={email}
@@ -758,7 +912,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                     placeholder="you@example.com"
                     autoCapitalize="none"
                     autoCorrect="off"
-                    autoComplete="email"
+                    autoComplete={mode === "login" ? "username" : "email"}
                     inputMode="email"
                     required
                   />
@@ -777,22 +931,6 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                     placeholder="Anna K"
                     autoComplete="name"
                     maxLength={40}
-                    autoFocus
-                  />
-                </label>
-              )}
-              {mode === "join" && step === 1 && (
-                <label>
-                  Birth year <span className="hint-inline">(required)</span>
-                  <input
-                    type="number"
-                    name="birth-year"
-                    inputMode="numeric"
-                    value={birthYear}
-                    onChange={(e) => setBirthYear(e.target.value)}
-                    placeholder="e.g. 2010"
-                    min={1900}
-                    max={yearNow}
                   />
                 </label>
               )}
@@ -889,7 +1027,11 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                 className="primary welcome-cta"
                 disabled={
                   busy ||
-                  (mode === "join" ? !stepValid(step) : FIREBASE ? !emailOk : !username)
+                  (mode === "join"
+                    ? !stepValid(step)
+                    : FIREBASE
+                      ? !(emailOk || (identifierKind(email) === "username" && !!email.trim()))
+                      : !username)
                 }
               >
                 <span>
@@ -905,8 +1047,11 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
             </form>
 
             {/* Google + "or" only where it belongs — login, or the first sign-up step — and
-                only where the flow can complete (googleAvailable, above). */}
-            {googleAvailable && (mode === "login" || step === 0) && (
+                only where the flow can complete (googleAvailable, above). Not for an
+                under-13: a Google identity is an email of the child's, which their
+                sign-up never collects and the server makes no account from, so once
+                the date on this step says child the button would only lead to a refusal. */}
+            {googleAvailable && (mode === "login" || (step === 0 && !childSignup)) && (
               <>
                 <div
                   className="welcome-or reveal"
@@ -1000,6 +1145,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                   autoFocus
                 />
               </label>
+              <BirthMonthSelect value={birthMonth} onChange={setBirthMonth} disabled={busy} />
               <label
                 className="hint"
                 style={{ display: "flex", alignItems: "flex-start", gap: 8, lineHeight: 1.35 }}
@@ -1019,7 +1165,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
               <button
                 type="submit"
                 className="primary welcome-cta"
-                disabled={busy || !birthYearOk || !acceptedTerms}
+                disabled={busy || !birthDateOk || !acceptedTerms}
               >
                 <span>{busy ? "One moment…" : "Continue →"}</span>
               </button>

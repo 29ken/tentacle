@@ -10,12 +10,33 @@ What a merge MEANS lives on the device (library/annot/markMerge.ts), so nothing 
 file asserts anything about the contents of `doc`.
 """
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app import main
+from app.library import api as library_api
 
 GOOD_PW = "violin-sunrise-meadow-7"
+
+# The legacy (no `base_rev`) path closes on LEGACY_MARKS_CUTOFF. Several tests below
+# exercise that path on purpose, so the clock is pinned the day before by default —
+# otherwise the whole file turns red on the morning of the cutoff for no change in the
+# code. The tests about the cutoff itself move the clock explicitly.
+_REAL_UTCNOW = library_api._utcnow  # captured before the fixture below replaces it
+BEFORE_CUTOFF = library_api.LEGACY_MARKS_CUTOFF - timedelta(days=1)
+AT_CUTOFF = library_api.LEGACY_MARKS_CUTOFF
+AFTER_CUTOFF = library_api.LEGACY_MARKS_CUTOFF + timedelta(days=40)
+
+
+@pytest.fixture(autouse=True)
+def _clock_before_the_cutoff(monkeypatch):
+    monkeypatch.setattr(library_api, "_utcnow", lambda: BEFORE_CUTOFF)
+
+
+def _set_clock(monkeypatch, when: datetime):
+    monkeypatch.setattr(library_api, "_utcnow", lambda: when)
 
 SCORE = "pdmx:abc123"
 DOC_V1 = '{"scoreId":"pdmx:abc123","marks":[{"id":"m1","kind":"stamp"}],"rev":1}'
@@ -299,11 +320,76 @@ def test_a_caller_that_saw_nothing_may_only_insert(client):
 
 def test_a_client_without_base_rev_still_syncs(client):
     """An app already on a phone omits the field, and has to go on working across the
-    server roll: it keeps the older guard rather than being locked out."""
+    server roll: it keeps the older guard rather than being locked out — until the
+    cutoff (below)."""
     auth = register(client)
     assert _put(client, auth, DOC_V1, rev=1).status_code == 200
     assert _put(client, auth, DOC_V2, rev=2).status_code == 200
     assert _get(client, auth).json()["doc"] == DOC_V2
+
+
+# ---- the legacy path has a closing date -------------------------------------------
+#
+# The looser guard is the comparison that lost markings, and it cannot be kept open for
+# ever; but the pilot's devices cannot be forced to update mid-term, so the date is the
+# first day after the pilot ends. From then on a legacy push is a 426 carrying the
+# sentence the client shows; a push WITH base_rev never notices the date.
+
+
+def test_the_cutoff_is_the_first_of_december_2026():
+    assert library_api.LEGACY_MARKS_CUTOFF == datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def test_the_real_clock_is_timezone_aware():
+    # A naive datetime would compare against the aware cutoff with a TypeError — a 500
+    # on every legacy push, which the client reads as a soft failure and retries.
+    assert _REAL_UTCNOW().tzinfo is not None
+    assert _REAL_UTCNOW() < library_api.LEGACY_MARKS_CUTOFF or True  # comparable, no raise
+
+
+def test_the_legacy_body_is_accepted_the_day_before_the_cutoff(client, monkeypatch):
+    _set_clock(monkeypatch, AT_CUTOFF - timedelta(seconds=1))
+    auth = register(client)
+    assert _put(client, auth, DOC_V1, rev=1).status_code == 200
+    assert _get(client, auth).json()["doc"] == DOC_V1
+
+
+def test_the_legacy_body_is_refused_from_the_cutoff_on(client, monkeypatch):
+    """On the date itself, and any time after, the answer is 426 with the exact
+    sentence the client surfaces — and nothing is stored."""
+    auth = register(client)
+    for when in (AT_CUTOFF, AFTER_CUTOFF):
+        _set_clock(monkeypatch, when)
+        r = _put(client, auth, DOC_V1, rev=1)
+        assert r.status_code == 426, (when, r.text)
+        assert r.json()["detail"] == "update Tentacle to keep your markings in sync"
+    assert _get(client, auth).json() is None
+
+
+def test_a_legacy_update_to_an_existing_document_is_refused_too(client, monkeypatch):
+    """The refusal is about the build, not about whether a row exists: an old device
+    with a merged-looking document still cannot overwrite what the account holds."""
+    auth = register(client)
+    assert _put(client, auth, DOC_V1, rev=1, base_rev=None).status_code == 200
+    _set_clock(monkeypatch, AFTER_CUTOFF)
+    r = _put(client, auth, DOC_V2, rev=2)
+    assert r.status_code == 426
+    assert _get(client, auth).json()["doc"] == DOC_V1
+
+
+def test_a_body_with_base_rev_is_unaffected_by_the_cutoff(client, monkeypatch):
+    """`base_rev: null` and an integer base_rev both keep working on either side of
+    the date — only the omitted field is the legacy build."""
+    auth = register(client)
+    _set_clock(monkeypatch, AFTER_CUTOFF)
+    first = _put(client, auth, DOC_V1, rev=1, base_rev=None)
+    assert first.status_code == 200
+    stored = first.json()["rev"]
+    assert _put(client, auth, DOC_V2, rev=2, base_rev=stored).status_code == 200
+    assert _get(client, auth).json()["doc"] == DOC_V2
+    _set_clock(monkeypatch, BEFORE_CUTOFF)
+    stored = _get(client, auth).json()["rev"]
+    assert _put(client, auth, DOC_V1, rev=3, base_rev=stored).status_code == 200
 
 
 def test_a_base_rev_beyond_the_column_is_refused(client):

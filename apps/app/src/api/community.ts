@@ -70,6 +70,12 @@ export interface Profile extends CommunityUser {
    *  the server would refuse the one and leave them off the other. Absent on an
    *  older server → read as granted. */
   consent_status?: "granted" | "pending" | "none";
+  /** Where an under-13's parent-consent code went — PRIVATE, own profile only, and
+   *  MASKED (`m**@example.com`): the owner is the child, and a classroom is full
+   *  of shoulders. `null` on a pending account that never gave one (a provider
+   *  sign-up), which is the cue for Settings to ask for an address. Absent on an
+   *  older server. */
+  parent_email?: string | null;
 }
 
 /** Everything the inbox knows how to render. The server stores the FACTS, not a
@@ -766,6 +772,14 @@ export interface RegisterResponse {
   dev_code?: string;
 }
 
+/** registerChild() signs the child in at once — there is no email of theirs to
+ *  confirm — and the account waits, `pending`, for the code the PARENT was
+ *  emailed to be entered in Settings. `dev_code` as on RegisterResponse. */
+export interface ChildRegisterResponse extends AuthResponse {
+  parent_consent_required: true;
+  dev_code?: string;
+}
+
 /** The one path that ANSWERS the age gate — never intercepted, or a 403 on the
  *  answer itself would ask again forever. */
 const AGE_GATE_PATH = "/community/me/age-gate";
@@ -961,8 +975,15 @@ export async function fetchWithDeadline(
 
 /** What the server wants before it will accept this account's data.
  *  `age_unknown`               — nobody ever asked this account's age; ask and retry.
- *  `parental_consent_required` — under-13, waiting on verifiable parental consent. */
-export type ConsentRequirement = "age_unknown" | "parental_consent_required";
+ *  `parental_consent_required` — under-13, waiting on verifiable parental consent.
+ *  `parent_signup_required`    — a provider sign-up answered under-13: no account
+ *                                is made from a provider identity (it is an email of
+ *                                the child's); sign up with a username and a parent's
+ *                                email instead. Sent on the 400 only. */
+export type ConsentRequirement =
+  | "age_unknown"
+  | "parental_consent_required"
+  | "parent_signup_required";
 
 /** An Error that keeps the bits of the response callers need to branch on.
  *  Still a plain Error to anyone who only reads `.message`, so existing
@@ -984,7 +1005,9 @@ export class ApiError extends Error {
     this.status = res.status;
     const h = res.headers.get("X-Consent-Required");
     this.consentRequired =
-      h === "age_unknown" || h === "parental_consent_required" ? h : null;
+      h === "age_unknown" || h === "parental_consent_required" || h === "parent_signup_required"
+        ? h
+        : null;
     this.fromApi = /\bjson\b/i.test(res.headers.get("Content-Type") ?? "");
   }
 }
@@ -995,6 +1018,17 @@ export class ApiError extends Error {
  *  answers both the same way: ask for a birth year, then retry. */
 export function needsAgeGate(err: unknown): boolean {
   return err instanceof ApiError && err.consentRequired === "age_unknown";
+}
+
+/** True when a provider sign-up was refused because its age answer was under-13.
+ *  The held Google/Firebase identity is an email of the child's, which the parent
+ *  path never collects, so the server makes no account from it — and the client
+ *  must not retry the token: the way forward is the username sign-up, which asks
+ *  for a parent's email (community/parentConsent.ts providerAgeGateRoute decides
+ *  the same thing before the token goes out; this is for when the server answers
+ *  first, e.g. an old build that still sent the token). */
+export function isChildProviderRefusal(err: unknown): boolean {
+  return err instanceof ApiError && err.consentRequired === "parent_signup_required";
 }
 
 export const community = {
@@ -1009,6 +1043,10 @@ export const community = {
     // the sign-up form always passes it, and the server defaults a missing value to
     // 'student' anyway.
     role: ClassRole = "student",
+    // 1–12. The sign-up form always passes it; the server judges a missing month
+    // on the year alone, which is the December-born 12-year-old the month exists
+    // to catch — so a caller that can ask for it must.
+    birthMonth?: number,
   ): Promise<RegisterResponse> {
     return request<RegisterResponse>("/community/register", null, {
       method: "POST",
@@ -1018,10 +1056,70 @@ export const community = {
         password,
         display_name: displayName || null,
         birth_year: birthYear,
+        birth_month: birthMonth ?? null,
         accepted_terms: acceptedTerms,
         role,
       },
     });
+  },
+
+  /** An under-13's sign-up: a username, a password and a PARENT's email — never
+   *  the child's own. Server-native even when Firebase owns every other
+   *  credential (Firebase allows one account per address, and the parent's is
+   *  shared by their own account and every child of theirs). The server judges
+   *  the path on the birth date, so the caller must have decided "child" by the
+   *  same rule (community/parentConsent.ts signupPath) or the server answers 400. */
+  registerChild(
+    username: string,
+    password: string,
+    displayName: string | undefined,
+    birthYear: number,
+    birthMonth: number,
+    acceptedTerms: boolean,
+    parentEmail: string,
+    role: ClassRole = "student",
+  ): Promise<ChildRegisterResponse> {
+    return request<ChildRegisterResponse>("/community/register", null, {
+      method: "POST",
+      body: {
+        username,
+        password,
+        display_name: displayName || null,
+        birth_year: birthYear,
+        birth_month: birthMonth,
+        accepted_terms: acceptedTerms,
+        parent_email: parentEmail,
+        role,
+      },
+    });
+  },
+
+  /** Ask the server to (re)send the parent's consent code for the signed-in
+   *  pending account. `parentEmail` is required when none is on file, optional
+   *  to re-send to the stored one, or given to replace it. Answers the masked
+   *  address it went to. */
+  requestParentConsent(
+    token: string,
+    parentEmail?: string,
+  ): Promise<{ ok: boolean; parent_email: string; dev_code?: string }> {
+    return request<{ ok: boolean; parent_email: string; dev_code?: string }>(
+      "/community/consent/parent/request",
+      token,
+      { method: "POST", body: { parent_email: parentEmail ?? null } },
+    );
+  },
+
+  /** Enter the code the parent was emailed. On the right code the account's
+   *  consent_status becomes "granted"; the caller refreshes the profile. */
+  submitParentConsent(
+    token: string,
+    code: string,
+  ): Promise<{ consent_status: string; changed: boolean }> {
+    return request<{ consent_status: string; changed: boolean }>(
+      "/community/consent/parent",
+      token,
+      { method: "POST", body: { code } },
+    );
   },
 
   /** Confirm a just-registered account with the emailed code; returns the first
@@ -1057,13 +1155,14 @@ export const community = {
    *  passes nothing and is never re-asked. */
   loginWithGoogle(
     idToken: string,
-    gate?: { birthYear?: number; acceptedTerms?: boolean },
+    gate?: { birthYear?: number; birthMonth?: number; acceptedTerms?: boolean },
   ): Promise<AuthResponse> {
     return request<AuthResponse>("/community/oauth/google", null, {
       method: "POST",
       body: {
         id_token: idToken,
         birth_year: gate?.birthYear ?? null,
+        birth_month: gate?.birthMonth ?? null,
         accepted_terms: gate?.acceptedTerms ?? false,
       },
     });
@@ -1076,12 +1175,20 @@ export const community = {
     token: string,
     birthYear: number,
     acceptedTerms: boolean,
+    birthMonth?: number,
   ): Promise<{ consent_status: string; changed: boolean }> {
     return request<{ consent_status: string; changed: boolean }>(
       // The constant the interceptor exempts — same string, so they can't drift.
       AGE_GATE_PATH,
       token,
-      { method: "POST", body: { birth_year: birthYear, accepted_terms: acceptedTerms } },
+      {
+        method: "POST",
+        body: {
+          birth_year: birthYear,
+          birth_month: birthMonth ?? null,
+          accepted_terms: acceptedTerms,
+        },
+      },
     );
   },
 
@@ -1096,6 +1203,7 @@ export const community = {
       username?: string;
       displayName?: string;
       birthYear?: number;
+      birthMonth?: number;
       acceptedTerms?: boolean;
       /** Student vs teacher, for a brand-new account (ignored when the identity
        *  already has one). */
@@ -1109,6 +1217,7 @@ export const community = {
         username: opts?.username || null,
         display_name: opts?.displayName || null,
         birth_year: opts?.birthYear ?? null,
+        birth_month: opts?.birthMonth ?? null,
         accepted_terms: opts?.acceptedTerms ?? false,
         role: opts?.role ?? null,
       },
@@ -1534,6 +1643,17 @@ export const community = {
       token,
       { method: "POST", body: { role } },
     );
+  },
+
+  /** Hand the class to one of its co-teachers; the caller stays in it as a
+   *  teacher. Owner only. The server refuses (409, with a reason) a target
+   *  whose account is not a consented teacher's — the roster does not carry
+   *  that, so the caller shows the detail rather than pre-empting it. */
+  transferOwnership(token: string, id: number, username: string): Promise<ClassroomDetail> {
+    return request<ClassroomDetail>(`/community/classrooms/${id}/owner`, token, {
+      method: "POST",
+      body: { username },
+    });
   },
 
   /** The private feedback thread on one student's work. A teacher names the
@@ -2084,15 +2204,19 @@ export const community = {
   },
 
   /** Claim this device's APNs token for the signed-in account. `push_configured`
-   *  reports whether the server can actually deliver yet (APNs credentials set). */
+   *  reports whether the server can actually deliver yet (APNs credentials set).
+   *  `locale` is the app's UI language: lock-screen pushes are composed on the
+   *  server, in the language the device registered with (English when omitted),
+   *  and every foreground re-registers, so a language change reaches it. */
   registerPushToken(
     token: string,
     deviceToken: string,
     platform = "ios",
+    locale?: string,
   ): Promise<{ ok: boolean; push_configured: boolean }> {
     return request<{ ok: boolean; push_configured: boolean }>("/community/push/register", token, {
       method: "POST",
-      body: { token: deviceToken, platform },
+      body: { token: deviceToken, platform, locale: locale ?? null },
     });
   },
 

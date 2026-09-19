@@ -44,6 +44,7 @@ import {
   scoreIdOfFile,
   scoreIdsOf,
 } from "./markScope.ts";
+import { keptScanIdsFor } from "../keptScans.ts";
 import { forgetPending, movePending, pendingFor } from "./markPending.ts";
 import { createMarkSync } from "./markSync.ts";
 import { emptyDoc, type Mark, type MarkDoc } from "./types.ts";
@@ -777,8 +778,19 @@ function adoptMarks(from: string | null, to: string | null): void {
 }
 
 /**
+ * What a purge of `owner`'s marks must leave: the documents the account has never
+ * acknowledged (markPending) and the markings of every scan the account never took
+ * (library/keptScans) — the scan's bytes are being kept for that account, and a scan
+ * that came back with its fingerings gone was not kept in any sense the player would
+ * recognise. Both sets are addressed to `owner`, so nobody else can read what stays.
+ */
+function keptMarksFor(owner: string | null): Set<string> {
+  return new Set([...pendingFor(owner), ...keptScanIdsFor(owner)]);
+}
+
+/**
  * Both tiers: everything `owner` holds is erased — except what the account has never
- * acknowledged.
+ * acknowledged, and the marks of the scans it never took.
  *
  * The sign-out purge exists so a shared device leaves nothing for the next person, and it
  * is safe only because the account holds a copy. For a document that never reached the
@@ -787,22 +799,32 @@ function adoptMarks(from: string | null, to: string | null): void {
  * pushes itself up on the next open once there is a network again (markSync).
  */
 function purgeMarks(owner: string | null): void {
-  const keep = new Set(pendingFor(owner));
+  const keep = keptMarksFor(owner);
   const store = liveKeyStore();
   if (store) purgeMarkKeys(store, owner, keep);
   void purgeMarkFiles(owner, keep);
 }
 
 /**
- * Every owner's mark FILES, minus the unsynced ones — the file half of purgeLibrary's
- * sign-out sweep, which used to `rmdir` the whole tree (its localStorage half is a key
- * filter over there). Exported for that one caller.
+ * Every owner's mark FILES, minus the unsynced ones and the ones `alsoKeep` names — the
+ * file half of purgeLibrary's sign-out sweep, which used to `rmdir` the whole tree (its
+ * localStorage half is a key filter over there). `alsoKeep` is the purge's answer for
+ * the scans set aside per account (library/keptScans), passed in rather than read here
+ * so both halves of that sweep spare exactly the same documents. Exported for that one
+ * caller.
  */
-export async function purgeAllMarkFiles(): Promise<void> {
+export async function purgeAllMarkFiles(
+  alsoKeep: (owner: string | null, scoreId: string) => boolean = () => false,
+): Promise<void> {
   if (!native) return;
-  await purgeMarkFiles(null, new Set(pendingFor(null)));
+  const keepFor = async (owner: string | null): Promise<Set<string>> => {
+    const keep = new Set(pendingFor(owner));
+    for (const scoreId of await listMarkFiles(owner)) if (alsoKeep(owner, scoreId)) keep.add(scoreId);
+    return keep;
+  };
+  await purgeMarkFiles(null, await keepFor(null));
   for (const owner of await listMarkOwners()) {
-    await purgeMarkFiles(owner, new Set(pendingFor(owner)));
+    await purgeMarkFiles(owner, await keepFor(owner));
   }
 }
 

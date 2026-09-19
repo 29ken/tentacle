@@ -265,6 +265,11 @@ def _iso_timestamp(value: str | None) -> str | None:
 # moments, and a streak folded on either would be a guess.
 _LOCAL_DAY_SLACK_DAYS = 1
 
+# What an IANA zone name looks like: "Asia/Tokyo", "America/Argentina/Buenos_Aires",
+# "Etc/GMT+9", "UTC". Segments of word characters, "+", "-" and ".", joined by
+# "/". Anything else is not a zone the device could have read the day in.
+_TZ_NAME = r"^[A-Za-z0-9_+.\-]+(/[A-Za-z0-9_+.\-]+)*$"
+
 
 class SessionIn(BaseModel):
     started_at: str | None = None                 # ISO-8601 UTC; default = now
@@ -275,6 +280,15 @@ class SessionIn(BaseModel):
     # this is the day the student would name. Optional so an older client's post
     # still lands — the fold then falls back to the stamp's day, as it always did.
     local_day: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    # The IANA zone the device read that day in ("Asia/Tokyo"). Recorded, not
+    # resolved: the fold counts the day it was sent, and the zone is what lets a
+    # later reader say which clock a streak was counted on, or re-bucket rows
+    # written before clients sent days. So the check is only that it is shaped
+    # like a zone name — the server's tzdata may not know a zone the device
+    # does, and refusing the session over its label would drop the take with
+    # it. Bounded, because it is folded verbatim into the one stats row every
+    # model read parses.
+    tz: str | None = Field(default=None, max_length=64, pattern=_TZ_NAME)
 
     duration_minutes: float | None = Field(default=None, ge=0, le=24 * 60)
     # A short tag the app fixes (practice | karaoke | scales | studio | tuner). It
@@ -626,6 +640,7 @@ def post_session(
         ended_at=body.ended_at,
         duration_minutes=body.duration_minutes,
         local_day=body.local_day,
+        tz=body.tz,
         source=body.source,
         piece=body.piece,
         metadata=body.metadata,

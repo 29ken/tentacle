@@ -131,6 +131,83 @@ it can actually decide:
       **Verify:** a real lesson still transcribes; if EVERY lesson fails with "stored the
       upload somewhere unexpected", the provider moved uploads — add its host to
       `PROVIDER_HOSTS`. Logs: `grep "landed off the provider"` should be empty.
+- [ ] **Sessions carry the device's zone; the stats say which clock the streak is on — IMAGE (branch `student-model`).** `POST /student/sessions` takes an optional IANA `tz` beside `local_day` (session `schema_version` 1 → 2; the reader takes both shapes, old rows keep folding on UTC days), the fold records the newest zone on the stats row, and `GET /student/model` `stats` gains `streak_tz`. No migration. **Verify:** `curl -s -X POST $API/v1/student/sessions -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"tz":"not a zone","duration_minutes":1}'` → 422 naming `tz` (was 201, the field ignored; nothing is written), and after the app has posted one session from a device, `curl -s $API/v1/student/model -H "Authorization: Bearer $TOKEN" | jq .stats.streak_tz` → that device's zone, e.g. `"Asia/Seoul"` (was absent).
+- [ ] **A re-created provider identity on a bound email RE-BINDS the account — IMAGE
+      (branch `community`; replaces a plain 409 refusal that was merged for this
+      collision and taken out again before it shipped — its entry is gone from here).**
+      `/oauth/firebase` and `/oauth/google` used to INSERT a second verified row for an
+      email already bound to an OLD firebase_uid / google_sub and trip
+      `idx_users_verified_email` on every attempt; the row is now re-bound to the new
+      provider id, its sessions are deleted, and one `auth.rebind user_id=… provider=…`
+      line is logged. No stack, no migration. **Verify:** sign in with a fresh Firebase
+      uid for an email that already has a Firebase account → `200` with the ORIGINAL
+      username, and the previous device's token answers `401` on `GET /community/me`.
+- [ ] **Under-13 sign-up takes a PARENT's email — MIGRATION `0019_parent_consent.sql` +
+      IMAGE (branch `community`).** `users.parent_email` / `users.parent_consented_at` and
+      a `parent_consents` code table. `/register` with an under-13 birth date and
+      `parent_email` creates a `pending` row with NO child email, always `role='student'`
+      (a `role` in the body is ignored), and a session, and emails the parent a code
+      through the existing SMTP relay (no new env var);
+      `POST /community/consent/parent {code}` grants, `POST /community/consent/parent/request
+      {parent_email?}` (re)sends. This is the one password sign-up/sign-in that stays open
+      with Firebase configured; `/login` now answers `401` (not `403`) to a wrong password
+      for any username, and a legacy account's correct password still gets the `403`
+      without spending a brake slot. Run `migrate up` before the image. **Verify:**
+      `python -m app.migrate status` lists `0019_parent_consent` as `[x]`; a `/register`
+      with `"birth_year": <this year − 9>, "parent_email": "…"` answers `200` with
+      `parent_consent_required: true` and `user.email: null`.
+- [ ] **An under-13 cannot sign up through a provider — IMAGE (branch `community`;
+      rides on the parent-path entry above).** `/oauth/google` and `/oauth/firebase`
+      used to provision a `pending` row carrying the child's own provider email; a NEW
+      account whose age gate answers under-13 is now refused with
+      `400 "under-13s sign up with a username, a password and a parent's email — go back
+      and choose that"` and `X-Consent-Required: parent_signup_required`, and nothing is
+      inserted. A returning under-13 (row found by provider id or verified email) signs
+      in as before. No stack, no migration. **Verify:** a fresh Google/Firebase token with
+      `"birth_year": <this year − 9>, "accepted_terms": true` answers `400` with that
+      header, and `SELECT 1 FROM users WHERE email = <that address>` finds nothing.
+- [ ] **Pushes in the device's language — MIGRATION `0020_device_tokens_locale.sql` +
+      IMAGE (branch `community`).** `device_tokens.locale TEXT NULL`; `POST /push/register`
+      takes an optional `locale` (BCP-47, reduced to one of the nine the app ships, else
+      `en`) and every lock-screen push is rendered per device from
+      `app/community/push_i18n.py`. Rows without a locale — every device until it
+      re-registers — read English as before. Run `migrate up` before the image.
+      **Verify:** `python -m app.migrate status` lists `0020_device_tokens_locale` as
+      `[x]`; register with `{"token": …, "locale": "ko-KR"}` and
+      `SELECT locale FROM device_tokens WHERE token = …` reads `ko`.
+- [ ] **Birth month on the age gate — MIGRATION `0018_users_birth_month.sql` + IMAGE
+      (branch `community`).** `users.birth_month SMALLINT NULL`; `/register`, both
+      `/oauth/*` bodies and `/me/age-gate` accept `birth_month` (1–12) and the 13 and 18
+      checks subtract a year until the birth month has passed (the birth month itself
+      counts as not reached). A client that sends no month keeps the year-only rule.
+      Run `migrate up` before the image. **Verify:** `python -m app.migrate status` lists
+      `0018_users_birth_month` as `[x]`; a `/register` with `"birth_month": 13` answers
+      `422`.
+- [ ] **Class ownership transfer — IMAGE (branch `community`).** New
+      `POST /community/classrooms/{id}/owner {username}`: the owner hands the class to
+      an active co-teacher whose account is a consented teacher's and stays in it as a
+      teacher; the account-deletion 409 now names the control (People tab → Transfer
+      ownership). No stack, no migration. **Verify:** as an owner with a promoted
+      co-teacher, the POST answers `200` with `owner.username` = the co-teacher; then
+      `DELETE /community/me` as the old owner answers `200` (was `409`).
+- [ ] **Co-teacher promotion needs a consented teacher account — IMAGE (branch
+      `community`).** `POST /classrooms/{id}/members/{u}/role` with `teacher` now answers
+      `409 "only a teacher account with consent can be made a co-teacher"` unless the
+      target's ACCOUNT is `role='teacher'` with `consent_status='granted'`; demotion is
+      untouched. No stack, no migration. **Verify:** as an owner, promote an approved
+      student-account member → `409`; promote an approved teacher-account member → `200`.
+- [ ] **Practice backup takes the school-consent gate — IMAGE (branch `community`).**
+      `PUT /community/me/state` sat behind the parent-only gate while practice-minutes,
+      the student model and the library had moved to the school gate, so every
+      school-consented under-13's sign-out flush failed silently. No stack, no migration.
+      **Verify:** as a `pending` student a teacher has approved into a class,
+      `PUT /community/me/state` with `{"data":{}}` answers `200` (was `403`).
+- [ ] **Legacy marks pushes (no `base_rev`) close on 2026-12-01 — IMAGE (branch
+      `library`).** `PUT /library/marks/doc` without `base_rev` is accepted until
+      `LEGACY_MARKS_CUTOFF` (UTC midnight, 1 Dec 2026) and answers `426` with
+      "update Tentacle to keep your markings in sync" from then on; a body with
+      `base_rev` is unaffected. No stack, no migration. **Verify:** before the date, a
+      legacy PUT is `200`; on/after it, `426` with that `detail`.
 - [ ] **A re-created provider identity on a bound email is a 409, not a 500 — IMAGE
       (branch `community`).** `/oauth/firebase` and `/oauth/google` used to INSERT a
       second verified row for an email already bound to an OLD firebase_uid / google_sub

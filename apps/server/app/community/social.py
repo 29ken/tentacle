@@ -6,7 +6,7 @@ import os
 from fastapi import APIRouter
 
 from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechanical split)
-from . import notifications
+from . import notifications, push_i18n
 
 router = APIRouter()
 
@@ -115,7 +115,7 @@ def follow(
             # No ref: a follow opens the actor's profile, which the client already
             # has off `actor`. Keeping it empty also keeps the dedup key stable
             # across a username change.
-            push_text=("New follower", f"{who} started following you"),
+            alert=push_i18n.Message("follow", {"who": who}),
         )
     return _profile(conn, target, user)
 
@@ -262,7 +262,7 @@ def create_report(
         actor_id=author_id,
         ref=f"post:{body.target_id}" if body.target_type == "post" else "",
         meta={"target": body.target_type, "reason": body.reason.strip()},
-        push_text=("Something was reported", "A student in your class was reported."),
+        alert=push_i18n.Message("report"),
     )
     return {"ok": True}
 

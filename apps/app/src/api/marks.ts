@@ -40,6 +40,31 @@ export interface RemoteMarkIndexRow {
   updated_at: string;
 }
 
+/**
+ * Thrown when the server no longer accepts a push from THIS BUILD.
+ *
+ * The compatibility path for a push without `base_rev` closed on a date (the server's
+ * `LEGACY_MARKS_CUTOFF`), and from then on it answers 426 with the sentence the player
+ * should read. That is not a soft failure: retrying it achieves nothing until the app is
+ * updated, and returning `false` would leave the device pushing the same document on
+ * every edit and every flush, for ever, with only the unsynced badge to say so. So it is
+ * an error the sync lane handles once — see library/annot/markUpgrade.ts.
+ */
+export class MarksUpgradeRequired extends Error {
+  constructor(readonly detail: string) {
+    super(detail);
+    this.name = "MarksUpgradeRequired";
+  }
+}
+
+/**
+ * What the server says on a 426, and the client's copy of it. The client-side text is a
+ * fallback for a 426 whose body did not parse — kept letter-for-letter equal to the
+ * server's, because the dictionaries are keyed on this exact English sentence and a
+ * different wording would show in English in every other language.
+ */
+export const MARKS_UPGRADE_DETAIL = "update Tentacle to keep your markings in sync";
+
 /** Thrown when the server holds a newer document than the one we tried to write. Carries
  *  it, so the caller can merge and retry instead of making a second round trip for it. */
 export class MarksConflict extends Error {
@@ -83,7 +108,8 @@ export async function fetchMarks(scoreId: string): Promise<RemoteMarkDoc | null>
  * offline, no library DB), and THROWS `MarksConflict` for the one failure with a remedy —
  * the caller merges the returned document and pushes again. Distinguishing them matters:
  * retrying a soft failure achieves nothing, while not retrying a conflict loses a
- * device's work.
+ * device's work. The other throw is `MarksUpgradeRequired`: the server has stopped taking
+ * pushes from this build, and the lane must stop sending rather than retry.
  *
  * THE REVISION COMES BACK FROM THE SERVER, and it is not necessarily `rev`. The server
  * moves its stored revision past whatever a write replaced, so two devices can never
@@ -133,6 +159,13 @@ export async function pushMarks(
       .then((b: { detail?: { doc?: string | null; rev?: number } }) => b.detail)
       .catch(() => undefined);
     throw new MarksConflict(detail?.doc ?? null, detail?.rev ?? 0);
+  }
+  if (res.status === 426) {
+    const detail = await res
+      .json()
+      .then((b: { detail?: unknown }) => b.detail)
+      .catch(() => undefined);
+    throw new MarksUpgradeRequired(typeof detail === "string" && detail ? detail : MARKS_UPGRADE_DETAIL);
   }
   if (!res.ok) return false;
   const stored = await res

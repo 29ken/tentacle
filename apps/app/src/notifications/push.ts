@@ -22,6 +22,7 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 
 import { community } from "../api/community.ts";
+import { useLocale } from "../i18n.ts";
 
 type PermissionState = "granted" | "denied" | "prompt" | "prompt-with-rationale";
 
@@ -132,8 +133,13 @@ export async function enablePush(authToken: string): Promise<boolean> {
         const auth = authTokenForRegistration;
         if (!auth) return;
         // Fire-and-forget: a failed registration just means push stays quiet
-        // until the next foreground re-registers.
-        void community.registerPushToken(auth, token.value).catch(() => {});
+        // until the next foreground re-registers. The app's language rides along
+        // because the server composes the banner's words: a phone set to Korean
+        // gets Korean pushes, and since every foreground re-registers, changing
+        // the language in Settings reaches the server without a separate call.
+        void community
+          .registerPushToken(auth, token.value, "ios", useLocale.getState().locale)
+          .catch(() => {});
       });
       await PushNotifications.addListener("registrationError", () => {
         // The usual cause is a build with no `aps-environment` entitlement —

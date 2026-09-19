@@ -40,6 +40,8 @@ import re
 import threading
 import time
 
+from . import push_i18n
+
 log = logging.getLogger("tentacle.push")
 
 PRODUCTION_HOST = "https://api.push.apple.com"
@@ -160,8 +162,7 @@ def reset_token_cache() -> None:
 def send_to_user(
     conn,
     user_id: int,
-    title: str,
-    body: str,
+    message: push_i18n.Message,
     *,
     ref: str = "",
     kind: str = "",
@@ -170,6 +171,11 @@ def send_to_user(
 
     The token list and the badge count are read HERE, on the request's own
     connection; only the HTTP is handed to a worker. Never raises.
+
+    ``message`` is a template key plus its fill-ins, not words: the words are
+    chosen per device, in the language that device registered with (a phone set
+    to Korean and an iPad set to English on the same account each get their own),
+    so the devices are grouped by language and one payload built per group.
     """
     if not is_configured():
         return
@@ -181,13 +187,15 @@ def send_to_user(
         # ringing: every class announcement pushed to it. The join makes a stored
         # token worthless the moment the account behind it is not consented.
         rows = conn.execute(
-            "SELECT d.token FROM device_tokens d JOIN users u ON u.id = d.user_id "
+            "SELECT d.token, d.locale FROM device_tokens d JOIN users u ON u.id = d.user_id "
             "WHERE d.user_id = ? AND d.enabled = 1 AND u.consent_status = 'granted'",
             (user_id,),
         ).fetchall()
-        tokens = [r["token"] for r in rows]
-        if not tokens:
+        if not rows:
             return
+        by_locale: dict[str, list[str]] = {}
+        for r in rows:
+            by_locale.setdefault(push_i18n.normalize_locale(r["locale"]), []).append(r["token"])
         badge_row = conn.execute(
             "SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read_at IS NULL",
             (user_id,),
@@ -196,17 +204,19 @@ def send_to_user(
     except Exception:
         log.exception("could not read push targets for user %s", user_id)
         return
-    payload = {
-        "aps": {
-            "alert": {"title": title, "body": body},
-            "sound": "default",
-            "badge": badge,
-        },
-        # Read by the app when the user taps the banner, to open the right screen.
-        "ref": ref,
-        "kind": kind,
-    }
-    _dispatch(tokens, payload)
+    for locale, tokens in by_locale.items():
+        title, body = push_i18n.render(message, locale)
+        payload = {
+            "aps": {
+                "alert": {"title": title, "body": body},
+                "sound": "default",
+                "badge": badge,
+            },
+            # Read by the app when the user taps the banner, to open the right screen.
+            "ref": ref,
+            "kind": kind,
+        }
+        _dispatch(tokens, payload)
 
 
 def _dispatch(tokens: list[str], payload: dict) -> None:

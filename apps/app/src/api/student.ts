@@ -34,6 +34,10 @@ export interface StudentSessionIn {
    *  evening across two days — and the streak the Account tab shows is folded
    *  on that. Home counts local days; this is what lets the server agree. */
   local_day?: string;
+  /** The IANA zone `local_day` was read in ("Asia/Tokyo"). The server counts
+   *  the day; the zone is what lets it say which clock the streak is on
+   *  (`stats.streak_tz`) and place older, day-less rows on that clock later. */
+  tz?: string;
   duration_minutes?: number;
   source?: string; // "karaoke" | "practice" | "scales" | "tuner" | "studio" | …
   piece?: Record<string, unknown>;
@@ -152,6 +156,10 @@ export interface StudentModelOut {
     sessions_count: number;
     total_minutes: number;
     current_streak_days: number;
+    /** The IANA zone the streak's days are days in — the newest one a session
+     *  named. "" (or absent, on older servers) means the count has only ever
+     *  seen UTC days, folded from sessions posted before the app sent zones. */
+    streak_tz?: string;
     best_overall_score: number | null;
   };
   recommendations: StudentRecommendation[];
@@ -592,6 +600,26 @@ export function localDayOf(iso: string): string | undefined {
   return Number.isNaN(d.getTime()) ? undefined : dayKey(d);
 }
 
+/**
+ * The IANA zone this device reads its days in ("Asia/Tokyo"), for
+ * `StudentSessionIn.tz` — the same clock `localDayOf` and `dayKey` use, since
+ * both go through `Date`'s local getters. Read fresh per post rather than once
+ * at load: the app lives for weeks in the background and travels, and the day
+ * we send is judged on whatever zone the device has NOW, so the zone we send
+ * must be that one. Undefined when the runtime cannot say (an old WebView
+ * without Intl, or a resolvedOptions that returns no zone) — the server accepts
+ * a session without one, and the day still counts; only its explanation is
+ * missing. Never a guess like "UTC": a wrong zone on record is worse than none.
+ */
+export function deviceTimeZone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === "string" && tz.length > 0 ? tz : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Low-level POST /student/sessions. Throws on any non-2xx. */
 export async function postStudentSession(
   token: string,
@@ -696,6 +724,7 @@ export async function recordStudioSession(s: StudioSessionSummary): Promise<bool
     await postStudentSession(token, {
       started_at: s.startedAt,
       local_day: localDayOf(s.startedAt),
+      tz: deviceTimeZone(),
       ended_at: new Date().toISOString(),
       // Server validates 0–1440; a clock bug shouldn't turn into a lost session.
       duration_minutes: Math.min(s.durationMinutes, 24 * 60),
@@ -725,6 +754,7 @@ export async function recordAnalyzedTake(take: AnalyzedTake): Promise<boolean> {
     await postStudentSession(token, {
       started_at: now.toISOString(),
       local_day: dayKey(now),
+      tz: deviceTimeZone(),
       duration_minutes: take.durationMinutes,
       source: take.source,
       piece: take.piece,
@@ -777,6 +807,7 @@ export async function recordBowTake(t: BowTake): Promise<boolean> {
     await postStudentSession(token, {
       started_at: now.toISOString(),
       local_day: dayKey(now),
+      tz: deviceTimeZone(),
       source: "practice",
       metadata: {
         exercise: "bowcheck",

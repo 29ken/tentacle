@@ -652,6 +652,49 @@ def test_owning_a_class_blocks_the_erasure_until_it_is_handed_over(client):
     assert client.delete("/community/me", headers=teacher).status_code == 200
 
 
+def test_handing_the_class_over_makes_the_erasure_possible(client):
+    """The refusal above names a control — hand the class to a co-teacher — and this
+    is that control actually satisfying it: transfer, then the delete goes through,
+    and the class is still there for the new owner with its records intact."""
+    owner = _register_role(client, "leaving_t", "teacher")
+    successor = _register_role(client, "staying_t", "teacher")
+    cls = client.post(
+        "/community/classrooms", json={"name": "Strings 9"}, headers=owner
+    ).json()
+    assert client.post(
+        "/community/classrooms/join", json={"code": cls["code"]}, headers=successor
+    ).status_code == 200
+    client.post(f"/community/classrooms/{cls['id']}/members/staying_t/approve", headers=owner)
+    assert client.post(
+        f"/community/classrooms/{cls['id']}/members/staying_t/role",
+        json={"role": "teacher"},
+        headers=owner,
+    ).status_code == 200
+    posted = client.post(
+        f"/community/classrooms/{cls['id']}/assignments",
+        json={"title": "Kreutzer 2", "body": "detache"},
+        headers=owner,
+    )
+    assert posted.status_code == 200, posted.text
+
+    refused = client.delete("/community/me", headers=owner)
+    assert refused.status_code == 409
+    assert "Transfer ownership" in refused.json()["detail"]
+
+    assert client.post(
+        f"/community/classrooms/{cls['id']}/owner", json={"username": "staying_t"}, headers=owner
+    ).status_code == 200
+    assert client.delete("/community/me", headers=owner).status_code == 200
+
+    detail = client.get(f"/community/classrooms/{cls['id']}", headers=successor)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["is_owner"] is True
+    assert [a["title"] for a in detail.json()["assignments"]] == ["Kreutzer 2"]
+    # The departed owner's assignment is the class's; its author is simply gone.
+    assert detail.json()["assignments"][0]["author"]["username"] == ""
+    assert [m["user"]["username"] for m in detail.json()["members"]] == ["staying_t"]
+
+
 def test_a_teacher_with_no_class_deletes_normally(client):
     """The guard is scoped to ownership, not to being a teacher."""
     teacher = _register_role(client, "classless", "teacher")

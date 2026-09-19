@@ -25,7 +25,16 @@
  * used to be the thing that destroyed the only copy — a scan imported since the
  * last launch's sweep, one over the auto-upload size, or every scan of an under-13
  * whose uploads are all refused. Sign-out now sets those rows aside under the
- * account's own name (state/useImports `park`), and the purge spares their bytes.
+ * account's own name (state/useImports `park`), and the purge spares their bytes —
+ * AND their page plan, their marks and their takes (keptScans.ts): a scan that came
+ * back as bare pages, with the fingerings and the takes gone, was not kept in any
+ * sense the player would recognise. Spared FOR THAT ACCOUNT, never in place: the plan
+ * and the take list are moved under the account's name when the scan is parked
+ * (scanHold.ts), because the hash they hang off is a hash of the file, shared by the
+ * next student who imports the same part — and a take list left under it was her
+ * practice audio in his panel. They wait, invisible to every other account, until the
+ * same account signs back in and the sweep finally sends them; once the account holds
+ * a scan the next sign-out parks nothing for it and all of this is purgeable again.
  *
  * Called from useCommunityAuth.signOut() (lazily, so auth doesn't pull the
  * library into its module graph). Everything is best-effort: a storage tier
@@ -36,13 +45,15 @@ import { purgeAllMarkFiles, useAnnot } from "./annot/markDoc.ts";
 import { isPending } from "./annot/markPending.ts";
 import { MARK_KEY_PREFIX, parseMarkKey } from "./annot/markScope.ts";
 import { bookmarkKey, useBookmarks } from "./bookmarks.ts";
+import { keptScans, type KeptScans } from "./keptScans.ts";
 import { serverDocsKey } from "./libraryCache.ts";
 import { planKey } from "./reader/pagePlan.ts";
-import { clearAllRecordingAudio } from "./recordingAudio.ts";
+import { clearAllRecordingAudio, pruneRecordingAudio } from "./recordingAudio.ts";
 import { DIAG_DIR, READER_SESSION_KEY } from "./readerForensics.ts";
-import { recordingsKey, useRecordings } from "./recordings.ts";
+import { parseRecordings, recordingsKey, useRecordings } from "./recordings.ts";
+import { heldRecordingsKey, parseHeldKey } from "./scanHold.ts";
 import { useDownloads } from "../state/useDownloads.ts";
-import { allParkedScanIds, purgePinnedExcept, useImports } from "../state/useImports.ts";
+import { purgePinnedExcept, useImports } from "../state/useImports.ts";
 import { purgeSharedInbox } from "../state/useSharedImport.ts";
 
 /** The library's localStorage footprint: the per-document stores (key-builder
@@ -103,22 +114,58 @@ const PURGE_CACHES = [
   "tentacle-pages-v1", // pageStore CACHE — rendered page images
 ];
 
+/** Nothing kept — the shape `libraryKeysToPurge` takes when no scan waits. */
+const KEEP_NONE: KeptScans = { ids: new Set(), byOwner: new Map(), keeps: () => false };
+
 /**
  * Which of `allKeys` the purge removes. Pure — testable without a DOM.
  *
  * `keepMark` spares one mark document: the account never took it, so "the server has a
  * copy" — the whole justification for wiping the device's — is not true of it, and this
  * sweep would be the thing that destroyed it (see annot/markPending.ts).
+ *
+ * `kept` spares a scan the account never took, in every store that hangs off its hash —
+ * and only the copy ADDRESSED TO THAT ACCOUNT: its marks (annot/markScope.ts), and the
+ * take list and page plan parking moved under its name (scanHold.ts). The device's own
+ * keys for the same hash — the bare `tentacle.recordings.<id>` and `tentacle.pageplan.<id>`
+ * — are always swept, whoever parked what: they belong to whichever account holds the
+ * scan now, and a copy spared there would meet the next student who imports the same
+ * file. A held copy whose owner no longer has the scan parked is an orphan and goes too.
+ * The held lists are what make the audio reachable — `purgeLocalLibrary` reads the ids
+ * out of them before pruning the blobs.
  */
 export const libraryKeysToPurge = (
   allKeys: readonly string[],
   keepMark: (owner: string | null, scoreId: string) => boolean = () => false,
+  kept: KeptScans = KEEP_NONE,
 ): string[] =>
   allKeys.filter((k) => {
     const mark = parseMarkKey(k);
-    if (mark) return !keepMark(mark.owner, mark.scoreId);
+    if (mark) return !keepMark(mark.owner, mark.scoreId) && !kept.keeps(mark.owner, mark.scoreId);
+    const held = parseHeldKey(k);
+    if (held) return !kept.keeps(held.owner, held.scanId);
     return PURGE_KEYS.includes(k) || PURGE_PREFIXES.some((p) => k.startsWith(p));
   });
+
+/**
+ * The take ids in the lists held for the kept scans, per owner — the audio the prune
+ * below must leave. The device's own list for a kept hash is NOT read: whatever is in
+ * it is the current holder's, purged with the rest. Pure over the storage reader, so
+ * the rule that a kept scan keeps its owner's takes is testable without IndexedDB. A
+ * list that will not parse keeps nothing: the blobs are then unreachable anyway.
+ */
+export const keptTakeIds = (
+  kept: Pick<KeptScans, "byOwner">,
+  read: (key: string) => string | null,
+): string[] => {
+  const ids: string[] = [];
+  for (const [owner, scanIds] of kept.byOwner) {
+    for (const scanId of scanIds) {
+      for (const take of parseRecordings(read(heldRecordingsKey(owner, scanId)))) ids.push(take.id);
+    }
+  }
+  return ids;
+};
 
 /** Remove a Filesystem folder that may never have been created. On web the
  *  plugin emulates these in IndexedDB, so the same call clears both platforms. */
@@ -131,14 +178,24 @@ const rmdir = async (path: string, directory: Directory): Promise<void> => {
 };
 
 export async function purgeLocalLibrary(): Promise<void> {
+  // What the sign-out set aside — read ONCE, before anything is removed, because the
+  // take ids the audio prune needs live in the very keys the sweep is about to filter.
+  const kept = keptScans();
+  const spared = kept.ids;
+  let keepAudio: string[] = [];
   try {
-    for (const k of libraryKeysToPurge(Object.keys(localStorage), isPending)) {
+    if (spared.size) keepAudio = keptTakeIds(kept, (k) => localStorage.getItem(k));
+    for (const k of libraryKeysToPurge(Object.keys(localStorage), isPending, kept)) {
       localStorage.removeItem(k);
     }
   } catch {
     /* storage unavailable — nothing persisted to leak */
   }
-  await clearAllRecordingAudio();
+  // The take audio (recordingAudio, IndexedDB) is keyed by take id across every score, so
+  // a kept scan's takes can only be spared by pruning around them; with nothing kept the
+  // whole store goes, as before.
+  if (keepAudio.length) await pruneRecordingAudio(keepAudio);
+  else await clearAllRecordingAudio();
   // Files shared INTO the app but not yet imported: the share extension's App Group
   // drop-box and Documents/Inbox. Not keyed by anything — they simply sit there until
   // the next launch drains them, which would have been into the next person's library.
@@ -147,14 +204,13 @@ export async function purgeLocalLibrary(): Promise<void> {
   // account left scans behind that only this device holds — any account's, not just
   // the one signing out, since the folder is shared — in which case everything BUT
   // those goes. See the header.
-  const spared = allParkedScanIds();
   if (spared.size) await purgePinnedExcept(spared);
   else await rmdir("tentacle-imports", Directory.Data);
   await rmdir("tentacle-downloads", Directory.Data); // pinned MusicXML (useDownloads FS_FOLDER)
   // Annotation FS tier (markDoc FS_FOLDER). Not an rmdir of the tree: a document the
   // account never acknowledged has no backup to come back from, so it is swept per owner
-  // and the unsynced ones are left where they are.
-  await purgeAllMarkFiles();
+  // and the unsynced ones — and the kept scans' — are left where they are.
+  await purgeAllMarkFiles(kept.keeps);
   await rmdir("tentacle-pages", Directory.LibraryNoCloud); // rendered pages (pageStore FS_FOLDER)
   await rmdir("tentacle-covers", Directory.LibraryNoCloud); // board covers (covers FS_FOLDER)
   // The durable half of the crash forensics: every detected reader kill, with the document's

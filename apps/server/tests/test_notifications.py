@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.community import posts as posts_api
-from app.community import push
+from app.community import push, push_i18n
 
 GOOD_PW = "violin-sunrise-meadow-7"
 
@@ -671,7 +671,7 @@ def test_a_stored_token_of_a_non_consented_account_is_never_pushed_to(client, mo
     monkeypatch.setattr(push, "_dispatch", lambda tokens, payload: sent.append(tokens))
     conn = cdb.connect()
     uid = conn.execute("SELECT id FROM users WHERE username = 'anna'").fetchone()["id"]
-    push.send_to_user(conn, uid, "New homework", "Orchestra 6")
+    push.send_to_user(conn, uid, push_i18n.Message("homework", {"cls": "Orchestra 6", "title": "Gavotte"}))
     conn.close()
     assert sent == []
 
@@ -679,9 +679,111 @@ def test_a_stored_token_of_a_non_consented_account_is_never_pushed_to(client, mo
     conn = cdb.connect()
     conn.execute("UPDATE users SET consent_status = 'granted' WHERE username = 'anna'")
     conn.commit()
-    push.send_to_user(conn, uid, "New homework", "Orchestra 6")
+    push.send_to_user(conn, uid, push_i18n.Message("homework", {"cls": "Orchestra 6", "title": "Gavotte"}))
     conn.close()
     assert sent == [["a" * 64]]
+
+
+def _stored_locale(token: str):
+    from app.community import db as cdb
+
+    conn = cdb.connect()
+    try:
+        return conn.execute(
+            "SELECT locale FROM device_tokens WHERE token = ?", (token,)
+        ).fetchone()["locale"]
+    finally:
+        conn.close()
+
+
+def _sent_alerts(monkeypatch):
+    """Capture what send_to_user hands the worker: (tokens, title, body) per batch."""
+    monkeypatch.setattr(push, "is_configured", lambda: True)
+    sent: list[tuple[list[str], str, str]] = []
+
+    def fake_dispatch(tokens, payload):
+        alert = payload["aps"]["alert"]
+        sent.append((sorted(tokens), alert["title"], alert["body"]))
+
+    monkeypatch.setattr(push, "_dispatch", fake_dispatch)
+    return sent
+
+
+def test_a_push_is_composed_in_the_language_the_device_registered_with(client, monkeypatch):
+    """The words on a lock-screen banner are chosen on the server, so the server
+    has to know what each device reads. A Korean registration gets Korean; a row
+    with no locale (every device that registered before the column) and one with a
+    tag the app does not ship both read English, exactly as before. Two devices of
+    one account in two languages each get their own payload."""
+    from app.community import db as cdb
+
+    a_auth, _ = register(client, "anna")
+    korean, english, martian = "1" * 64, "2" * 64, "3" * 64
+    assert client.post(
+        "/community/push/register", json={"token": korean, "locale": "ko-KR"}, headers=a_auth
+    ).json()["ok"]
+    client.post("/community/push/register", json={"token": english}, headers=a_auth)
+    client.post(
+        "/community/push/register", json={"token": martian, "locale": "tlh"}, headers=a_auth
+    )
+    assert _stored_locale(korean) == "ko"  # the tag is reduced before it is stored
+    assert _stored_locale(english) == "en"
+    assert _stored_locale(martian) == "en"
+
+    sent = _sent_alerts(monkeypatch)
+    conn = cdb.connect()
+    uid = conn.execute("SELECT id FROM users WHERE username = 'anna'").fetchone()["id"]
+    push.send_to_user(
+        conn, uid, push_i18n.Message("join_request", {"who": "Min", "cls": "Orchestra 6"})
+    )
+    conn.close()
+    assert sorted(sent) == [
+        ([korean], "참여 요청", "Min님이 Orchestra 6에 참여를 원합니다"),
+        ([english, martian], "Join request", "Min wants to join Orchestra 6"),
+    ]
+
+    # A row from before the column existed reads English too.
+    conn = cdb.connect()
+    conn.execute("UPDATE device_tokens SET locale = NULL WHERE token = ?", (korean,))
+    conn.commit()
+    sent.clear()
+    push.send_to_user(conn, uid, push_i18n.Message("follow", {"who": "Min"}))
+    conn.close()
+    assert sent == [([korean, english, martian], "New follower", "Min started following you")]
+
+
+def test_every_push_template_carries_every_language(client):
+    """A key missing in one language would fall back to English mid-conversation
+    for exactly the players the templates exist for; a placeholder that differs
+    between languages would render blank in one of them."""
+    import re
+
+    for key, per_locale in push_i18n.TEMPLATES.items():
+        assert set(per_locale) == set(push_i18n.SUPPORTED_LOCALES), key
+        en_slots = set(re.findall(r"\{(\w+)\}", " ".join(per_locale["en"])))
+        for loc, (title, body) in per_locale.items():
+            assert set(re.findall(r"\{(\w+)\}", title + " " + body)) == en_slots, (key, loc)
+    # Junk in a param never reaches format as a template, and a missing param
+    # renders blank rather than raising.
+    title, body = push_i18n.render(push_i18n.Message("class_post", {"cls": "{evil}", "text": "hi"}), "fr")
+    assert (title, body) == ("{evil}", "hi")
+    assert push_i18n.render(push_i18n.Message("like", {}), "de") == ("Neues Gefällt mir", " gefällt dein Beitrag")
+    assert push_i18n.normalize_locale("zh-Hant-TW") == "zh"
+    assert push_i18n.normalize_locale(" PT_br ") == "en"
+    assert push_i18n.normalize_locale(None) == "en"
+
+
+def test_a_real_notification_reaches_the_device_in_its_language(client, monkeypatch):
+    """End to end through notify(): the router hands over a template key, not a
+    sentence, and the follow lands in Korean on a Korean-registered phone."""
+    a_auth, _ = register(client, "anna")
+    b_auth, _ = register(client, "bruno", display_name="Bruno")
+    client.post(
+        "/community/push/register", json={"token": "4" * 64, "locale": "ko"}, headers=a_auth
+    )
+    sent = _sent_alerts(monkeypatch)
+    client.put("/community/users/anna/follow", headers=b_auth)
+    assert sent == [(["4" * 64], "새 팔로워", "Bruno님이 회원님을 팔로우하기 시작했습니다")]
 
 
 def test_push_is_off_until_apns_is_configured(client, monkeypatch):
