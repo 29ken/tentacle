@@ -28,10 +28,13 @@
  * account's own name (state/useImports `park`), and the purge spares their bytes —
  * AND their page plan, their marks and their takes (keptScans.ts): a scan that came
  * back as bare pages, with the fingerings and the takes gone, was not kept in any
- * sense the player would recognise. They wait, invisible to every other account,
- * until the same account signs back in and the sweep finally sends them; once the
- * account holds a scan the next sign-out parks nothing for it and all of this is
- * purgeable again.
+ * sense the player would recognise. Spared FOR THAT ACCOUNT, never in place: the plan
+ * and the take list are moved under the account's name when the scan is parked
+ * (scanHold.ts), because the hash they hang off is a hash of the file, shared by the
+ * next student who imports the same part — and a take list left under it was her
+ * practice audio in his panel. They wait, invisible to every other account, until the
+ * same account signs back in and the sweep finally sends them; once the account holds
+ * a scan the next sign-out parks nothing for it and all of this is purgeable again.
  *
  * Called from useCommunityAuth.signOut() (lazily, so auth doesn't pull the
  * library into its module graph). Everything is best-effort: a storage tier
@@ -48,6 +51,7 @@ import { planKey } from "./reader/pagePlan.ts";
 import { clearAllRecordingAudio, pruneRecordingAudio } from "./recordingAudio.ts";
 import { DIAG_DIR, READER_SESSION_KEY } from "./readerForensics.ts";
 import { parseRecordings, recordingsKey, useRecordings } from "./recordings.ts";
+import { heldRecordingsKey, parseHeldKey } from "./scanHold.ts";
 import { useDownloads } from "../state/useDownloads.ts";
 import { purgePinnedExcept, useImports } from "../state/useImports.ts";
 import { purgeSharedInbox } from "../state/useSharedImport.ts";
@@ -111,7 +115,7 @@ const PURGE_CACHES = [
 ];
 
 /** Nothing kept — the shape `libraryKeysToPurge` takes when no scan waits. */
-const KEEP_NONE: KeptScans = { ids: new Set(), keeps: () => false };
+const KEEP_NONE: KeptScans = { ids: new Set(), byOwner: new Map(), keeps: () => false };
 
 /**
  * Which of `allKeys` the purge removes. Pure — testable without a DOM.
@@ -120,42 +124,45 @@ const KEEP_NONE: KeptScans = { ids: new Set(), keeps: () => false };
  * copy" — the whole justification for wiping the device's — is not true of it, and this
  * sweep would be the thing that destroyed it (see annot/markPending.ts).
  *
- * `kept` spares a scan the account never took, in every store that hangs off its hash:
- * its page plan and its take list (keyed by the hash alone), and its marks for the
- * account that set it aside (keptScans.ts). The take list is what makes the audio
- * reachable — `purgeLocalLibrary` reads the ids out of it before pruning the blobs.
+ * `kept` spares a scan the account never took, in every store that hangs off its hash —
+ * and only the copy ADDRESSED TO THAT ACCOUNT: its marks (annot/markScope.ts), and the
+ * take list and page plan parking moved under its name (scanHold.ts). The device's own
+ * keys for the same hash — the bare `tentacle.recordings.<id>` and `tentacle.pageplan.<id>`
+ * — are always swept, whoever parked what: they belong to whichever account holds the
+ * scan now, and a copy spared there would meet the next student who imports the same
+ * file. A held copy whose owner no longer has the scan parked is an orphan and goes too.
+ * The held lists are what make the audio reachable — `purgeLocalLibrary` reads the ids
+ * out of them before pruning the blobs.
  */
 export const libraryKeysToPurge = (
   allKeys: readonly string[],
   keepMark: (owner: string | null, scoreId: string) => boolean = () => false,
   kept: KeptScans = KEEP_NONE,
-): string[] => {
-  const keptKeys = new Set<string>();
-  for (const id of kept.ids) {
-    keptKeys.add(planKey(id));
-    keptKeys.add(recordingsKey(id));
-  }
-  return allKeys.filter((k) => {
+): string[] =>
+  allKeys.filter((k) => {
     const mark = parseMarkKey(k);
     if (mark) return !keepMark(mark.owner, mark.scoreId) && !kept.keeps(mark.owner, mark.scoreId);
-    if (keptKeys.has(k)) return false;
+    const held = parseHeldKey(k);
+    if (held) return !kept.keeps(held.owner, held.scanId);
     return PURGE_KEYS.includes(k) || PURGE_PREFIXES.some((p) => k.startsWith(p));
   });
-};
 
 /**
- * The take ids listed under the kept scans — the audio the prune below must leave.
- * Pure over the storage reader, so the rule that a kept scan keeps its takes is
- * testable without IndexedDB. A list that will not parse keeps nothing: the blobs are
- * then unreachable anyway.
+ * The take ids in the lists held for the kept scans, per owner — the audio the prune
+ * below must leave. The device's own list for a kept hash is NOT read: whatever is in
+ * it is the current holder's, purged with the rest. Pure over the storage reader, so
+ * the rule that a kept scan keeps its owner's takes is testable without IndexedDB. A
+ * list that will not parse keeps nothing: the blobs are then unreachable anyway.
  */
 export const keptTakeIds = (
-  kept: ReadonlySet<string>,
+  kept: Pick<KeptScans, "byOwner">,
   read: (key: string) => string | null,
 ): string[] => {
   const ids: string[] = [];
-  for (const scanId of kept) {
-    for (const take of parseRecordings(read(recordingsKey(scanId)))) ids.push(take.id);
+  for (const [owner, scanIds] of kept.byOwner) {
+    for (const scanId of scanIds) {
+      for (const take of parseRecordings(read(heldRecordingsKey(owner, scanId)))) ids.push(take.id);
+    }
   }
   return ids;
 };
@@ -177,7 +184,7 @@ export async function purgeLocalLibrary(): Promise<void> {
   const spared = kept.ids;
   let keepAudio: string[] = [];
   try {
-    if (spared.size) keepAudio = keptTakeIds(spared, (k) => localStorage.getItem(k));
+    if (spared.size) keepAudio = keptTakeIds(kept, (k) => localStorage.getItem(k));
     for (const k of libraryKeysToPurge(Object.keys(localStorage), isPending, kept)) {
       localStorage.removeItem(k);
     }

@@ -12,47 +12,44 @@
  * pages in their original order, every fingering gone, the takes unplayable.
  *
  * So this is the one answer every purge reads — "is this scan kept, and by whom?" — built
- * once from the parked rows so the bytes, the plan, the marks and the takes agree. Two
- * shapes, because the stores are keyed two ways: the plan and the takes by content hash
- * alone (a device-global key, so the union of every account's parked scans is the set to
- * spare), the marks by owner AND score (markScope.ts), so a mark is spared only for the
- * account that set the scan aside. Another account's marks on the same hash were already
- * purged at that account's own sign-out, or are its own unsynced ones, which markPending
- * protects by itself.
+ * once from the parked rows so the bytes, the plan, the marks and the takes agree. The
+ * BYTES are the only thing kept by hash alone: the pinned file is one file whoever waits
+ * for it, so the union of every account's parked scans is the set to spare. Everything
+ * else is kept PER OWNER — the marks because they are addressed to an owner already
+ * (annot/markScope.ts), the take list and the plan because parking moves them under the
+ * owner for exactly this reason (library/scanHold.ts). A content hash is a hash of the
+ * file, shared by everyone who imports it, and a take list spared under the bare hash
+ * was one student's practice audio in the next student's panel.
  *
  * Nothing waits for the anonymous device: parking runs signed in, so `keeps(null, …)` is
  * always false. When the account signs back in the rows return to the list, the sweep
  * sends them, and the next sign-out finds them on the account and parks nothing — at
  * which point everything here is purgeable again, as it should be.
  */
-import { allParkedScanIds, parkedScans } from "../state/useImports.ts";
+import { allParkedScanIds, parkedScanIdsByOwner, parkedScans } from "../state/useImports.ts";
 
 export interface KeptScans {
-  /** Every kept scan on this device, whoever waits for it — for the stores keyed by the
-   *  content hash alone (the page plan, the take list, the pinned bytes). */
+  /** Every kept scan on this device, whoever waits for it — for the pinned bytes, the
+   *  one store that is a single copy per hash. */
   readonly ids: ReadonlySet<string>;
-  /** Whether `owner` set `scanId` aside — for the stores keyed by owner too (marks). */
+  /** The kept scans of each account, by name — for the stores held per owner (the
+   *  marks, and the take list and plan scanHold moves), and for the audio prune, which
+   *  reads its take ids out of each owner's held lists. */
+  readonly byOwner: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Whether `owner` set `scanId` aside. */
   keeps(owner: string | null, scanId: string): boolean;
 }
 
 const NONE: ReadonlySet<string> = new Set();
 
-/** Build the answer from the parked rows as they stand right now. Reads storage once per
- *  owner asked about, never per key, because the purge asks about every key it holds. */
+/** Build the answer from the parked rows as they stand right now. Reads storage once,
+ *  never per key, because the purge asks about every key it holds. */
 export function keptScans(): KeptScans {
-  const byOwner = new Map<string, ReadonlySet<string>>();
-  const forOwner = (owner: string | null): ReadonlySet<string> => {
-    if (owner === null) return NONE;
-    let ids = byOwner.get(owner);
-    if (!ids) {
-      ids = new Set(parkedScans(owner).map((s) => s.id));
-      byOwner.set(owner, ids);
-    }
-    return ids;
-  };
+  const byOwner = parkedScanIdsByOwner();
   return {
     ids: allParkedScanIds(),
-    keeps: (owner, scanId) => forOwner(owner).has(scanId),
+    byOwner,
+    keeps: (owner, scanId) => owner !== null && (byOwner.get(owner) ?? NONE).has(scanId),
   };
 }
 

@@ -7,6 +7,13 @@ import { dropCover } from "../library/covers.ts";
 import { dropDocPages } from "../library/pageStore.ts";
 import { deleteRecordingAudio } from "../library/recordingAudio.ts";
 import { parseRecordings, recordingsKey } from "../library/recordings.ts";
+import {
+  dropHeldStateExcept,
+  holdScanState,
+  liveHoldStore,
+  moveHeldState,
+  restoreScanState,
+} from "../library/scanHold.ts";
 import { notePiece } from "../library/shelf/shelfPieces.ts";
 import { accountScope, scopeSuffix } from "./accountScope.ts";
 
@@ -37,6 +44,12 @@ const LIST_KEY = "tentacle.imports";
  * are (the purge spares them by id — `purgePinnedExcept`), and the rows go back in the
  * list the next time that account's scope is active AND the anonymous claim, if one is
  * asked, has been answered (see the scope registration at the end of this file).
+ *
+ * The scan's take list and page plan go with the row, under the same name
+ * (library/scanHold): they are keyed by the content hash alone, and the hash is shared
+ * by everyone who imports the same file, so left in place for the next account they
+ * would be one student's practice audio in another's panel. Parking moves them under
+ * the account; unparking moves them back.
  */
 const HELD_KEY = "tentacle.imports.held";
 const FS_FOLDER = "tentacle-imports";
@@ -124,6 +137,9 @@ export function parkedScans(username: string): SavedImport[] {
   return loadHeld(HELD_KEY + scopeSuffix(username));
 }
 
+/** The parked scan ids of `username` as a set — the shape the holds are keyed by. */
+const parkedIdsOf = (username: string): Set<string> => new Set(parkedScans(username).map((d) => d.id));
+
 /**
  * Every scan set aside on this device, whoever it waits for — what the purge must
  * spare. EVERY account's, not the one signing out: the folder is shared, and a purge
@@ -142,6 +158,35 @@ export function allParkedScanIds(): Set<string> {
     /* storage unavailable — nothing is set aside */
   }
   return ids;
+}
+
+/**
+ * The same, kept apart by the account each scan waits for — for the stores that are
+ * held PER ACCOUNT (the marks, and the take list and plan library/scanHold moves), where
+ * "spared" has to mean "spared for its owner" or one account's copy is kept on another's
+ * behalf. The bare key, if a build ever wrote one, belongs to nobody and is not here.
+ */
+export function parkedScanIdsByOwner(): Map<string, Set<string>> {
+  const prefix = HELD_KEY + "::u:";
+  const byOwner = new Map<string, Set<string>>();
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key === null || !key.startsWith(prefix)) continue;
+      let owner: string;
+      try {
+        owner = decodeURIComponent(key.slice(prefix.length));
+      } catch {
+        continue; // a suffix nothing of ours wrote
+      }
+      const ids = byOwner.get(owner) ?? new Set<string>();
+      for (const row of loadHeld(key)) ids.add(row.id);
+      if (ids.size) byOwner.set(owner, ids);
+    }
+  } catch {
+    /* storage unavailable — nothing is set aside */
+  }
+  return byOwner;
 }
 
 /**
@@ -519,6 +564,12 @@ export const useImports = create<ImportsState>((set, get) => {
       } catch {
         return; // storage full or gone — there is nowhere to set them aside
       }
+      // The rows are the account's now; so are their take lists and page plans. Under
+      // the bare hash key they would be the next account's the moment it imported the
+      // same file (library/scanHold). Parking runs signed in, so the owner is there.
+      const owner = accountScope.owner();
+      const store = liveHoldStore();
+      if (owner !== null && store) holdScanState(store, owner, parked.map((d) => d.id));
       saveList(rest);
       set({ list: rest });
     },
@@ -557,12 +608,18 @@ let reloadedFor: string | null = accountScope.owner();
  * under the anonymous scope — parking runs signed in — so there the call is a no-op.
  */
 function unpark(): void {
-  if (accountScope.owner() === null) return;
+  const owner = accountScope.owner();
+  if (owner === null) return;
   const key = accountScope.scopedKey(HELD_KEY);
   const parked = loadHeld(key);
   if (!parked.length) return;
   const list = unparkInto(loadList(), parked);
   saveList(list);
+  // The take lists and page plans come back to the bare keys the reader reads, folded
+  // with whatever the device holds under them now (takes made signed out and claimed
+  // as this account's) — see library/scanHold.
+  const store = liveHoldStore();
+  if (store) restoreScanState(store, owner, parked.map((d) => d.id));
   try {
     localStorage.removeItem(key);
   } catch {
@@ -619,5 +676,21 @@ accountScope.register({
       .then(() => {
         if (accountScope.owner() === owner) unpark();
       });
+  },
+  // The held take lists and plans are a key FAMILY under the account's name (one pair
+  // per parked scan), so the manager's own moves and purges, which go by exact base
+  // key, do not reach them; each hook does the equivalent over the family. Both run
+  // after the manager has handled HELD_KEY itself, so "what is still parked" is read
+  // from the rows as they stand.
+  clearAccount: (username) => {
+    // The rows went with the account's other buckets, or stayed under the library
+    // hold: a held list or plan with no row left to list its scan is an orphan nothing
+    // can read, and goes now rather than waiting for the next purge to sweep it.
+    const store = liveHoldStore();
+    if (store) dropHeldStateExcept(store, username, parkedIdsOf(username));
+  },
+  rename: (from, to) => {
+    const store = liveHoldStore();
+    if (store) moveHeldState(store, from, to);
   },
 });
