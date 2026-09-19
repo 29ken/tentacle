@@ -1143,6 +1143,10 @@ _SCHOOL_CONSENT_IS_ENOUGH = {
     ("POST", "/community/classrooms/{class_id}/assignments/{assignment_id}/submissions"):
         "turning the work in",
     ("PUT", "/community/me/practice-minutes"): "the minutes the classwork earned",
+    # The device's practice backup: private to the account (never shown to another
+    # user), and the sign-out flush promises every player it landed — it failed for
+    # every class-approved under-13 while this sat behind the parent-only gate.
+    ("PUT", "/community/me/state"): "the account's own practice backup",
     ("POST", "/student/events"): "student-model ingest",
     ("POST", "/student/goals"): "student-model ingest",
     ("POST", "/student/notes"): "student-model ingest",
