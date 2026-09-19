@@ -181,7 +181,9 @@ function StringChangeRow() {
           Worn strings go dull and stop holding pitch. Record the date and Tentacle reminds you
           when a set is due.
         </span>
-        <span className={status?.overdue ? "status-bad" : "status-ok"} style={{ fontSize: 12 }}>
+        {/* rem, not px: the text-size setting scales the root font size, and a
+            hint pinned in px is the one line on the row that ignores it */}
+        <span className={status?.overdue ? "status-bad" : "status-ok"} style={{ fontSize: "0.75rem" }}>
           {summary}
         </span>
       </div>
@@ -457,7 +459,7 @@ function ServerRow() {
           http://192.168.1.20:8000).
         </span>
         {msg && (
-          <span className={msg === "Saved." ? "status-ok" : "status-bad"} style={{ fontSize: 12 }}>
+          <span className={msg === "Saved." ? "status-ok" : "status-bad"} style={{ fontSize: "0.75rem" }}>
             {msg}
           </span>
         )}
@@ -979,6 +981,12 @@ function TestingSection() {
         {walletOn && (
           <>
             <div className="row" style={{ gap: 10, alignItems: "center" }}>
+              {/* px on purpose: this is a glyph standing in for an icon, not
+                  text, and icons keep a fixed px size (ui/icons.tsx takes px
+                  too) so the text-size setting changes what is read, not the
+                  pictures. (The inputs in this file take their font-size from
+                  the stylesheet, so there is no inline 16px iOS-zoom guard to
+                  keep here.) */}
               <span aria-hidden="true" style={{ fontSize: 18 }}>
                 ✦
               </span>
