@@ -2,7 +2,7 @@
 // about which sign-up a birth date gets: a child sent down the adult path is asked
 // for an email the server then keeps on a row it marks pending. So the 13 rule is
 // pinned month by month against the server's (test_the_birth_month_decides_the_13_boundary).
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   codeReady,
@@ -30,6 +30,33 @@ describe("signupPath", () => {
     expect(completedYears(2000, 6, JUNE_2026)).toBe(25);
     expect(completedYears(2000, 12, JUNE_2026)).toBe(25);
     expect(completedYears(2000, null, JUNE_2026)).toBe(26);
+  });
+
+  describe("on the first of a month, ahead of UTC", () => {
+    // The server judges the month on its own UTC clock. A device nine hours
+    // ahead is already in October for the first nine hours of the month while
+    // the server is still in September — the hours in which a child born in
+    // September is "adult" on a device reading its local month and "pending"
+    // on the server. The client has to read the same clock, whatever the zone.
+    const tz = process.env.TZ;
+    afterEach(() => {
+      process.env.TZ = tz;
+    });
+
+    it("still counts a September birth month as not yet passed", () => {
+      process.env.TZ = "Asia/Seoul";
+      const firstOfOctoberInSeoul = new Date("2026-10-01T02:00:00+09:00"); // 2026-09-30T17:00Z
+      expect(firstOfOctoberInSeoul.getMonth() + 1).toBe(10); // the device says October…
+      expect(completedYears(2013, 9, firstOfOctoberInSeoul)).toBe(12); // …the rule says September
+      expect(signupPath(2013, 9, firstOfOctoberInSeoul)).toBe("child");
+    });
+
+    it("and the year, on New Year's Day ahead of UTC", () => {
+      process.env.TZ = "Asia/Seoul";
+      const newYearInSeoul = new Date("2027-01-01T02:00:00+09:00"); // 2026-12-31T17:00Z
+      expect(completedYears(2013, 12, newYearInSeoul)).toBe(12);
+      expect(completedYears(2013, null, newYearInSeoul)).toBe(13); // year only: the old rule, on the UTC year
+    });
   });
 });
 

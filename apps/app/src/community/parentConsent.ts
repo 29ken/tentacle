@@ -15,14 +15,26 @@ import type { BirthMonth } from "./birthMonth.ts";
 
 export type SignupPath = "adult" | "child";
 
-/** Completed years of age on `today`, erring young inside the birth month. */
+/**
+ * Completed years of age on `today`, erring young inside the birth month.
+ *
+ * Read on the UTC clock, not the device's, because that is the clock the server
+ * reads (`_completed_years` takes `utcnow_iso()`). On the first of a month a
+ * device ahead of UTC is already in the new month for its first hours while the
+ * server is still in the old one — in Seoul, midnight to nine — and a child born
+ * in the month that just ended locally would be "adult" here and "pending"
+ * there: the client would then take the adult path, and the server would create
+ * a pending row carrying the child's own email, the one thing the parent path
+ * exists to prevent. Reading the same clock keeps the two verdicts identical to
+ * the hour.
+ */
 export function completedYears(
   birthYear: number,
   birthMonth: BirthMonth | null,
   today: Date = new Date(),
 ): number {
-  let years = today.getFullYear() - birthYear;
-  if (birthMonth !== null && today.getMonth() + 1 <= birthMonth) years -= 1;
+  let years = today.getUTCFullYear() - birthYear;
+  if (birthMonth !== null && today.getUTCMonth() + 1 <= birthMonth) years -= 1;
   return years;
 }
 
