@@ -97,6 +97,7 @@ it can actually decide:
       **Verify:** a real lesson still transcribes; if EVERY lesson fails with "stored the
       upload somewhere unexpected", the provider moved uploads — add its host to
       `PROVIDER_HOSTS`. Logs: `grep "landed off the provider"` should be empty.
+- [ ] **Sessions carry the device's zone; the stats say which clock the streak is on — IMAGE (branch `student-model`).** `POST /student/sessions` takes an optional IANA `tz` beside `local_day` (session `schema_version` 1 → 2; the reader takes both shapes, old rows keep folding on UTC days), the fold records the newest zone on the stats row, and `GET /student/model` `stats` gains `streak_tz`. No migration. **Verify:** `curl -s -X POST $API/v1/student/sessions -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"tz":"not a zone","duration_minutes":1}'` → 422 naming `tz` (was 201, the field ignored; nothing is written), and after the app has posted one session from a device, `curl -s $API/v1/student/model -H "Authorization: Bearer $TOKEN" | jq .stats.streak_tz` → that device's zone, e.g. `"Asia/Seoul"` (was absent).
 - [ ] **A re-created provider identity on a bound email is a 409, not a 500 — IMAGE
       (branch `community`).** `/oauth/firebase` and `/oauth/google` used to INSERT a
       second verified row for an email already bound to an OLD firebase_uid / google_sub

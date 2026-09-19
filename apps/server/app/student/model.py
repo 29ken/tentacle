@@ -23,7 +23,12 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 
-SCHEMA_VERSION = 1
+# 1: the original session record.
+# 2: sessions carry ``local_day`` and ``tz`` — the day on the device's clock and
+#    the IANA zone it was read in. Readers accept both: ``from_dict`` fills the
+#    two with "" on a v1 row, and every day-keyed fold falls back to the stamp's
+#    UTC day then (``PracticeSession.day_key``).
+SCHEMA_VERSION = 2
 
 # After this many unobserved days, presented confidence has decayed to ~37% of
 # the stored value. Staleness widens what we ADMIT to not knowing — it never
@@ -200,6 +205,14 @@ class PracticeSession:
     # across two days; everything that counts days — the streak, the cadence
     # hypotheses — needs the day the student would name. See ``day_key``.
     local_day: str = ""
+    # The IANA zone (``Asia/Tokyo``) the device read ``local_day`` in, or ""
+    # when the client did not say. The day alone is what the fold counts; the
+    # zone is what makes it explicable later — which clock a streak was counted
+    # on (``PerformanceStatistics.streak_tz``) — and what a future re-bucketing
+    # of older rows would need, since a stamp plus a zone gives a day but a
+    # stamp alone does not. Stored verbatim, never resolved: the server's tzdata
+    # is not the device's, and the day is already settled by the time it lands.
+    tz: str = ""
     source: str = "practice"             # "karaoke" | "practice" | "scales" | "tuner" | …
     piece: dict = field(default_factory=dict)     # {"title","composer","score_id"…}
     metadata: dict = field(default_factory=dict)  # client-supplied context (tempo, device…)
@@ -432,6 +445,11 @@ class PerformanceStatistics:
     # is not it (see PracticeSession.local_day); "" on stats folded before the
     # client sent days, and the fold falls back to the stamp's day then.
     last_session_day: str = ""
+    # The IANA zone of the newest session that named one — the clock the streak
+    # is being counted on, so the API can say which zone a day is a day in. ""
+    # until a client that sends zones has posted; the fold then counted UTC days
+    # for rows without a local day, and that is what "" means to a reader.
+    streak_tz: str = ""
     best_overall_score: float | None = None
     sources: dict = field(default_factory=dict)  # {"karaoke": 12, "scales": 4…}
     updated_at: str = ""
