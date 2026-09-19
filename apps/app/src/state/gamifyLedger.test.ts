@@ -176,12 +176,47 @@ describe("run counters on two devices", () => {
     expect(useGamification.getState().runsBase.runs).toBe(30);
   });
 
-  it("keeps the count when history is cleared", () => {
+  it("lets a deleted run leave the count, and counts it once if a union brings it back", () => {
+    // Three runs counted; the middle one is deleted from the history panel and
+    // the engine re-syncs the shorter list. The run is in front of the
+    // checkpoint, so it simply leaves the window: two, with nothing banked.
     const g = counted(shared);
     useGamification.getState().hydrate(g);
-    useGamification.getState().sync([], new Date("2026-09-19T12:00:00.000Z"));
-    expect(useGamification.getState().totals.runs).toBe(3);
-    expect(useGamification.getState().runsBase.runs).toBe(3);
+    const kept = shared.filter((r) => r.id !== shared[1].id);
+    useGamification.getState().sync(kept, new Date("2026-09-19T12:00:00.000Z"));
+    const after = normalizePersisted(useGamification.getState());
+    expect(after.totals.runs).toBe(2);
+    expect(after.runsBase.runs).toBe(0);
+    // The other device (or the server, on a re-pull) still holds all three, and
+    // the run list merges as a union with no tombstones: the run comes back and
+    // is counted once — three, whichever side asks. Banking what the deletion
+    // took out of the window would have made this four, and one more with every
+    // delete-and-merge cycle.
+    const device = snap({ runs: kept, gamify: after });
+    const other = snap({ runs: shared, gamify: g });
+    for (const [a, b] of [
+      [device, other],
+      [other, device],
+    ]) {
+      const m = mergeSnapshots(a, b);
+      expect(m.runs).toHaveLength(3);
+      expect(m.gamify.totals.runs).toBe(3);
+      expect(m.gamify.totals.greens).toBe(15);
+      expect(m.gamify.runsBase.runs).toBe(0);
+    }
+  });
+
+  it("keeps what is behind the checkpoint when a run there is deleted", () => {
+    // A hundred and thirty runs put the checkpoint thirty in; deleting the very
+    // first run takes nothing off the count, because the base is a bank that
+    // only grows — a run counted there is counted for good.
+    const many: PracticeRun[] = [];
+    for (let i = 0; i < 130; i++) many.push(run(new Date(Date.UTC(2026, 3, 1 + Math.floor(i / 5), 8 + (i % 5))).toISOString()));
+    const g = counted(many);
+    useGamification.getState().hydrate(g);
+    useGamification.getState().sync(many.slice(1), new Date("2026-09-19T12:00:00.000Z"));
+    expect(useGamification.getState().totals.runs).toBe(130);
+    expect(useGamification.getState().runsBase.runs).toBe(30);
   });
 
   it("reads a snapshot from a build without the checkpoint as a base up to its lastSync", () => {

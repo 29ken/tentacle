@@ -9,7 +9,9 @@
  *
  * Guarded localStorage (degrades to in-memory), same pattern as useHistory.
  * Deliberately separate from history: clearing practice history keeps your
- * trophies — earned is earned.
+ * trophies — earned is earned. XP, badges and the banked counts never go
+ * down; the one thing that reads the list live is the run counters in front of
+ * their checkpoint (see `totals`).
  */
 import { track } from "../analytics/track.ts";
 import { useEffect } from "react";
@@ -140,8 +142,11 @@ export interface Persisted {
    * The lifetime totals as every reader wants them. The six run counters in
    * here are DERIVED — `runsBase` plus a fold over the runs newer than
    * `runsThrough` in the history list — and rewritten by every writer, for the
-   * same reasons `questsDone` is stored (see there). The flags and key lists
-   * are folded once per new run and merged as unions, as they always were.
+   * same reasons `questsDone` is stored (see there). Being a derivation, they
+   * follow the list: a run deleted from history leaves the count unless it is
+   * behind the checkpoint (sync() says why nothing is banked for it). The flags
+   * and key lists are folded once per new run and merged as unions, as they
+   * always were.
    */
   totals: LifetimeTotals;
   /**
@@ -875,16 +880,19 @@ export const useGamification = create<GamifyState>((set, get) => ({
       runsBase = addCounters(runsBase, countRuns(runs.filter((r) => r.date > runsThrough && r.date <= edge)));
       runsThrough = edge;
     }
-    // Counts never go down. The list only ever loses a run to "clear practice
-    // history", and earned is earned: whatever the window counted and can no
-    // longer see is banked at that moment, so the trophies and the lifetime
-    // figures survive the clear exactly as they did when they were plain
-    // running totals. (A merge cannot get here with less: it folds the same
-    // list it hydrates, and the union is never smaller than the device's.)
-    const derived = addCounters(runsBase, windowCounters(runs, runsThrough));
-    const lost = subCounters(pickCounters(s.totals), derived);
-    runsBase = addCounters(runsBase, lost);
-    totals = withCounters(totals, addCounters(derived, lost));
+    // The counters are exactly that derivation, and nothing is banked when the
+    // list comes up short of what they said last time. The list loses runs in
+    // front of the checkpoint two ways: a run deleted from the history panel
+    // (useHistory.remove — the everyday path), and Settings' reset, which empties
+    // this store in the same breath. A deleted run leaves the window and the
+    // count with it, and that has to be the whole story: the run list merges as
+    // a union with no tombstones, so a copy that still holds the run (the other
+    // device, the server on a re-pull) brings it straight back, and if the
+    // deletion had been banked the returning run would be counted on top of
+    // the bank — one more with every delete-and-merge, feeding the badge
+    // thresholds. A run behind the checkpoint is a different matter: it is in
+    // the base, which only grows, so deleting it changes nothing.
+    totals = withCounters(totals, addCounters(runsBase, windowCounters(runs, runsThrough)));
 
     // Level-up moment: a silent number becomes a felt one.
     const prevLevel = levelFromXp(s.xp).level;

@@ -336,14 +336,18 @@ describe("useGamification.sync", () => {
     expect(s.xp).toBe(xpAfterFirst + 20 + questXp);
   });
 
-  it("keeps XP, totals and badges when history is cleared", () => {
+  it("keeps XP and badges when history is cleared; the run counters follow the list", () => {
     useGamification.getState().sync([run()], NOW);
     const before = useGamification.getState();
-    useGamification.getState().sync([], NOW); // history cleared
+    useGamification.getState().sync([], NOW); // the only run deleted
     const after = useGamification.getState();
     expect(after.xp).toBe(before.xp);
-    expect(after.totals.runs).toBe(1);
     expect(after.unlocked["first-note"]).toBeTruthy();
+    // The counters are read off the list in front of the checkpoint, so a
+    // deleted run leaves them — it is not banked, or a copy that still held it
+    // would bring it back to be counted a second time (gamifyLedger tests).
+    expect(after.totals.runs).toBe(0);
+    expect(after.runsBase.runs).toBe(0);
   });
 
   it("tracks the best-streak high-water mark and cheers an extension", () => {
