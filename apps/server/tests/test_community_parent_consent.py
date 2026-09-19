@@ -260,6 +260,13 @@ def test_a_childs_username_is_never_reclaimable(client, mailer):
 
 
 def test_a_child_signup_needs_a_real_parent_address(client, mailer):
-    assert _child_signup(client, parent="mum").status_code == 400
+    """The detail is pinned to the parent path's OWN message. A bare status was no
+    proof: with the parent path gone, both bodies fall to the classic path, which
+    also answers 400 (no child email) and sends nothing — so the test passed on
+    exactly the code it exists to guard."""
+    r = _child_signup(client, parent="mum")
+    assert r.status_code == 400
+    assert r.json()["detail"] == "enter a valid email address for a parent"
     assert _child_signup(client, parent="").status_code == 400  # falls to the classic path: no email
     assert mailer == []
+    assert _row("kiddo") is None
