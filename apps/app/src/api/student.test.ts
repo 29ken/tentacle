@@ -5,6 +5,7 @@ vi.mock("../state/secureToken.ts", () => ({ getToken: vi.fn() }));
 import { getToken } from "../state/secureToken.ts";
 import { setAgeGateHandler } from "./community.ts";
 import {
+  deviceTimeZone,
   fetchPracticePlan,
   fetchSkillHistory,
   fetchStudentModel,
@@ -171,6 +172,84 @@ describe("the local day rides with every session post", () => {
     body = capture();
     await recordBowTake({ bow: 84, soundingSeconds: 20 });
     expect(body().local_day).toBe(deviceDay(body().started_at));
+  });
+});
+
+/**
+ * The day alone cannot say which clock it was a day on, so the zone rides
+ * beside it. Pinned to a clock AND a zone, so the assertions are literal: at
+ * 23:30Z on the 4th, Tokyo is already the 5th and Los Angeles is still the 4th,
+ * and each post names the zone that made it so. Node re-reads TZ on assignment,
+ * for `Date`'s local getters and `Intl` alike — the same two the code uses.
+ */
+describe("the zone rides beside the day", () => {
+  const STAMP = "2026-07-04T23:30:00.000Z";
+  const savedTZ = process.env.TZ;
+
+  const inZone = (zone: string) => {
+    process.env.TZ = zone;
+    mockedGetToken.mockResolvedValue("tok-123");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetchMock);
+    return () => JSON.parse(fetchMock.mock.calls[0][1].body);
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    if (savedTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = savedTZ;
+  });
+
+  it("deviceTimeZone is the zone the device reads its days in", () => {
+    process.env.TZ = "Asia/Tokyo";
+    expect(deviceTimeZone()).toBe("Asia/Tokyo");
+    process.env.TZ = "America/Los_Angeles";
+    expect(deviceTimeZone()).toBe("America/Los_Angeles");
+  });
+
+  it("a studio session posted from Tokyo names the 5th, in Asia/Tokyo", async () => {
+    const body = inZone("Asia/Tokyo");
+    await recordStudioSession({ startedAt: STAMP, durationMinutes: 30 });
+    expect(body().started_at).toBe(STAMP);
+    expect(body().local_day).toBe("2026-07-05");
+    expect(body().tz).toBe("Asia/Tokyo");
+  });
+
+  it("the same instant posted from Los Angeles names the 4th, in America/Los_Angeles", async () => {
+    const body = inZone("America/Los_Angeles");
+    await recordStudioSession({ startedAt: STAMP, durationMinutes: 30 });
+    expect(body().local_day).toBe("2026-07-04");
+    expect(body().tz).toBe("America/Los_Angeles");
+  });
+
+  it("a graded take and a bow take stamp now, and name the zone now is read in", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(STAMP));
+    let body = inZone("Asia/Tokyo");
+    await recordAnalyzedTake({ report: REPORT, source: "karaoke" });
+    expect(body().started_at).toBe(STAMP);
+    expect(body().local_day).toBe("2026-07-05");
+    expect(body().tz).toBe("Asia/Tokyo");
+
+    body = inZone("America/Los_Angeles");
+    await recordBowTake({ bow: 84, soundingSeconds: 20 });
+    expect(body().started_at).toBe(STAMP);
+    expect(body().local_day).toBe("2026-07-04");
+    expect(body().tz).toBe("America/Los_Angeles");
+  });
+
+  it("sends no zone rather than a guess when the runtime cannot name one", async () => {
+    const body = inZone("Asia/Tokyo");
+    const realIntl = globalThis.Intl;
+    vi.stubGlobal("Intl", {
+      ...realIntl,
+      DateTimeFormat: () => ({ resolvedOptions: () => ({}) }),
+    });
+    expect(deviceTimeZone()).toBeUndefined();
+    await recordStudioSession({ startedAt: STAMP, durationMinutes: 30 });
+    expect("tz" in body()).toBe(false);
+    // ...and the day still goes, so the streak counts even unexplained.
+    expect(body().local_day).toBe("2026-07-05");
   });
 });
 

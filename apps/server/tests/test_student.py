@@ -17,7 +17,9 @@ from app.student.baseline import (
     trend_per_week,
 )
 from app.student.model import (
+    SCHEMA_VERSION,
     AnalysisRecord,
+    PerformanceStatistics,
     PracticeSession,
     Recommendation,
     SkillEstimate,
@@ -757,6 +759,61 @@ def test_a_session_without_a_local_day_still_folds_on_the_stamps_day():
     assert model.stats.current_streak_days == 2
 
 
+def test_a_tokyo_evening_counts_on_the_local_day_and_names_its_clock():
+    """23:30 in Tokyo is 14:30Z the same day, but the evening after — 00:10 on
+    the 7th — is 15:10Z on the 6th. A UTC fold sees the 5th and the 6th, two
+    consecutive days; the student sees Sunday and Tuesday, a day missed. The
+    zone rides with the day so the stats can say which clock those days are
+    days on."""
+    upd = BaselineUpdater()
+    model = StudentModel(user_id=1)
+    evenings = (("2026-07-05T14:30:00.000Z", "2026-07-05"),   # Sun 23:30 JST
+                ("2026-07-06T15:10:00.000Z", "2026-07-07"))   # Tue 00:10 JST
+    for i, (stamp, day) in enumerate(evenings):
+        ses = PracticeSession(id=f"jp{i}", user_id=1, duration_minutes=20.0,
+                              started_at=stamp, local_day=day, tz="Asia/Tokyo")
+        model.stats = upd.update(model, ses).stats
+    assert model.stats.current_streak_days == 1, "the UTC clock joined Sunday to Tuesday"
+    assert model.stats.last_session_day == "2026-07-07"
+    assert model.stats.streak_tz == "Asia/Tokyo"
+
+    # The zone is the newest one named; a session without one leaves it alone.
+    ses = PracticeSession(id="jp2", user_id=1, duration_minutes=20.0,
+                          started_at="2026-07-07T15:10:00.000Z", local_day="2026-07-08")
+    model.stats = upd.update(model, ses).stats
+    assert model.stats.current_streak_days == 2
+    assert model.stats.streak_tz == "Asia/Tokyo"
+    ses = PracticeSession(id="jp3", user_id=1, duration_minutes=20.0,
+                          started_at="2026-07-09T02:00:00.000Z", local_day="2026-07-09",
+                          tz="Europe/Paris")
+    model.stats = upd.update(model, ses).stats
+    assert model.stats.streak_tz == "Europe/Paris"
+
+
+def test_a_stored_session_reads_back_in_both_schema_shapes():
+    """The log outlives every build. A v1 row has neither day nor zone; a v2 row
+    has both. One reader takes both: the v1 row folds on its stamp's UTC day
+    with no zone, the v2 row on the day it names — and each keeps the version
+    it was written with, since the reader does not rewrite."""
+    v1 = {"id": "ses_v1", "user_id": 1, "started_at": "2026-07-01T23:30:00.000Z",
+          "duration_minutes": 20.0, "source": "studio", "schema_version": 1}
+    old = PracticeSession.from_dict(v1)
+    assert (old.local_day, old.tz, old.schema_version) == ("", "", 1)
+    assert old.day_key() == "2026-07-01"
+
+    new = PracticeSession(id="ses_v2", user_id=1, started_at="2026-07-01T23:30:00.000Z",
+                          duration_minutes=20.0, local_day="2026-07-02", tz="Asia/Tokyo")
+    assert new.schema_version == SCHEMA_VERSION == 2
+    again = PracticeSession.from_dict(new.to_dict())
+    assert (again.local_day, again.tz, again.schema_version) == ("2026-07-02", "Asia/Tokyo", 2)
+    assert again.day_key() == "2026-07-02"
+
+    # ...and the stats row the fold writes reads back with a zone, or without one.
+    assert PerformanceStatistics.from_dict({"sessions_count": 3}).streak_tz == ""
+    assert PerformanceStatistics.from_dict(
+        {"sessions_count": 3, "streak_tz": "Asia/Tokyo"}).streak_tz == "Asia/Tokyo"
+
+
 def test_a_local_day_ahead_of_utc_is_not_a_future_watermark():
     """East of the date line the student's day is UTC's tomorrow every morning.
     The guard that drops a wrong-clock watermark must not drop that — it used to
@@ -825,6 +882,81 @@ def test_the_local_day_rides_through_the_api(client):
     assert r.status_code == 202, r.text
     _poll_rebuild(client, r.json()["job_id"], auth)
     assert client.get("/student/model", headers=auth).json()["stats"]["current_streak_days"] == 2
+
+
+def test_the_zone_rides_through_the_api_and_the_stats_name_it(client):
+    """The client sends the zone beside the day; it is stored on the session,
+    the stats the Account tab reads say which zone the streak is counted in,
+    and a row from before clients sent days (schema 1) replays alongside the
+    new ones, on the only day it has, without a zone of its own."""
+    import json
+
+    from app.student import store
+
+    auth = register(client, "tokyo")
+    r = client.post("/student/sessions", headers=auth, json={
+        "started_at": "2026-07-06T15:10:00.000Z", "local_day": "2026-07-07",
+        "tz": "Asia/Tokyo", "duration_minutes": 20, "source": "studio",
+    })
+    assert r.status_code == 201, r.text
+    assert r.json()["session"]["tz"] == "Asia/Tokyo"
+    assert r.json()["session"]["schema_version"] == SCHEMA_VERSION
+    stats = client.get("/student/model", headers=auth).json()["stats"]
+    assert stats["streak_tz"] == "Asia/Tokyo"
+    assert stats["current_streak_days"] == 1
+
+    conn = store.connect()
+    try:
+        uid = conn.execute("SELECT user_id FROM student_sessions LIMIT 1").fetchone()[0]
+        row = conn.execute(
+            "SELECT payload, schema_version FROM student_sessions WHERE user_id = ?", (uid,)
+        ).fetchone()
+        assert row["schema_version"] == SCHEMA_VERSION
+        assert json.loads(row["payload"])["tz"] == "Asia/Tokyo"
+        # A row an older build wrote: no day, no zone, schema 1. On the stamp's
+        # UTC clock — the only clock it has — it sits two days before.
+        legacy = {"id": "ses_legacy", "user_id": uid, "started_at": "2026-07-05T14:30:00.000Z",
+                  "duration_minutes": 20.0, "source": "studio", "schema_version": 1}
+        conn.execute(
+            "INSERT INTO student_sessions (id, user_id, started_at, payload, schema_version)"
+            " VALUES (?, ?, ?, ?, ?)",
+            ("ses_legacy", uid, legacy["started_at"], json.dumps(legacy), 1),
+        )
+        conn.commit()
+        shapes = {s.id: (s.local_day, s.tz, s.schema_version)
+                  for s in store.list_sessions(conn, uid)}
+    finally:
+        conn.close()
+    assert shapes["ses_legacy"] == ("", "", 1)
+    assert len(shapes) == 2
+
+    r = client.post("/student/rebuild", headers=auth)
+    assert r.status_code == 202, r.text
+    assert _poll_rebuild(client, r.json()["job_id"], auth)["result"]["replayed_sessions"] == 2
+    stats = client.get("/student/model", headers=auth).json()["stats"]
+    # The legacy row's UTC day (the 5th) and the new row's local day (the 7th):
+    # the mixed log folds, and the zone named is the one that was named.
+    assert stats["sessions_count"] == 2
+    assert stats["last_session_day"] == "2026-07-07"
+    assert stats["streak_tz"] == "Asia/Tokyo"
+
+
+def test_a_zone_that_is_not_a_zone_name_is_refused(client):
+    """Folded verbatim into the stats row every model read parses, so it is
+    bounded and shaped like a zone name — and nothing more, since the server's
+    tzdata is not the device's and the take matters more than its label."""
+    auth = register(client, "zoned")
+    body = {"started_at": "2026-07-05T23:50:00.000Z", "local_day": "2026-07-06",
+            "duration_minutes": 20}
+    for bad in ("", "Asia/", "/Tokyo", "Asia//Tokyo", "a zone", "x" * 65, "<b>"):
+        r = client.post("/student/sessions", headers=auth, json=body | {"tz": bad})
+        assert r.status_code == 422, (bad, r.text)
+    for fine in ("Asia/Tokyo", "America/Argentina/Buenos_Aires", "Etc/GMT+9", "UTC",
+                 "America/Port-au-Prince"):
+        r = client.post("/student/sessions", headers=auth, json=body | {"tz": fine})
+        assert r.status_code == 201, (fine, r.text)
+    # No zone at all is an older client, and still lands.
+    assert client.post("/student/sessions", headers=auth, json=body).status_code == 201
 
 
 def test_one_progress_snapshot_per_day_is_the_students_day(client):
@@ -1256,12 +1388,12 @@ def test_a_rebuild_keeps_the_fields_this_build_does_not_know(client):
                                  duration_minutes=12.0, source="karaoke",
                                  analyses=[analysis(report())]).to_dict()
         future["click_bpm"] = 92
-        future["schema_version"] = 2
+        future["schema_version"] = SCHEMA_VERSION + 1
         future["analyses"][0]["engine_detail"] = {"warp": "dtw-2"}
         conn.execute(
             "INSERT INTO student_sessions (id, user_id, started_at, payload, schema_version)"
             " VALUES (?, ?, ?, ?, ?)",
-            ("ses_future", uid, future["started_at"], json.dumps(future), 2),
+            ("ses_future", uid, future["started_at"], json.dumps(future), SCHEMA_VERSION + 1),
         )
         conn.commit()
     finally:
@@ -1283,7 +1415,7 @@ def test_a_rebuild_keeps_the_fields_this_build_does_not_know(client):
     assert payload["analyses"][0]["engine_detail"] == {"warp": "dtw-2"}
     # ...while the derived fields were re-derived, as a replay is for.
     assert payload["summary"]["engine"]
-    assert payload["schema_version"] == 2
+    assert payload["schema_version"] == SCHEMA_VERSION + 1
 
 
 def test_the_rebuild_has_a_per_account_brake(client, monkeypatch):

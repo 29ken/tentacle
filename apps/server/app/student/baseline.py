@@ -672,7 +672,25 @@ class BaselineUpdater(StudentModelUpdater):
         # client now sends the day on its own clock; a session without one (an
         # older client, an older row on replay) falls back to the stamp's day,
         # which is all it ever had.
+        #
+        # The log is therefore mixed for a while: rows posted before the client
+        # sent days count on UTC days, rows after it on local days. The seam is
+        # the first local-day session after the last UTC-day one, and it is off
+        # by a day exactly once, for a student whose practice hour sits on the
+        # other side of 00:00Z: west of Greenwich an evening's UTC day is the
+        # local tomorrow, so the next local evening reads as the same day (gap 0,
+        # the count holds a day late); east of it a morning's UTC day is the local
+        # yesterday, so the next local morning reads as two days on (gap 2, the
+        # count restarts). It heals by itself: from then on every row has a day,
+        # and a replay of rows re-posted with days folds them all on the
+        # student's clock. Old rows are not re-bucketed here; `tz` on the newer
+        # ones is what would let a later pass do that.
         today = _day(session.day_key())
+        # Remember the clock the day was read on, newest session that named one.
+        # This is what lets the API say which zone the streak is counted in, and
+        # "" tells a reader the count so far has only ever seen UTC days.
+        if session.tz:
+            stats.streak_tz = session.tz
         last = _day(prev.last_session_day or prev.last_session_at or "")
         # A watermark in the FUTURE is a device's clock, not practice: left standing
         # it never moves (nothing real is ever `>=` it), so every later session reads
