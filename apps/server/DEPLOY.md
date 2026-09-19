@@ -42,6 +42,16 @@ your merged code  ── deploy.sh ─▶   ECR   ──▶   ECS Fargate SPOT t
   `cdn.jointentacle.com`), `cert` (wildcard ACM), `db` (Aurora), `ecr` (registry),
   `ecs` (Fargate Spot task + tunnel). Change infra by editing those and running
   `aws cloudformation deploy`.
+- **`AllowedCidr` has no default** in `db.yaml` and `db-analytics.yaml` — it is the one
+  address allowed to reach Postgres while the instance is public, and a home IP does
+  not belong in the repo. An existing stack keeps the value it has (`deploy` sends
+  UsePreviousValue for any parameter you do not name), so routine updates need nothing.
+  A **fresh** deploy of either stack must pass it:
+
+  ```bash
+  aws cloudformation deploy --template-file infra/aws/db.yaml --stack-name tentacle-db \
+    --parameter-overrides AllowedCidr=203.0.113.7/32 PubliclyAccessible=false   # your IP
+  ```
 
 ## Deploy a code change
 

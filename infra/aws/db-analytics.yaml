@@ -16,13 +16,15 @@ Parameters:
     Description: At least two subnets in different AZs (default-VPC subnets) - same as tentacle-db.
   AllowedCidr:
     Type: String
-    Default: 116.67.189.108/32
     Description: >
-      Dev IP allowed to reach Postgres (to create/inspect the DB). The ECS task's own
-      path is NOT automatic: it is added by ecs.yaml only when this stack's
-      DbSecurityGroupId output is passed to its AnalyticsDbSecurityGroupId parameter,
-      which is one of the three steps in ecs.yaml's TENTACLE_ANALYTICS_DB comment.
-      Only has any effect while PubliclyAccessible is true.
+      Required — your current IP, e.g. 203.0.113.7/32, allowed to reach Postgres (to
+      create/inspect the DB). No Default, for the reason db.yaml gives: an address in
+      the repo outlives the lease that made it yours. An existing stack keeps its
+      value; a fresh deploy must pass `--parameter-overrides AllowedCidr=...`. The
+      ECS task's own path is NOT automatic: it is added by ecs.yaml only when this
+      stack's DbSecurityGroupId output is passed to its AnalyticsDbSecurityGroupId
+      parameter, which is one of the three steps in ecs.yaml's TENTACLE_ANALYTICS_DB
+      comment. Only has any effect while PubliclyAccessible is true.
   PubliclyAccessible:
     Type: String
     Default: 'false'

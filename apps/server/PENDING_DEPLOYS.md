@@ -89,6 +89,13 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [x] **`AllowedCidr` has no default in the two DB templates — NO DEPLOY NEEDED.** No
+      stack action for existing stacks: `aws cloudformation deploy` sends UsePreviousValue
+      for a parameter it is not given, so `tentacle-db` keeps the /32 it has. A FRESH deploy
+      of `db.yaml` or `db-analytics.yaml` must now pass `--parameter-overrides
+      AllowedCidr=<your ip>/32` (DEPLOY.md shows it). **Verify:** `aws cloudformation
+      describe-stacks --stack-name tentacle-db --query 'Stacks[0].Parameters'` still
+      lists the AllowedCidr value after the next update of that stack.
 - [x] **The iOS privacy manifest is held to the code — NO DEPLOY NEEDED.** Native
       source + a test: `PrivacyInfo.xcprivacy` drops Performance Data (Sentry tracing is
       off) and declares the username as a linked User ID; `tests/test_privacy_manifest.py`

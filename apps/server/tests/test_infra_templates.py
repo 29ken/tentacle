@@ -15,6 +15,7 @@ sugar for — `!Ref X` becomes {"Ref": "X"} — which is also easier to assert a
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import yaml
@@ -136,6 +137,57 @@ def test_the_api_can_take_its_database_group_from_the_stack_that_owns_it():
 
     group = ecs["Resources"]["DbIngressFromTask"]["Properties"]["GroupId"]
     assert "Fn::ImportValue" in json.dumps(group), "the id can only be pasted in"
+
+
+_IPV4 = re.compile(r"^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:/(\d{1,2}))?\s*$")
+
+
+def _is_a_real_host_address(value) -> bool:
+    """An IPv4 literal that names a specific machine on the internet — as opposed to
+    the RFC 5737 documentation blocks (203.0.113.0/24, 198.51.100.0/24, 192.0.2.0/24),
+    which exist so an example can be written down without pointing at anyone."""
+    m = _IPV4.match(str(value))
+    if not m:
+        return False
+    a, b, c, _d, bits = m.groups()
+    a, b, c = int(a), int(b), int(c)
+    documentation = (a, b, c) in ((203, 0, 113), (198, 51, 100), (192, 0, 2))
+    return not documentation and (bits is None or int(bits) > 8)
+
+
+def test_no_template_ships_a_host_address_as_a_parameter_default():
+    """Both database templates used to default AllowedCidr to the developer's home
+    address. A default is a value the repository asserts on every fresh deploy, and a
+    residential IP is not a property of the infrastructure: the lease moves, the next
+    holder of the address has a rule in a production security group with their name
+    on it, and the address itself is personal data sitting in a public-ish tree. The
+    deployer supplies it, every time, and an existing stack keeps whatever it has
+    (`aws cloudformation deploy` sends UsePreviousValue for a parameter it is not
+    given). Examples in descriptions use the documentation ranges, which this test
+    lets through on purpose."""
+    offenders = []
+    for path in sorted(INFRA.glob("*.yaml")):
+        template = yaml.load(path.read_text(), Loader=_CfnLoader)
+        for name, param in template.get("Parameters", {}).items():
+            if "Default" in param and _is_a_real_host_address(param["Default"]):
+                offenders.append(f"{path.name}: {name} = {param['Default']}")
+    assert not offenders, (
+        "parameter default(s) naming a specific host — drop the Default and pass the "
+        "value at deploy time:\n  " + "\n  ".join(offenders)
+    )
+
+
+def test_the_database_access_range_is_required_and_says_so():
+    """The parameter with no default has to tell the deployer that, or the first fresh
+    deploy fails on a required-parameter error with no hint that this is deliberate."""
+    for name in ("db", "db-analytics"):
+        param = _template(name)["Parameters"]["AllowedCidr"]
+        assert "Default" not in param, f"{name}.yaml: AllowedCidr has a Default again"
+        description = param["Description"]
+        assert "Required" in description and "AllowedCidr=" in description, (
+            f"{name}.yaml: AllowedCidr's description does not say it is required and how "
+            "to pass it"
+        )
 
 
 def test_the_registry_keeps_a_build_to_roll_back_to():
