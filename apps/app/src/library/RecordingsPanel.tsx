@@ -541,7 +541,7 @@ const renameInputStyle: CSSProperties = {
   borderRadius: 8,
   background: "rgba(0,0,0,.4)",
   color: "#fff",
-  fontSize: 14, // px on purpose: a control, not a label — see the 16px zoom guard on textInputStyle
+  fontSize: 16, // px on purpose: 16px keeps iOS from zooming the page on focus (a control, not a label)
   padding: "3px 6px",
 };
 

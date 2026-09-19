@@ -7629,7 +7629,7 @@ const topBarNameInputStyle: CSSProperties = {
   maxWidth: "100%",
   width: "min(60vw, 360px)",
   color: "#fff",
-  fontSize: 14, // px on purpose: a control, not a label — see the 16px zoom guard on textInputStyle
+  fontSize: 16, // px on purpose: 16px keeps iOS from zooming the page on focus (a control, not a label)
   fontFamily: "inherit",
   textAlign: "center",
   padding: "1px 8px",

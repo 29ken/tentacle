@@ -812,7 +812,7 @@ const sigSelectStyle: CSSProperties = {
   background: "rgba(255,255,255,.12)",
   color: "#fff",
   fontFamily: "inherit",
-  fontSize: 13, // px on purpose: a control, not a label — see the 16px zoom guard on textInputStyle
+  fontSize: 16, // px on purpose: 16px keeps iOS from zooming the page on focus (a select is a form control too)
   lineHeight: 1,
   textAlign: "center",
   textAlignLast: "center",

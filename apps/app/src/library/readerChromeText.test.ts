@@ -47,6 +47,24 @@ describe("numeric fontSize in the library's reader chrome", () => {
     expect(unexplained).toEqual([]);
   });
 
+  it("sits AT the zoom guard when it cites it: 16, never below", () => {
+    // The guard is a threshold, not a category. iOS zooms the page on focus for any form
+    // control under 16px, so a 13px select or a 14px input "kept px for the zoom guard"
+    // gets the zoom AND misses the setting — the comment cites a protection the value
+    // does not provide. A control that must be smaller than 16px is not an exception
+    // here; it is rem, and it zooms.
+    const below: string[] = [];
+    for (const file of walk(HERE)) {
+      const lines = readFileSync(file, "utf8").split("\n");
+      lines.forEach((line, i) => {
+        const m = /fontSize:\s*(\d+)/.exec(line);
+        if (!m || !/zoom/i.test(`${lines[i - 1] ?? ""}\n${line}`)) return;
+        if (Number(m[1]) < 16) below.push(`${file.slice(HERE.length)}:${i + 1}: ${line.trim()}`);
+      });
+    }
+    expect(below).toEqual([]);
+  });
+
   it("still lets the chrome's text scale: the menu label is rem", () => {
     // One canary from the shared menu module, so a wholesale revert to px reads as a
     // failure with a name rather than a list of sixty lines.
