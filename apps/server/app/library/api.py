@@ -14,6 +14,7 @@ import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -632,6 +633,24 @@ _IMPORT_QUOTA_LOCK = 0x494D5054
 # the field turns that into a 422 the caller can see, well below the column's range.
 MAX_REV = 2_000_000_000
 
+# When the compatibility shim in put_marks — the looser guard for a client that omits
+# `base_rev` — stops being honoured. That guard is the comparison that lost a lesson's
+# markings (see put_marks), so it cannot stay open for ever; but the school pilot runs
+# to November 2026 on phones and iPads nobody can force to update, and a device that is
+# refused mid-pilot silently stops uploading marks with only the unsynced badge to say
+# so. The date is the first day after the pilot ends. From then on a legacy push is
+# answered 426 with a sentence the client shows verbatim, so the person knows to update
+# rather than wondering why the badge never clears.
+LEGACY_MARKS_CUTOFF = datetime(2026, 12, 1, tzinfo=timezone.utc)
+LEGACY_MARKS_UPGRADE_DETAIL = "update Tentacle to keep your markings in sync"
+
+
+def _utcnow() -> datetime:
+    """The clock the cutoff is judged against — one seam, so a test can stand on
+    either side of the date instead of waiting for it."""
+    return datetime.now(timezone.utc)
+
+
 
 class MarkDocIn(BaseModel):
     score_id: str
@@ -742,11 +761,18 @@ def put_marks(body: MarkDocIn, user=Depends(classroom_user)) -> MarkDocOut:
     A client that omits `base_rev` altogether predates this and keeps the old guard: the
     stored rev must not be ahead of the incoming one. That is the unsound comparison
     above, kept because an app already on a phone has to go on syncing across a server
-    roll — it is a compatibility shim, not the contract.
+    roll — it is a compatibility shim, not the contract, and it closes on
+    LEGACY_MARKS_CUTOFF: from that date the push is a 426 Upgrade Required, and the
+    client shows the detail sentence in place of retrying.
     """
     sid = _clean_score_id(body.score_id)
     if not marksdb.configured():
         raise HTTPException(503, "annotation sync isn't available on this server")
+    # The legacy path is refused before the document is even weighed: a build too old
+    # to send `base_rev` has nothing to merge against, so there is no write to attempt,
+    # and the answer must be the same whatever the payload.
+    if "base_rev" not in body.model_fields_set and _utcnow() >= LEGACY_MARKS_CUTOFF:
+        raise HTTPException(426, LEGACY_MARKS_UPGRADE_DETAIL)
     size = len(body.doc.encode("utf-8"))
     if marksdb.MAX_MARK_BYTES and size > marksdb.MAX_MARK_BYTES:
         raise HTTPException(413, "that score's markings are too large to store")
