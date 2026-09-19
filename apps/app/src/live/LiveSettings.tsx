@@ -111,7 +111,7 @@ export function LiveSettingsBar({
               options={partChoice!.parts.map((p, i) => ({ value: String(p.index), label: labels[i] }))}
             />
           </label>
-          <span className="hint" style={{ fontSize: 12 }}>
+          <span className="hint" style={{ fontSize: "0.75rem" }}>
             you're graded on this part; the others can play under you
           </span>
         </div>
@@ -166,7 +166,7 @@ export function LiveSettingsBar({
           />
           I'm using headphones
         </label>
-        <span className="hint" style={{ fontSize: 12 }}>
+        <span className="hint" style={{ fontSize: "0.75rem" }}>
           {settings.onSpeaker
             ? "audio is on the speaker — guide off so it can't bleed into the mic"
             : settings.headphones?.likely
@@ -175,7 +175,7 @@ export function LiveSettingsBar({
                 ? "guide audio enabled"
                 : "guide audio needs headphones (would bleed into the mic)"}
         </span>
-        <button className="tonal" style={{ fontSize: 12 }} disabled={disabled} onClick={settings.recheck}>
+        <button className="tonal" style={{ fontSize: "0.75rem" }} disabled={disabled} onClick={settings.recheck}>
           Re-check
         </button>
         <CalibrateLatencyButton disabled={disabled} />
@@ -234,29 +234,29 @@ export function CalibrateLatencyButton({ disabled }: { disabled?: boolean }) {
     <span className="row" style={{ gap: 8, alignItems: "center" }}>
       <button
         className="tonal"
-        style={{ fontSize: 12 }}
+        style={{ fontSize: "0.75rem" }}
         disabled={disabled || status === "running" || onSilent}
         onClick={run}
       >
         {status === "running" ? "Calibrating…" : inputMs > 0 ? `Latency: ${inputMs} ms` : "Calibrate latency"}
       </button>
       {onSilent && status !== "running" && (
-        <span className="hint" style={{ fontSize: 12 }}>
+        <span className="hint" style={{ fontSize: "0.75rem" }}>
           🔇 turn off silent mode to calibrate — it has to play clicks the mic can hear
         </span>
       )}
       {!onSilent && status !== "running" && routeName && !routeCalibrated && (
-        <span className="hint" style={{ fontSize: 12 }}>
+        <span className="hint" style={{ fontSize: "0.75rem" }}>
           🎧 {routeName}: this output has no calibration of its own yet — recalibrate here
         </span>
       )}
       {inputMs > 0 && status !== "running" && (
-        <button className="tonal" style={{ fontSize: 12 }} disabled={disabled} onClick={clear} title="Clear calibration">
+        <button className="tonal" style={{ fontSize: "0.75rem" }} disabled={disabled} onClick={clear} title="Clear calibration">
           ✕
         </button>
       )}
       {msg && (
-        <span className="hint" style={{ fontSize: 12, color: status === "error" ? "var(--status-bad)" : undefined }}>
+        <span className="hint" style={{ fontSize: "0.75rem", color: status === "error" ? "var(--status-bad)" : undefined }}>
           {msg}
         </span>
       )}

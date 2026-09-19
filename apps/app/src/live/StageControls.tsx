@@ -410,6 +410,10 @@ const panelHeadStyle: CSSProperties = {
   marginBottom: 2,
 };
 
+// The ✕ is a glyph, not a label: its font-size is its width inside a 30px
+// circle, so it stays px while the panel's title and hints follow the text-size
+// setting in rem. Scaled up it would crowd the circle; scaled down it would
+// float in it.
 const panelCloseStyle: CSSProperties = {
   width: 30,
   height: 30,

@@ -703,6 +703,10 @@ const subTextStyle: CSSProperties = {
   opacity: 0.75,
 };
 
+// A 44px tap target holding a single ✕ glyph. The glyph's font-size is its
+// width, so it stays px while the title and subtitle beside it follow the
+// text-size setting in rem — a bigger glyph would not make the button any
+// easier to hit, only crowd the circle.
 const barBtnStyle: CSSProperties = {
   minWidth: 44,
   height: 44,
