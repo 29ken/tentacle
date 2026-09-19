@@ -21,14 +21,14 @@ const DEEP = readFileSync(new URL("./skins/deep.css", import.meta.url), "utf8");
 
 /** What a token resolves to for one selector. The palette is split over several
  *  blocks per theme, and the last declaration wins, so take the last. */
-function tokenIn(selector: string, name: string): string {
+function tokenIn(selector: string, name: string, css = CSS): string {
   let found: string | null = null;
-  let at = CSS.indexOf(`${selector} {`);
+  let at = css.indexOf(`${selector} {`);
   while (at !== -1) {
-    const body = CSS.slice(at, CSS.indexOf("\n}", at));
+    const body = css.slice(at, css.indexOf("\n}", at));
     const m = body.match(new RegExp(`${name}:\\s*([^;]+);`));
     if (m) found = m[1].trim();
-    at = CSS.indexOf(`${selector} {`, at + 1);
+    at = css.indexOf(`${selector} {`, at + 1);
   }
   if (found == null) throw new Error(`${name} not found in ${selector}`);
   return found;
@@ -37,10 +37,10 @@ function tokenIn(selector: string, name: string): string {
 /** …and the colour that token ends up painting: both dark palettes declare the
  *  grade INK as the grade hue (`--grade-green-on: var(--grade-green)`), so a
  *  pair can only be measured once that indirection has been followed. */
-function colorIn(selector: string, name: string): string {
-  let v = tokenIn(selector, name);
+function colorIn(selector: string, name: string, css = CSS): string {
+  let v = tokenIn(selector, name, css);
   for (let hops = 0; v.startsWith("var(") && hops < 4; hops++) {
-    v = tokenIn(selector, v.slice(4, v.indexOf(")")).trim());
+    v = tokenIn(selector, v.slice(4, v.indexOf(")")).trim(), css);
   }
   return v;
 }
@@ -75,6 +75,11 @@ const PAIRS: [string, string, string, number][] = [
   ["--grade-green", "--on-grade-green", "html.dark", 3],
   ["--grade-green", "--on-grade-green", "html[data-cb]", 3],
   ["--grade-green", "--on-grade-green", "html[data-cb].dark", 3],
+  // brass as TEXT: the darker cut every caption/kicker/label set in brass uses.
+  // The brand --accent itself is 3.6:1 on the parchment — a fill or a glyph, not
+  // a word — and this is the token that keeps the words off it.
+  ["--md-surface", "--accent-text", ":root", 4.5],
+  ["--md-surface", "--accent-text", "html.dark", 4.5],
 ];
 
 /**
@@ -101,6 +106,68 @@ describe("on-colours clear WCAG in both themes", () => {
       expect(contrast(colorIn(sel, bg), colorIn(sel, fg))).toBeGreaterThanOrEqual(floor);
     });
   }
+  // The Deep skin re-points --accent-text at its own teal rather than inherit
+  // the brass — so the teal has to carry text on the skin's page by itself.
+  for (const sel of ['html[data-skin="deep"]', 'html[data-skin="deep"].dark']) {
+    it(`--accent-text on --md-surface in ${sel}`, () => {
+      const bg = colorIn(sel, "--md-surface", DEEP);
+      const fg = colorIn(sel, "--accent-text", DEEP);
+      expect(contrast(bg, fg)).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+});
+
+/**
+ * Where brass is a WORD, it is --accent-text; --accent is for fills, borders,
+ * rings and glyphs. These are the rules that colour text: a caption, a kicker,
+ * a tab label, a link-styled button, a picked row's title. A new `color:
+ * var(--accent)` on one of them puts a 3.6:1 word back on the parchment, so
+ * the rule bodies are read here rather than trusted. The brand dot, the medal
+ * ring, the icon discs and the nav's active ICON are deliberately absent —
+ * non-text, 3:1 floor, which the brass clears.
+ */
+describe("brass text uses the text cut", () => {
+  const TEXT_RULES: [string, string][] = [
+    ["styles.css", ".badge-slot-tag"],
+    ["styles.css", ".acct-bar.is-today em"],
+    ["styles.css", ".acct-glim"],
+    ["styles.css", ".acct-quest-meta em"],
+    ["styles.css", ".acct-medal-caption"],
+    ["styles.css", ".acct-medal-new"],
+    ["styles.css", ".acct-bar-btn.is-selected em"],
+    ["styles.css", ".acct-milestone-kind.is-saved"],
+    ["styles.css", ".practice-music-link"],
+    ["styles.css", ".studio-now-kicker"],
+    ["styles.css", ".picker-row-on .picker-row-go"],
+    ["styles.css", ".picker-row-on .picker-row-title"],
+    ["styles.css", ".hb-tile-go"],
+    ["styles.css", ".bottom-nav-item.active .bottom-nav-label"],
+    ["styles.css", ".lib-sheet-new"],
+    ["skins/skins.css", ".sk-more"],
+    ["skins/skins.css", ".sk-spot-kicker"],
+    ["skins/skins.css", ".sk-tile-go"],
+  ];
+  const sheet = (name: string) => (name === "styles.css" ? CSS : SKINS);
+  /** The body of the (last) rule opened by exactly this selector. */
+  const ruleBody = (css: string, sel: string) => {
+    const at = css.lastIndexOf(`\n${sel} {`);
+    if (at === -1) throw new Error(`no rule ${sel}`);
+    return css.slice(at, css.indexOf("\n}", at));
+  };
+  for (const [name, sel] of TEXT_RULES) {
+    it(`${sel} in ${name}`, () => {
+      const body = ruleBody(sheet(name), sel);
+      expect(body).not.toMatch(/color:\s*var\(--accent\)/);
+      expect(body).toMatch(/color:\s*var\(--accent-text\)/);
+    });
+  }
+
+  // The idle tab label. The muted ink is 4.52:1 on the bar — at full strength
+  // and not a percent less — so the label may not share the icon's 82% fade.
+  it("the idle bottom-nav label is the full muted ink", () => {
+    const body = ruleBody(CSS, ".bottom-nav-item:not(.active):not(.bottom-nav-primary) .bottom-nav-label");
+    expect(body).toMatch(/color:\s*var\(--md-on-surface-variant\);/);
+  });
 });
 
 /** The selector a declaration sits under — everything between the brace that

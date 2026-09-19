@@ -14,6 +14,12 @@
 html[data-skin="deep"] {
   --accent: #0e7f74;
   --on-accent: #eafaf7;
+  /* styles.css darkens the brass for text (--accent-text); left undeclared
+     here the skin would inherit that BRASS for its captions and kickers while
+     everything around them is teal. The teal clears the 4.5:1 text floor on
+     the white page by itself (4.88:1), so both Deep palettes point the token
+     at their own --accent. */
+  --accent-text: var(--accent);
   --mint-container: #d9e8e6;
   --on-mint-container: #103a35;
   --md-primary: #133c40;
@@ -63,6 +69,7 @@ html[data-skin="deep"] {
 html[data-skin="deep"].dark {
   --accent: #3fe0c8;
   --on-accent: #04211c;
+  --accent-text: var(--accent);
   --mint-container: #0f2b33;
   --on-mint-container: #bfe8e2;
   --md-primary: #d7f3ee;
