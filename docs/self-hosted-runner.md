@@ -73,7 +73,7 @@ and neither could any server PR behind it. One-time, as the runner's user:
 
 ```bash
 brew install colima docker docker-buildx
-colima start --arch aarch64 --cpu 2 --memory 4    # a VM; arm64 to match Fargate
+colima start --arch aarch64 --cpu 2 --memory 4 --disk 20   # a VM; arm64 to match Fargate
 brew services start colima                         # so it survives a reboot
 docker info                                        # must succeed before the next step
 gh variable set CI_CONTAINER_RUNTIME --body ready  # releases the hold; the job now RUNS
@@ -88,6 +88,31 @@ Desktop wants a logged-in GUI session, Colima is a `brew services` daemon. The j
 also diffs the image's `pip freeze` against the lock; a mismatch is a platform-marker
 difference in the lock, fixed by regenerating it inside the image
 (`apps/server/scripts/lock_requirements.sh` does that once Docker is present).
+
+### Disk hygiene on the host
+
+The host disk is the binding constraint on this machine (ci.yml says so where it sweeps
+venvs), and on 2026-09-15 it hit 99% in the middle of an `xcodebuild`. Most of what fills it
+is not anyone's files but caches that regrow on a clock: a ~700 MB server venv per
+`requirements` hash per week, three runners' checkouts, npm's tarball cache, and — the big
+one — Colima's data disk. That disk is a **sparse 100 GB file** (`--disk` caps it; the
+default is 100) that grows as Docker writes layers and never shrinks by itself: after a
+week of image builds it held 16 GB for 2 GB of images. `fstrim` inside the VM hands the
+freed blocks back to the host, so the fix is hygiene, not a bigger disk.
+
+`infra/runner/host-cleanup.sh` does that hygiene, once a week, as the runner's user:
+
+```bash
+infra/runner/host-cleanup.sh              # run once, now; prints to ~/Library/Logs/tentacle-host-cleanup.log
+infra/runner/host-cleanup.sh --install    # launchd, Sundays 03:30 (a missed run fires at the next wake)
+```
+
+It removes only what no running job can hold — venvs by the workflow's own 8-idle-day rule,
+dangling images and week-old containers/build cache, then `fstrim`; Claude Code job scratch
+idle 14+ days; the npm cache past 3 GB; week-old updater leftovers; `brew cleanup`. It
+never touches Xcode's device symbols, Claude Desktop's VM bundle, the Colima VM itself, or
+the owner's apps and downloads — and it logs each of those sizes at the end of every run so a
+full disk is never a mystery. `--uninstall` removes the schedule.
 
 ## What the workflow does
 
