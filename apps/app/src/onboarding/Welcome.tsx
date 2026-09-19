@@ -917,7 +917,7 @@ export function Welcome({ onClose }: { onClose: (context?: "setup") => void }) {
                     gap: 10,
                     margin: "14px 0",
                     opacity: 0.7,
-                    fontSize: 13,
+                    fontSize: "0.8125rem",
                   }}
                 >
                   <span style={{ flex: 1, height: 1, background: "currentColor", opacity: 0.25 }} />

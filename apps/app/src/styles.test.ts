@@ -178,6 +178,25 @@ function ruleOf(css: string, at: number): string {
   return css.slice(before + 1, brace).trim();
 }
 
+/** Every source file under src/, with its path relative to src/. Two scans read
+ *  them: the inline font sizes below and the inline tokens at the bottom. */
+const walk = (dir: string, out: { file: string; text: string; test: boolean }[]) => {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) walk(full, out);
+    else if (/\.tsx?$/.test(name)) {
+      out.push({
+        file: full.slice(src.length),
+        text: readFileSync(full, "utf8"),
+        test: /\.test\.tsx?$/.test(name),
+      });
+    }
+  }
+  return out;
+};
+const src = new URL(".", import.meta.url).pathname;
+const files = walk(src, []);
+
 /**
  * Settings → Text size only reaches text sized in rem: it is one
  * `html { font-size: calc(100% * …) }` rule and nothing else. A px font-size is
@@ -205,6 +224,24 @@ describe("the text-size setting", () => {
       expect(text.map((m) => m[0])).toEqual([]);
     });
   }
+
+  /**
+   * The same hole, inline. `style={{ fontSize: 13 }}` is 13px whatever the
+   * setting says, and a label or a hint sized that way is one the reader's
+   * choice never reaches — the "or" between the sign-in buttons and the
+   * recorder's error line both were. Text goes in rem (px/16); what stays in px
+   * is a glyph whose font-size is its width, or the 16px that keeps iOS from
+   * zooming an input, and there is none of either in these folders.
+   */
+  const inlinePx = (dir: string) =>
+    files
+      .filter((f) => !f.test && f.file.startsWith(dir))
+      .flatMap((f) => [...f.text.matchAll(/fontSize:\s*\d/g)].map(() => f.file));
+  it("reaches every inline fontSize in this section's components", () => {
+    for (const dir of ["ui/", "onboarding/", "skins/", "components/", "notifications/"]) {
+      expect(inlinePx(dir)).toEqual([]);
+    }
+  });
 });
 
 /**
@@ -221,22 +258,6 @@ describe("the text-size setting", () => {
 describe("every token a stylesheet asks for", () => {
   const sheets = [CSS, SKINS, DEEP].join("\n");
   const declared = new Set([...sheets.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
-  const walk = (dir: string, out: { file: string; text: string; test: boolean }[]) => {
-    for (const name of readdirSync(dir)) {
-      const full = join(dir, name);
-      if (statSync(full).isDirectory()) walk(full, out);
-      else if (/\.tsx?$/.test(name)) {
-        out.push({
-          file: full.slice(src.length),
-          text: readFileSync(full, "utf8"),
-          test: /\.test\.tsx?$/.test(name),
-        });
-      }
-    }
-    return out;
-  };
-  const src = new URL(".", import.meta.url).pathname;
-  const files = walk(src, []);
   // A test quoting a name is not a component declaring one — leave tests out, or a
   // comment in this file naming a dead token would vouch for it.
   const components = files.filter((f) => !f.test).map((f) => f.text).join("\n");

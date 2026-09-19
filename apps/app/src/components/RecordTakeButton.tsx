@@ -120,7 +120,7 @@ export function RecordTakeButton({
         {recording ? `Stop & grade (${fmt(seconds)})` : label}
       </button>
       {error && (
-        <span className="status-bad" style={{ fontSize: 12 }}>
+        <span className="status-bad" style={{ fontSize: "0.75rem" }}>
           {error}
         </span>
       )}
