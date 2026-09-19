@@ -819,43 +819,65 @@ def test_firebase_taken_username_rejected(client, firebase):
     assert r.status_code == 409
 
 
-def test_firebase_recreated_identity_on_a_bound_email_is_refused(client, firebase):
+def test_firebase_recreated_identity_on_a_bound_email_is_rebound(client, firebase):
     # Anna joined through Firebase, then her Firebase account was deleted and
     # re-created upstream (or the project moved): the SAME verified email now
     # arrives under a NEW uid. Step 1 misses (new uid), step 2 skips the row (its
     # firebase_uid is not NULL), and step 3's INSERT used to trip
-    # idx_users_verified_email — a 500 on every attempt, forever. It is a refusal.
+    # idx_users_verified_email — a 500 on every attempt, forever. The provider
+    # vouched for the address, so the row is RE-BOUND to the new uid and she
+    # carries on as herself; the sign-up-only fields she sent are ignored, exactly
+    # as they are for any returning user.
     firebase["tok-old"] = _fb_identity("fb-uid-old", email="anna@example.com")
     first = client.post(
         "/community/oauth/firebase",
         json=_adult_gate({"id_token": "tok-old", "username": "anna"}),
     )
     assert first.status_code == 200, first.text
+    old_token = first.json()["token"]
 
     firebase["tok-new"] = _fb_identity("fb-uid-new", email="anna@example.com")
     r = client.post(
         "/community/oauth/firebase",
         json=_adult_gate({"id_token": "tok-new", "username": "anna2"}),
     )
-    assert r.status_code == 409, r.text
-    assert "different sign-in" in r.json()["detail"]
-    # Nothing was provisioned on the side: the handle she asked for is still free,
-    # and her original account is untouched.
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == "anna"
+    # Nothing was provisioned on the side: the handle in the sign-up body stays free.
     assert _username_free(client, "anna2")
-    again = client.post("/community/oauth/firebase", json={"id_token": "tok-old"})
+    # The old identity's devices are signed out — the re-bind is the one moment a
+    # mailbox takeover would show, and a stale session must not ride through it.
+    me = client.get("/community/me", headers={"Authorization": f"Bearer {old_token}"})
+    assert me.status_code == 401
+    # The new uid is what step 1 finds from now on.
+    again = client.post("/community/oauth/firebase", json={"id_token": "tok-new"})
     assert again.status_code == 200 and again.json()["user"]["username"] == "anna"
+    # …and because the address still belongs to the row, a sign-in from the OLD
+    # uid re-binds it straight back rather than provisioning "anna3".
+    stale = client.post(
+        "/community/oauth/firebase",
+        json=_adult_gate({"id_token": "tok-old", "username": "anna3"}),
+    )
+    assert stale.status_code == 200 and stale.json()["user"]["username"] == "anna"
+    assert _username_free(client, "anna3")
 
 
-def test_google_reissued_identity_on_a_bound_email_is_refused(client, google):
+def test_google_reissued_identity_on_a_bound_email_is_rebound(client, google):
     # The same shape on the Google path: a verified row bound to an OLD google_sub.
     google["tok-old"] = _identity("google-sub-old", email="anna@gmail.com")
     first = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok-old"}))
     assert first.status_code == 200, first.text
+    username = first.json()["user"]["username"]
+    old_token = first.json()["token"]
 
     google["tok-new"] = _identity("google-sub-new", email="anna@gmail.com")
     r = client.post("/community/oauth/google", json=_adult_gate({"id_token": "tok-new"}))
-    assert r.status_code == 409, r.text
-    assert "different sign-in" in r.json()["detail"]
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["username"] == username
+    me = client.get("/community/me", headers={"Authorization": f"Bearer {old_token}"})
+    assert me.status_code == 401
+    again = client.post("/community/oauth/google", json={"id_token": "tok-new"})
+    assert again.status_code == 200 and again.json()["user"]["username"] == username
 
 
 def test_firebase_signup_requires_terms_with_age(client, firebase):

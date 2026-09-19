@@ -7,31 +7,42 @@ from ._shared import *  # noqa: F401,F403 - shared deps/schemas/helpers (mechani
 router = APIRouter()
 
 
-def _refuse_if_email_bound_elsewhere(conn: sqlite3.Connection, email: str | None) -> None:
+def _rebind_provider_identity(
+    conn: sqlite3.Connection, email: str | None, *, provider: str, provider_id: str
+) -> sqlite3.Row | None:
     """A provider sign-in for an email a VERIFIED row already holds under some
-    OTHER provider id — the same provider, a different uid: a Firebase account
-    deleted and re-created, a Google account re-issued, a project moved.
+    OTHER id of the SAME provider — a Firebase account deleted and re-created, a
+    Google account re-issued, a project moved. The link step above each caller
+    only adopts a row whose provider column is still empty, so this row is skipped
+    there; left alone, the provision step would INSERT a second verified row with
+    the same email, which idx_users_verified_email refuses — a 500 on every
+    attempt, forever.
 
-    The link step above each caller only adopts a row whose provider column is
-    still empty, so this row is skipped, and the provision step then INSERTs a
-    second verified row with the same email — which idx_users_verified_email
-    refuses, as a 500, on every attempt, forever. Say what is wrong instead. (The
-    caller proved they own the address — the provider verified it — so naming the
-    collision reveals nothing to a stranger.)
+    The provider verified the address, and a verified address is what the link
+    step already trusts to hand a password account to a Google identity, so the
+    same trust re-binds the row to the new id and the person carries on as the
+    returning user: same username, same classes, same history. The cost is that
+    whoever controls the MAILBOX later can take the account over with a fresh
+    provider identity — accepted, with two cheap mitigations that do not change
+    the outcome: every existing session is deleted, so the old identity's devices
+    are signed out rather than silently sharing the account with the new one, and
+    a structured line names the re-bind so support can see it happened when the
+    original owner asks why they were signed out.
 
-    Whether such a row should be RE-BOUND to the new identity is an open ruling
-    (audit re-audit Q5); until then the honest answer is a refusal, not a crash.
+    Returns the re-bound row, or None when no such row exists.
     """
     if not email:
-        return
-    if conn.execute(
-        "SELECT 1 FROM users WHERE email = ? AND email_verified = 1", (email,)
-    ).fetchone():
-        raise HTTPException(
-            status_code=409,
-            detail="an account already uses this email with a different sign-in — "
-            "sign in the way you first joined",
-        )
+        return None
+    existing = conn.execute(
+        "SELECT * FROM users WHERE email = ? AND email_verified = 1", (email,)
+    ).fetchone()
+    if existing is None:
+        return None
+    column = {"google": "google_sub", "firebase": "firebase_uid"}[provider]
+    conn.execute(f"UPDATE users SET {column} = ? WHERE id = ?", (provider_id, existing["id"]))
+    conn.execute("DELETE FROM sessions WHERE user_id = ?", (existing["id"],))
+    log.info("auth.rebind user_id=%s provider=%s", existing["id"], provider)
+    return conn.execute("SELECT * FROM users WHERE id = ?", (existing["id"],)).fetchone()
 
 
 @router.post("/register")
@@ -404,13 +415,15 @@ def oauth_google(
             conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (existing["id"],))
             user = conn.execute("SELECT * FROM users WHERE id = ?", (existing["id"],)).fetchone()
 
-    # 3) New player — provision an account from the Google profile. Google already
+    # 3) A verified row already holds the email under ANOTHER Google id (the
+    #    account was re-issued upstream): re-bind it and carry on as that user —
+    #    see _rebind_provider_identity for why, and what it costs.
+    if user is None:
+        user = _rebind_provider_identity(conn, email, provider="google", provider_id=identity.sub)
+
+    # 4) New player — provision an account from the Google profile. Google already
     #    verified the email, so the account starts email-verified (no code needed).
     if user is None:
-        # …unless a verified row already holds the email under another Google id
-        # (see _refuse_if_email_bound_elsewhere): refuse it plainly rather than let
-        # the INSERT below trip the unique index.
-        _refuse_if_email_bound_elsewhere(conn, email)
         # The age gate runs on EVERY account creation (400s if the fields are
         # absent; the client answers with the age screen and retries). New-account
         # branch only — a returning Google user is never re-asked.
@@ -505,13 +518,16 @@ def oauth_firebase(
             conn.execute("DELETE FROM email_verifications WHERE user_id = ?", (existing["id"],))
             user = conn.execute("SELECT * FROM users WHERE id = ?", (existing["id"],)).fetchone()
 
-    # 3) New player — provision an account. A sign-up form sends the chosen handle
+    # 3) A verified row already bound to a DIFFERENT firebase_uid (the account
+    #    was deleted and re-created upstream): re-bind it and carry on as that
+    #    user — see _rebind_provider_identity for why, and what it costs.
+    if user is None:
+        user = _rebind_provider_identity(conn, email, provider="firebase", provider_id=identity.uid)
+
+    # 4) New player — provision an account. A sign-up form sends the chosen handle
     #    plus the age gate + Terms acceptance; a bare provider sign-in sends none
     #    and gets a derived handle (mirrors /oauth/google).
     if user is None:
-        # A verified row already bound to a DIFFERENT firebase_uid (the account was
-        # deleted and re-created upstream) is refused here, not crashed on below.
-        _refuse_if_email_bound_elsewhere(conn, email)
         if body.username:
             username = body.username.lower().strip()
             if not USERNAME_RE.match(username):
