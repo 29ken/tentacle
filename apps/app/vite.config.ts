@@ -50,7 +50,8 @@ function stripCspForDevServer() {
  * last static edge went (library/scanCompose.ts, reached from the entry via LibraryHome
  * → bulkActions, now `await import()`s pdfjs.ts; PdfReader was already React.lazy from
  * every screen that opens it), it is also what takes the engine OUT of the boot
- * preload: index.html's modulepreload list is react + vendor, and the 480 kB pdfjs
+ * preload: index.html's modulepreload list is react + vendor (+ the bundler's tiny
+ * runtime helper), and the 480 kB pdfjs
  * chunk is fetched the first time a PDF is opened or a scan composed (audit b3#43,
  * verified on the built index.html). Re-adding a static import of library/pdfjs.ts
  * anywhere the entry can reach would silently put it back.
@@ -91,8 +92,9 @@ export function chunkFor(id: string): string | undefined {
 }
 
 /** Every name chunkFor hands out. A new carve-out has to be added here as well as in
- *  chunkFor, or rolldown never hears about it and the package stays in "vendor". */
-const VENDOR_CHUNKS = ["osmd", "react", "firebase", "three", "pdfjs", "sentry", "vendor"];
+ *  chunkFor, or rolldown never hears about it and the package falls to the bundler's
+ *  default splitting under a generated name — chunking.test.ts holds the two together. */
+export const VENDOR_CHUNKS = ["osmd", "react", "firebase", "three", "pdfjs", "sentry", "vendor"];
 
 /**
  * The chunks a cold launch is allowed to fetch: the entry, the two vendor chunks the
@@ -178,6 +180,11 @@ export function bootChunkViolations(chunks: BuiltChunk[]): string[] {
 
   const eager = new Set<BuiltChunk>();
   const stack = chunks.filter((c) => c.isEntry);
+  // No entry means the walk below has nothing to start from and every check passes
+  // for free. That is how a bundler change to the way it flags the entry would turn
+  // the only launch-shape check in the repo into a silent no-op — so it is a
+  // failure of its own, not a clean bill.
+  if (stack.length === 0) out.push("no entry chunk found — the boot-path guard has nothing to check");
   while (stack.length) {
     const chunk = stack.pop()!;
     if (eager.has(chunk)) continue;
@@ -196,7 +203,10 @@ export function bootChunkViolations(chunks: BuiltChunk[]): string[] {
     }
   }
 
-  // Cycles: a depth-first walk that finds a chunk already on the current path.
+  // Cycles: a depth-first walk that finds a chunk already on the current path. It
+  // walks EVERY chunk, not only the boot closure — a static cycle between two lazy
+  // chunks is legal ESM, but this app has met the TDZ failure it invites once already,
+  // so the stricter rule is the intended one.
   const state = new Map<BuiltChunk, "open" | "done">();
   const visit = (chunk: BuiltChunk, path: BuiltChunk[]): void => {
     const seen = state.get(chunk);

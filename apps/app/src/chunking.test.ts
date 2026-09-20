@@ -10,7 +10,7 @@
  * for, so deleting one has to be a decision rather than an accident.
  */
 import { describe, expect, it } from "vitest";
-import { BOOT_CHUNKS, bootChunkViolations, chunkFor, type BuiltChunk } from "../vite.config.ts";
+import { BOOT_CHUNKS, VENDOR_CHUNKS, bootChunkViolations, chunkFor, type BuiltChunk } from "../vite.config.ts";
 
 /** A module id in the shape rollup hands over: an absolute path into node_modules. */
 const dep = (path: string) => `/Users/x/tentacles/node_modules/${path}`;
@@ -61,6 +61,24 @@ describe("chunkFor", () => {
     expect(chunkFor(dep("pitchy/dist/index.js"))).toBe("vendor");
   });
 
+  it("only ever answers with a name rolldown is told about", () => {
+    // A carve-out added to chunkFor but not to VENDOR_CHUNKS matches no group and falls
+    // to the bundler's default splitting under a generated name — lazily reached, the
+    // boot guard would never notice. Every answer here must be in the list.
+    for (const id of [
+      dep("opensheetmusicdisplay/build/opensheetmusicdisplay.min.js"),
+      dep("react/index.js"),
+      dep("firebase/auth/dist/esm/index.esm.js"),
+      dep("three/build/three.module.js"),
+      dep("pdfjs-dist/build/pdf.mjs"),
+      dep("@sentry/react/build/esm/index.js"),
+      dep("react-window/dist/index.js"),
+      "\0vite/preload-helper.js",
+    ]) {
+      expect(VENDOR_CHUNKS).toContain(chunkFor(id));
+    }
+  });
+
   it("keeps the bundler's own helpers in vendor, where every chunk can reach them", () => {
     // Vite's preload helper is imported by every chunk with a dynamic import, pdfjs-dist
     // included. Left unassigned, rolldown files it with the first group whose module
@@ -101,6 +119,15 @@ function shipped(): BuiltChunk[] {
 describe("bootChunkViolations", () => {
   it("accepts the shipped launch shape", () => {
     expect(bootChunkViolations(shipped())).toEqual([]);
+  });
+
+  it("does not pass for free when no chunk is the entry", () => {
+    // The walk starts from the entry; with none flagged there would be nothing to
+    // check and the build would stay green — the one way this guard could go quiet.
+    const noEntry = shipped().map((c) => ({ ...c, isEntry: false }));
+    expect(bootChunkViolations(noEntry)).toEqual([
+      expect.stringContaining("no entry chunk found"),
+    ]);
   });
 
   it("names every chunk index.html may preload, and nothing lazy", () => {
