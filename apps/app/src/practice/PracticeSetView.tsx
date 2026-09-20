@@ -1,11 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   STEP_PRESETS,
   stepReady,
@@ -41,6 +34,7 @@ import {
   writeDailyTarget,
 } from "./dailyTarget.ts";
 import { useTf } from "../i18n.ts";
+import { Segmented } from "../ui/Segmented.tsx";
 
 const STEP_ICON: Record<StepKind, ReactNode> = {
   tuning: <TunerIcon />,
@@ -290,7 +284,9 @@ function WheelColumn({
       setLiveIdx(idx);
       // Roving tabindex just moved to this row; keep focus with it, but only when it
       // was already in the drum — a thumb flick must not pull focus off the page.
-      if (el.contains(document.activeElement)) (el.children[idx] as HTMLElement | undefined)?.focus();
+      if (el.contains(document.activeElement)) {
+        el.querySelectorAll<HTMLElement>(".practice-wheel-item")[idx]?.focus();
+      }
     }
     mounted.current = true;
   }, [value, values]);
@@ -313,42 +309,34 @@ function WheelColumn({
     }, 140);
   };
 
-  // Arrow keys move the goal — the drum is otherwise pointer-only, and a paired
-  // keyboard or switch control is a supported way onto a school iPad. The scroll
-  // effect above then glides the drum and (only when focus is already inside)
-  // carries focus to the newly checked row, so a flick never steals it.
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    const delta = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
-    if (delta === 0) return;
-    e.preventDefault();
-    const idx = Math.max(0, Math.min(values.length - 1, nearestIdx(values, value) + delta));
-    if (values[idx] !== value) onChange(values[idx]);
-  };
-
+  // The keyboard is the shared control's: arrows, Home/End and the roving
+  // tabindex come from Segmented, so the drum answers a key the way every other
+  // radiogroup in the app does (a paired keyboard or switch control is a
+  // supported way onto a school iPad). Its arrows wrap where the old handler
+  // clamped — the scroll effect above turns that into a glide from one end of
+  // the drum to the other, which is the promise "radio button, 1 of 24" makes
+  // everywhere else. Focus moves with the key press and the effect then keeps
+  // it on the newly checked row, so a flick still never steals it.
   return (
-    // A radiogroup of radios, not a listbox of buttons: an `option` must not be a
-    // button, and that pairing left the announced state disagreeing with the
-    // highlight. Roving tabindex, so Tab reaches the drum once rather than 24 times.
-    <div
-      className="practice-wheel"
-      ref={ref}
-      onScroll={onScroll}
-      onKeyDown={onKeyDown}
-      role="radiogroup"
-      aria-label={label}
-    >
-      {values.map((v, i) => (
-        <button
-          key={v}
-          className={i === liveIdx ? "practice-wheel-item on" : "practice-wheel-item"}
-          role="radio"
-          aria-checked={v === value}
-          tabIndex={v === value ? 0 : -1}
-          onClick={() => onChange(v)}
-        >
-          {v}
-        </button>
-      ))}
+    // The scroll container stays a plain div — the flick physics, the snap and
+    // the settle timer are its — and the radiogroup sits inside it, because the
+    // shared control owns the group's role and its items' aria and has no
+    // scrolling of its own. A snap area may be any descendant of the scroll
+    // container, so the rows still snap under the band. `practice-wheel-item`
+    // on each option keeps the dressing, and `on` follows the live row rather
+    // than the value so a moving drum highlights where it is, not where it was.
+    <div className="practice-wheel" ref={ref} onScroll={onScroll}>
+      <Segmented
+        value={String(value)}
+        onChange={(k) => onChange(Number(k))}
+        options={values.map((v, i) => ({
+          key: String(v),
+          label: v,
+          className: i === liveIdx ? "practice-wheel-item on" : "practice-wheel-item",
+        }))}
+        label={label}
+        className="practice-wheel-track"
+      />
     </div>
   );
 }

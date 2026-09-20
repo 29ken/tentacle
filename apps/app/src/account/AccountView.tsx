@@ -10,6 +10,7 @@ import { useHeroStats } from "../skins/useHeroStats.ts";
 import { inkyStage } from "../skins/deep/inkyStages.ts";
 import { Avatar } from "../community/CommunityView.tsx";
 import { ChevronRightIcon, PersonIcon } from "../ui/icons.tsx";
+import { Segmented } from "../ui/Segmented.tsx";
 import { INKY_EDITION, OverviewPanel } from "./OverviewPanel.tsx";
 import { StatsPanel } from "./StatsPanel.tsx";
 import { HistoryPanel } from "./HistoryPanel.tsx";
@@ -128,21 +129,24 @@ export function AccountView({
         </span>
       </button>
 
-      <div className="segmented acct-tabs" role="tablist" aria-label="Account sections">
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            role="tab"
-            id={`acct-tab-${t.id}`}
-            aria-selected={tab === t.id}
-            aria-controls={`acct-panel-${t.id}`}
-            className={["segment", tab === t.id ? "segment-active" : ""].join(" ")}
-            onClick={() => selectTab(t.id)}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+      {/* The shared control owns the tablist pattern — roving tabindex, the
+          arrow keys, aria-selected / aria-controls — which the hand-written
+          strip only announced. Each tab carries an id and names its panel so
+          the tabpanel below can point back at it. The class string is the
+          strip's own, so the screen does not change. */}
+      <Segmented<AccountTab>
+        role="tablist"
+        className="segmented acct-tabs"
+        label="Account sections"
+        value={tab}
+        onChange={selectTab}
+        options={TABS.map((t) => ({
+          key: t.id,
+          label: t.label,
+          id: `acct-tab-${t.id}`,
+          panelId: `acct-panel-${t.id}`,
+        }))}
+      />
 
       <div id={`acct-panel-${tab}`} role="tabpanel" aria-labelledby={`acct-tab-${tab}`}>
         {tab === "overview" && <OverviewPanel onOpenBadges={onOpenBadges} />}
