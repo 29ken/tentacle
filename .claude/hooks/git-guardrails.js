@@ -48,6 +48,59 @@ for (const seg of SEGMENTS) {
     deny('`gh pr merge` needs an explicit --merge: the history is merge commits, and the\n' +
       'default is an interactive prompt no agent can answer.\n\nUse: gh pr merge <n> --merge');
   }
+  // "Only merge green." GitHub cannot enforce it on this plan (no branch protection on
+  // a Free private repo — docs/self-hosted-runner.md), so the hook asks `gh pr checks`
+  // itself. Every check must have passed (or been skipped by the change detector) and
+  // the `CI` gate must have REGISTERED — a PR opened seconds ago lists only the
+  // Dependabot check, which is not green, it is early. Fails open when gh cannot
+  // answer at all (offline, unauthenticated): the merge itself will fail the same way.
+  const verdict = checksVerdict(prRef(seg));
+  if (verdict) {
+    if (verdict.gateMissing) {
+      deny('The `CI` gate has not reported on this PR yet — the checks are still registering.\n' +
+        'Wait for them: gh pr checks <n> --watch, then merge.');
+    }
+    if (verdict.notGreen.length) {
+      deny('This PR is not green — CLAUDE.md says only merge green (re-run a flake once, ' +
+        'never merge red):\n  - ' +
+        verdict.notGreen.map((c) => c.name + ': ' + c.bucket).join('\n  - ') +
+        '\n\nWait or fix: gh pr checks <n> --watch');
+    }
+  }
+}
+
+// The PR the merge names: a number, URL or branch after the verb, skipping flags and
+// the values of the flags that take one. Empty means "the current branch", which
+// `gh pr checks` resolves the same way.
+const MERGE_VALUE_FLAGS = new Set(['--body', '-b', '--body-file', '-F', '--subject', '-t',
+  '--match-head-commit', '--author-email', '-A']);
+function prRef(seg) {
+  const toks = seg.trim().split(/\s+/);
+  const i = toks.indexOf('merge');
+  for (let j = i + 1; j < toks.length; j++) {
+    const t = toks[j];
+    if (MERGE_VALUE_FLAGS.has(t)) { j++; continue; }
+    if (t.startsWith('-')) continue;
+    return /^[\w./:#@-]+$/.test(t) ? t : '';
+  }
+  return '';
+}
+function checksVerdict(ref) {
+  let out = '';
+  try {
+    out = execSync('gh pr checks ' + (ref ? ref + ' ' : '') + '--json name,bucket',
+      { stdio: ['ignore', 'pipe', 'ignore'], timeout: 20000 }).toString();
+  } catch (e) {
+    // gh exits 1 on a failed check and 8 on a pending one, JSON still on stdout.
+    out = (e && e.stdout && e.stdout.toString()) || '';
+  }
+  let checks;
+  try { checks = JSON.parse(out); } catch { return null; }
+  if (!Array.isArray(checks)) return null;
+  return {
+    gateMissing: !checks.some((c) => c && c.name === 'CI'),
+    notGreen: checks.filter((c) => c && c.bucket !== 'pass' && c.bucket !== 'skipping'),
+  };
 }
 
 if (!/\bgit\b/.test(cmd)) process.exit(0);
