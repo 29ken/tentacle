@@ -70,15 +70,6 @@ updates:
         versions: [">=19"]
       - dependency-name: "@types/react-dom"
         versions: [">=19"]
-      # Vite 7. Same coupling, opposite direction, so both halves are pinned: the repo
-      # is on vite ^6.0.3, and @vitejs/plugin-react 6.x imports `vite/internal` — a
-      # subpath that only exists in Vite 7 — so #981 died at vitest startup with
-      # ERR_PACKAGE_PATH_NOT_EXPORTED. Bumping vite alone is no better: plugin-react 4
-      # declares a peer of ^4 || ^5 || ^6. Lift both entries in the same PR.
-      - dependency-name: "vite"
-        versions: [">=7"]
-      - dependency-name: "@vitejs/plugin-react"
-        versions: [">=6"]
       # TypeScript 7 — the native port. The app code is fine; what breaks is
       # src/i18nDict.test.ts, which imports the compiler API (ts.Node, ts.SourceFile,
       # ts.isJsxElement…). TS 7 restructured its package exports, so that import now
