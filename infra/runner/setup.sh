@@ -2,7 +2,8 @@
 #
 # Prepare this Mac to act as the CI runner for tentacle.
 #
-#   ./infra/runner/setup.sh <registration-token> [runner-name]
+#   ./infra/runner/setup.sh <registration-token> [runner-name]   # register a runner
+#   ./infra/runner/setup.sh --refresh [runner-name]              # an existing one
 #
 # Grab <registration-token> from GitHub → Settings → Actions → Runners →
 # "New self-hosted runner". It is single-use and expires an hour after it is
@@ -10,6 +11,9 @@
 #
 # Safe to re-run: every step checks before it acts. Run it a second time with a
 # fresh token and a new name to add a second runner (see docs/self-hosted-runner.md).
+# `--refresh` is the routine re-run for a runner that is already registered — it
+# rewrites the runner's PATH and tool cache (the interpreter moved, a formula was
+# added) and restarts it, and needs no token because it registers nothing.
 
 set -euo pipefail
 
@@ -43,7 +47,12 @@ PY_FORMULA="python@$("$(dirname "$0")/../ci/python-version.sh")"
 # server job now refuses to run without it, so this must install it.
 MEDIA_FORMULA="ffmpeg"
 
+# `--refresh` in the token's place is the re-run for a registered runner: the token
+# only ever reaches config.sh, which a refresh never calls, so demanding one here
+# meant the documented routine re-run had to be fed a dummy.
+REFRESH=""
 TOKEN="${1:-}"
+if [ "$TOKEN" = "--refresh" ]; then REFRESH=1; TOKEN=""; fi
 RUNNER_NAME="${2:-tentacle-mac}"
 RUNNER_DIR="$HOME/actions-runner/$RUNNER_NAME"
 # Shared between runners on purpose — one downloaded Python/Node, not one each.
@@ -77,7 +86,8 @@ trust_notice() {
 
 info() { echo "==> $*"; }
 
-[ -n "$TOKEN" ] || die "no registration token given. Usage: $0 <registration-token> [runner-name]"
+[ -n "$TOKEN" ] || [ -n "$REFRESH" ] \
+  || die "no registration token given. Usage: $0 <registration-token> [runner-name], or $0 --refresh [runner-name] for one already registered"
 
 command -v brew >/dev/null 2>&1 || die "Homebrew not found. Install it from https://brew.sh first."
 
@@ -249,6 +259,9 @@ configure_runner_env() {
   )
 }
 
+if [ -n "$REFRESH" ] && [ ! -f "$RUNNER_DIR/.runner" ]; then
+  die "no runner named '$RUNNER_NAME' is registered here ($RUNNER_DIR) — register it with a token first"
+fi
 if [ -f "$RUNNER_DIR/.runner" ]; then
   info "Runner '$RUNNER_NAME' is already registered — refreshing its PATH and tool cache."
   configure_runner_env "$RUNNER_DIR"

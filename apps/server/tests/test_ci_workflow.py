@@ -1196,3 +1196,31 @@ def test_every_ci_venv_goes_through_the_one_script():
     script = (REPO / "infra" / "ci" / "venv.sh").read_text()
     assert 'touch "$READY"' in script and "mkdir \"$LOCK\"" in script
     assert "%GW%V" in script, "the weekly key is what retires a venv without deleting it in place"
+
+
+def test_a_refresh_of_a_registered_runner_needs_no_token():
+    """The routine re-run — the interpreter moved, rewrite the runners' PATH and restart
+    them — registers nothing, so the token it used to demand only ever got a dummy
+    (the runbook literally said `unused-token`). `--refresh` is that run by name. This
+    executes the script's argument block and its token check as shipped: `--refresh`
+    passes the check with no token; a bare run without one still dies naming both
+    forms; a token run keeps its token."""
+    setup = (REPO / "infra" / "runner" / "setup.sh").read_text()
+    args = re.search(r'^REFRESH=""\n(?:.*\n)*?RUNNER_NAME="\$\{2:-tentacle-mac\}"\n', setup, re.M)
+    assert args, "setup.sh no longer parses --refresh in the token's place"
+    check = re.search(r'^\[ -n "\$TOKEN" \] \|\| \[ -n "\$REFRESH" \][^\n]*\n[^\n]*\n', setup, re.M)
+    assert check, "setup.sh no longer lets --refresh past the token check"
+    block = 'die() { echo "error: $*" >&2; exit 1; }\n' + args.group(0) + check.group(0)
+
+    def run(*argv):
+        return subprocess.run(
+            ["bash", "-c", block + 'printf "%s|%s|%s" "$REFRESH" "$TOKEN" "$RUNNER_NAME"', "setup.sh", *argv],
+            capture_output=True, text=True,
+        )
+
+    r = run("--refresh", "tentacle-mac-2")
+    assert r.returncode == 0 and r.stdout == "1||tentacle-mac-2", (r.stdout, r.stderr)
+    r = run("ghs_realtoken", "tentacle-mac-3")
+    assert r.returncode == 0 and r.stdout == "|ghs_realtoken|tentacle-mac-3", (r.stdout, r.stderr)
+    r = run()
+    assert r.returncode == 1 and "--refresh" in r.stderr and "registration-token" in r.stderr, r.stderr

@@ -346,7 +346,9 @@ and the keg is not on this Mac yet. On the host:
 
 ```bash
 brew install python@3.12             # the version the message names
-./infra/runner/setup.sh unused-token # writes it into every runner's .path and restarts them
+for r in tentacle-mac tentacle-mac-2 tentacle-mac-3; do   # one run per registered runner
+  ./infra/runner/setup.sh --refresh "$r"                   # rewrites its .path, restarts it
+done
 ```
 
 The step reads the version from `apps/server/Dockerfile`, so a PR that moves the image
@@ -370,7 +372,7 @@ keep the system paths; `checkout` and everything after it needs `tar` and `git`.
 `pg_isready` all resolve before it finishes. To repair:
 
 ```bash
-./infra/runner/setup.sh unused-token
+./infra/runner/setup.sh --refresh [runner-name]   # default tentacle-mac; once per runner
 ```
 
 **`Error: mkdir: /Users/runner: Permission denied`** during `setup-python` or
@@ -396,7 +398,7 @@ To repair (the token argument is required by the usage but unused here, since
 the runner is already registered):
 
 ```bash
-./infra/runner/setup.sh unused-token
+./infra/runner/setup.sh --refresh [runner-name]   # default tentacle-mac; once per runner
 ```
 
 To check it actually took effect — read the live process, don't trust the file:
