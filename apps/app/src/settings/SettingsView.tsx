@@ -1,6 +1,6 @@
 import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
 import { trackSignOut } from "../analytics/track.ts";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, isAllowedApiBase, setApiBaseUrl } from "../api/client.ts";
 import { ApiError, community } from "../api/community.ts";
 import { ParentConsentPanel } from "../community/ParentConsentPanel.tsx";
@@ -30,6 +30,7 @@ import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { isoDay, stringStatus, STRING_INTERVAL_CHOICES } from "./stringAge.ts";
 import { GLIMMER_PRESETS } from "./glimmerPresets.ts";
 import { optionClass } from "./pickerOptions.ts";
+import { signOutNeedsLessonConfirm } from "./signOutConfirm.ts";
 import { Segmented } from "../ui/Segmented.tsx";
 import { Select } from "../ui/Select.tsx";
 import { shareOrSaveFile } from "../ui/share.ts";
@@ -839,9 +840,38 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
   const user = useCommunityAuth((s) => s.user);
   const signOut = useCommunityAuth((s) => s.signOut);
   const [busy, setBusy] = useState(false);
+  // The sign-out confirm, when a lesson recording would go with the session. It
+  // is the same shape as the Delete/Reset confirms below — the row opens into the
+  // question and two buttons — rather than a modal: Settings confirms in place,
+  // and a portalled dialog from inside a tab has to fight the tab's own stacking.
+  // Focus follows the swap by hand, since the button that had it unmounts: in to
+  // "Finish it first" (the safe answer, never the destructive one) when the
+  // question opens, and back to Sign out when it is dismissed, so a keyboard or
+  // VoiceOver user is never dropped at the top of the document mid-flow.
+  const [confirming, setConfirming] = useState(false);
+  const signOutBtn = useRef<HTMLButtonElement>(null);
+  const finishFirstBtn = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+  const questionId = useId();
+  useEffect(() => {
+    if (confirming) finishFirstBtn.current?.focus();
+    else if (wasConfirming.current) signOutBtn.current?.focus();
+    wasConfirming.current = confirming;
+  }, [confirming]);
   const t = useT();
 
   if (token == null || user == null) return null;
+
+  const requestSignOut = () => {
+    // An untranscribed lesson recording is the one copy of that lesson, and
+    // sign-out deletes it (state/lessons.ts). Ask — synchronously, before any
+    // await, so the answer is about what is on the device right now.
+    if (signOutNeedsLessonConfirm()) {
+      setConfirming(true);
+      return;
+    }
+    void handleSignOut();
+  };
 
   const handleSignOut = async () => {
     setBusy(true);
@@ -874,10 +904,44 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
           <span className="settings-row-title">{user.display_name}</span>
           <span className="settings-row-sub">@{user.username}</span>
         </div>
-        <button className="tonal" onClick={handleSignOut} disabled={busy}>
-          {busy ? "Signing out…" : "Sign out"}
-        </button>
+        {!confirming && (
+          <button ref={signOutBtn} className="tonal" onClick={requestSignOut} disabled={busy}>
+            {busy ? "Signing out…" : "Sign out"}
+          </button>
+        )}
       </div>
+      {confirming && (
+        <div
+          className="settings-row"
+          style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}
+          role="group"
+          aria-labelledby={questionId}
+        >
+          <span id={questionId} className="settings-row-sub">
+            An unfinished lesson recording will be deleted — finish it first?
+          </span>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              ref={finishFirstBtn}
+              className="tonal"
+              aria-describedby={questionId}
+              onClick={() => setConfirming(false)}
+              disabled={busy}
+            >
+              Finish it first
+            </button>
+            <button
+              className="primary"
+              style={{ background: "var(--md-sys-color-error)" }}
+              aria-describedby={questionId}
+              onClick={handleSignOut}
+              disabled={busy}
+            >
+              {busy ? "Signing out…" : "Sign out anyway"}
+            </button>
+          </div>
+        </div>
+      )}
       {/* First, for the one account that has something to wait for: an under-13's
           parent code goes here (the sign-up and the age prompt both say so), and
           the panel renders nothing for anyone else. */}
