@@ -258,6 +258,44 @@ def test_every_action_is_pinned_to_a_commit_and_something_moves_the_pin():
     assert "github-actions" in {u["package-ecosystem"] for u in dependabot["updates"]}
 
 
+def test_no_pip_ignore_outlives_the_floor_it_recorded():
+    """Every `ignore:` entry in dependabot.yml is a floor with a precondition, and the
+    file says the way to clear one is to do the migration and DELETE the entry. Two
+    ways to forget. An entry whose version range the lock has already crossed is
+    plainly stale — the lock holds the version the entry forbids, so the entry now only
+    hides the next one. And the four packages held back for the interpreter alone
+    (numpy, librosa, scipy, contourpy: each declared Requires-Python >=3.12 while the
+    image ran 3.11) were released by the move to 3.12 in the same change that deletes
+    them here; one of them ignored again means either the floor came back or someone
+    reached for the wrong tool to hold a version."""
+    dependabot = yaml.safe_load((REPO / ".github" / "dependabot.yml").read_text())
+    pip = next(u for u in dependabot["updates"] if u["package-ecosystem"] == "pip")
+    ignored = {e["dependency-name"]: e.get("versions", []) for e in pip.get("ignore", [])}
+
+    lock = (REPO / "apps" / "server" / "requirements.lock.txt").read_text()
+    locked = {
+        m.group(1).lower(): tuple(int(x) for x in m.group(2).split("."))
+        for m in re.finditer(r"^([A-Za-z0-9_.\-]+)==(\d+(?:\.\d+)*)", lock, re.M)
+    }
+    for name, ranges in ignored.items():
+        for rng in ranges:
+            m = re.fullmatch(r">=(\d+(?:\.\d+)*)", rng)
+            assert m, f"{name}: {rng!r} — teach this test the range shape"
+            floor = tuple(int(x) for x in m.group(1).split("."))
+            have = locked.get(name.lower())
+            if have is not None:
+                assert have[: len(floor)] < floor, (
+                    f"dependabot.yml ignores {name} {rng} but the lock already holds "
+                    f"{'.'.join(map(str, have))} — the floor is gone; delete the entry"
+                )
+
+    interpreter_floor = {"numpy", "librosa", "scipy", "contourpy"}
+    assert not interpreter_floor & set(ignored), (
+        f"{sorted(interpreter_floor & set(ignored))} are ignored again — the interpreter no "
+        "longer holds them back; pin in requirements.txt if a version must be held"
+    )
+
+
 def _run_node_check(version: str, tmp_path: Path) -> subprocess.CompletedProcess:
     bindir = tmp_path / version
     bindir.mkdir(parents=True, exist_ok=True)
