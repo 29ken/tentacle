@@ -307,6 +307,81 @@ def test_the_lock_is_a_plain_pinned_list():
         assert "://" not in body and " @ " not in body, f"a URL in the lock: {ln!r}"
 
 
+# --- the interpreter: one version, read from the Dockerfile ----------------------------
+# The Python the server runs is decided in exactly one place, the Dockerfile's FROM line.
+# The lock is resolved under it (which wheels exist depends on it), CI's venv is built by
+# it, the runner is provisioned with it. Each of those used to spell the version itself,
+# and the move off 3.11 is what found the copies: a lock the image could not install,
+# a venv testing pins the image would never see. These tests hold every copy to the one.
+
+PYTHON_VERSION = re.search(r"^FROM python:(\d+\.\d+)-slim", DOCKERFILE, re.M)
+assert PYTHON_VERSION, "the Dockerfile no longer pins a python:<X.Y>-slim base — these tests read it"
+PYTHON_VERSION = PYTHON_VERSION.group(1)
+
+
+def test_the_version_reader_answers_with_the_dockerfile_s_interpreter():
+    """infra/ci/python-version.sh is what CI and the lock script ask. If it read the
+    wrong line — or a Dockerfile that had moved — everything downstream would agree
+    with each other and disagree with the image."""
+    out = subprocess.run(
+        [str(SERVER.parents[1] / "infra" / "ci" / "python-version.sh")],
+        capture_output=True, text=True, check=True,
+    )
+    assert out.stdout.strip() == PYTHON_VERSION
+
+
+def test_the_lock_was_resolved_under_the_interpreter_the_image_runs():
+    """The lock's header names the environment it was resolved in. A lock resolved
+    under the previous interpreter can name transitives whose newest release now
+    requires the newer one (scipy and contourpy moved exactly this way when the image
+    went to 3.12), or hold ones that have no wheel for it — and the Dockerfile installs
+    with --no-deps, so the mismatch is only ever found by the image build. Say it here,
+    with the command."""
+    resolved = re.search(r"^# Resolved \d{4}-\d{2}-\d{2} in: (python:?[\d.]+)", LOCK, re.M)
+    assert resolved, "the lock lost its 'Resolved … in:' header — regenerate it with scripts/lock_requirements.sh"
+    under = re.search(r"(\d+\.\d+)", resolved.group(1)).group(1)
+    assert under == PYTHON_VERSION, (
+        f"requirements.lock.txt was resolved under Python {under}; the image runs "
+        f"{PYTHON_VERSION} — run scripts/lock_requirements.sh (with Docker) and commit the lock"
+    )
+
+
+def test_the_lock_script_resolves_under_the_dockerfile_s_interpreter(tmp_path):
+    """Executed, not read: the script's fallback path is run against a Dockerfile that
+    names an interpreter no real machine has, with a stub of exactly that interpreter
+    on PATH and no docker. A script that still spelled its own version would ask for
+    that one instead and stop at FATAL; the one that ships reads the Dockerfile and
+    says so in the header."""
+    root = tmp_path
+    server = root / "apps" / "server"
+    (server / "scripts").mkdir(parents=True)
+    (root / "infra" / "ci").mkdir(parents=True)
+    shutil.copy(SERVER / "scripts" / "lock_requirements.sh", server / "scripts" / "lock_requirements.sh")
+    shutil.copy(SERVER.parents[1] / "infra" / "ci" / "python-version.sh", root / "infra" / "ci" / "python-version.sh")
+    (server / "Dockerfile").write_text("FROM python:9.9-slim\n")
+    (server / "requirements.txt").write_text("# a pin\nfoo==1.0\n")
+
+    bindir = root / "bin"
+    bindir.mkdir()
+    _stub(bindir / "docker", "exit 1\n")  # no container runtime → the venv fallback
+    # `python9.9 -m venv <dir>`: a venv whose pip answers `freeze` and accepts the rest.
+    _stub(
+        bindir / "python9.9",
+        'venv="$3"\nmkdir -p "$venv/bin"\n'
+        'printf \'#!/bin/sh\\ncase "$1" in freeze) echo "foo==1.0"; echo "bar==2.0";; esac\\nexit 0\\n\' > "$venv/bin/pip"\n'
+        'chmod +x "$venv/bin/pip"\n',
+    )
+    out = subprocess.run(
+        ["bash", str(server / "scripts" / "lock_requirements.sh")],
+        capture_output=True, text=True, cwd=server,
+        env={"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(root)},
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    lock = (server / "requirements.lock.txt").read_text()
+    assert re.search(r"^# Resolved \d{4}-\d{2}-\d{2} in: python9\.9 venv", lock, re.M), lock
+    assert "bar==2.0" in lock and "foo==1.0" in lock
+
+
 # --- the scripts -------------------------------------------------------------------
 
 

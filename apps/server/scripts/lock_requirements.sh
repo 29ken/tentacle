@@ -11,11 +11,11 @@
 #
 # The resolution is done in a throwaway environment that matches production as closely
 # as this machine allows:
-#   * with Docker: inside python:3.11-slim for linux/arm64 — the image itself. This is
+#   * with Docker: inside python:<X.Y>-slim for linux/arm64 — the image itself. This is
 #                  the resolution that counts: the Dockerfile installs the lock with
 #                  --no-deps and then runs `pip check`, so the lock has to be the
 #                  complete closure FOR LINUX.
-#   * without:     a fresh python3.11 venv on this machine, as a fallback. Versions
+#   * without:     a fresh python<X.Y> venv on this machine, as a fallback. Versions
 #                  usually agree, but not by construction — under --only-binary a
 #                  version with a macOS wheel and no manylinux-aarch64 one resolves
 #                  differently, and an environment marker (sys_platform, ...) can add
@@ -23,23 +23,33 @@
 #                  header says so, and the image build is where a gap shows up (as a
 #                  named `pip check` failure, not a silent unpinned resolve). Re-run
 #                  with Docker before the first image roll that installs it.
+#
+# <X.Y> is whatever the Dockerfile's FROM line says (infra/ci/python-version.sh reads
+# it; CI's venv takes its interpreter from the same script), not a version spelled here:
+# the interpreter is the one thing that decides which wheels exist for these pins, so a
+# lock resolved under a Python the image does not run is a lock the image cannot
+# install — the transitives that moved to a newer Requires-Python resolve differently,
+# or not at all. When the base image moves, this script and CI follow it without an edit.
 set -euo pipefail
 cd "$(dirname "$0")/.."                    # -> apps/server
+
+PY_VERSION="$(../../infra/ci/python-version.sh)"
+IMAGE="python:$PY_VERSION-slim"
 
 OUT=requirements.lock.txt
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 if docker info >/dev/null 2>&1; then
-  HOW="python:3.11-slim linux/arm64 (docker)"
-  docker run --rm --platform linux/arm64 -v "$PWD/requirements.txt:/r.txt:ro" python:3.11-slim \
+  HOW="$IMAGE linux/arm64 (docker)"
+  docker run --rm --platform linux/arm64 -v "$PWD/requirements.txt:/r.txt:ro" "$IMAGE" \
     sh -c 'pip install --quiet --upgrade pip >/dev/null && pip install --quiet --only-binary=:all: -r /r.txt >/dev/null && pip freeze --exclude-editable' \
     > "$TMP/freeze.txt"
 else
-  PY311="$(command -v python3.11 || true)"
-  [ -n "$PY311" ] || { echo "FATAL: need docker or python3.11 on PATH to resolve the lock"; exit 1; }
-  HOW="python3.11 venv on $(uname -s) $(uname -m) (no docker on this machine)"
-  "$PY311" -m venv "$TMP/venv"
+  PY="$(command -v "python$PY_VERSION" || true)"
+  [ -n "$PY" ] || { echo "FATAL: need docker or python$PY_VERSION on PATH to resolve the lock"; exit 1; }
+  HOW="python$PY_VERSION venv on $(uname -s) $(uname -m) (no docker on this machine)"
+  "$PY" -m venv "$TMP/venv"
   "$TMP/venv/bin/pip" install --quiet --upgrade pip >/dev/null
   "$TMP/venv/bin/pip" install --quiet --only-binary=:all: -r requirements.txt >/dev/null
   "$TMP/venv/bin/pip" freeze --exclude-editable > "$TMP/freeze.txt"

@@ -3,7 +3,7 @@
 # TLS is terminated UPSTREAM (Cloudflare Tunnel edge in prod; any reverse proxy
 # locally), so this serves plain HTTP and trusts the forwarded scheme via
 # --proxy-headers. See DEPLOY.md for the full deploy walkthrough.
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 # Runtime libs the audio stack needs. libsndfile covers WAV/FLAC/OGG; ffmpeg is
 # REQUIRED to decode the AAC/M4A the app records on iOS (and WebM/Opus elsewhere)
@@ -21,7 +21,7 @@ WORKDIR /app
 # resolution, not of the install, because transitive versions still float inside their
 # parents' ranges. A release that publishes an sdist hours before its wheel (llvmlite is
 # the classic) would otherwise be COMPILED here — in an image with no toolchain
-# (python:3.11-slim plus three runtime libs) — and the failure arrives as a confusing
+# (python:3.12-slim plus three runtime libs) — and the failure arrives as a confusing
 # build error at the moment someone is trying to ship. With the flag, pip names the
 # package that has no wheel and stops.
 # The LOCK, not requirements.txt: every transitive version pinned, the same set CI

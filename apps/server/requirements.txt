@@ -7,17 +7,19 @@
 # Scope: the DIRECT dependencies below, plus psycopg-pool (pulled by an extra, and load-
 # bearing — see app/db_pg.py). The transitive set is pinned too, in
 # requirements.lock.txt, which is what the Dockerfile and CI actually install — this
-# file is the human-edited list, that one is the resolution of it under Python 3.11.
+# file is the human-edited list, that one is the resolution of it under the Python the
+# Dockerfile runs (3.12 — read from its FROM line, never spelled twice).
 # (The dev venv runs a newer Python for which some locked versions have no wheels, so
 # run.sh keeps installing this file.)
 #
 # Bumping one: change the version here, run `scripts/lock_requirements.sh`, commit both
 # files, and say what moved in the commit. tests/test_deploy_artifacts.py fails when the
-# two disagree. Both installs are wheels-only for cp311, and the two targets that
-# matter are the runner's macOS arm64 and the image's linux/arm64 (manylinux aarch64;
-# deploy.sh builds --platform linux/arm64 and ecs.yaml is CpuArchitecture ARM64) — so
-# a rebuild cannot fall back to a source build, and a pin with no aarch64 wheel stops
-# the image build by name rather than compiling. See PENDING_DEPLOYS.md.
+# two disagree. Both installs are wheels-only for that interpreter (cp312), and the two
+# targets that matter are the runner's macOS arm64 and the image's linux/arm64
+# (manylinux aarch64; deploy.sh builds --platform linux/arm64 and ecs.yaml is
+# CpuArchitecture ARM64) — so a rebuild cannot fall back to a source build, and a pin
+# with no aarch64 wheel stops the image build by name rather than compiling. See
+# PENDING_DEPLOYS.md.
 
 # Core API
 fastapi==0.141.1
