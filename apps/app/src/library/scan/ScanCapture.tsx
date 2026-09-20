@@ -102,6 +102,7 @@ import {
   type DragGrab,
 } from "./stageLayout.ts";
 import { CameraStage } from "./CameraStage.tsx";
+import { Segmented } from "../../ui/Segmented.tsx";
 import { encodeJpeg, releaseCanvas } from "./encodeJpeg.ts";
 import {
   flattenScanPage,
@@ -173,6 +174,18 @@ const DEFAULT_INSET = 0.08;
  *  that hides the page corner you are trying to line up. */
 const HANDLE_R = 9;
 const HIT_R = 24;
+
+/**
+ * The finish row's layout, as a stylesheet because the shared segmented control takes
+ * a class for its group and not a style — and everything else on this screen is
+ * inline, so this is the one rule that has to live somewhere. Two classes: the row
+ * that holds the finish group beside the (optional) split-spreads switch, and the
+ * group itself, which lays its three pills out exactly as the row does so the switch
+ * reads as a fourth pill on the same line.
+ */
+const FINISH_CSS = `
+.scan-finish-row, .scan-finish-modes { display: flex; gap: 8px; }
+`;
 
 const DEFAULT_QUAD: NormQuad = [
   { x: DEFAULT_INSET, y: DEFAULT_INSET },
@@ -1381,22 +1394,27 @@ export function ScanCapture({
               coloured markings; "Photo" is the untouched warp, the escape hatch every
               automatic judgement owes the user.
             */}
-            <div role="radiogroup" aria-label="Page finish" style={{ display: "flex", gap: 8 }}>
-              {(
-                [
-                  ["document", "Scan"],
-                  ["color", "Color"],
-                  ["original", "Photo"],
-                ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  role="radio"
-                  aria-checked={enhanceMode === mode}
-                  disabled={phase !== "editing"}
-                  onClick={() => setEnhanceMode(mode)}
-                  style={{
+            <style>{FINISH_CSS}</style>
+            <div className="scan-finish-row">
+              <Segmented<EnhanceMode>
+                label="Page finish"
+                className="scan-finish-modes"
+                value={enhanceMode}
+                onChange={setEnhanceMode}
+                options={(
+                  [
+                    ["document", "Scan"],
+                    ["color", "Color"],
+                    ["original", "Photo"],
+                  ] as const
+                ).map(([mode, label]) => ({
+                  key: mode,
+                  label,
+                  disabled: phase !== "editing",
+                  // Dressed inline, not by the app's pill: this sits on the flattened page
+                  // over a black stage, and the `.segmented` look is scoped to that class
+                  // precisely so a site like this one keeps its own.
+                  style: {
                     padding: "6px 14px",
                     borderRadius: 999,
                     border:
@@ -1407,13 +1425,14 @@ export function ScanCapture({
                     color: enhanceMode === mode ? "#000" : "#eee",
                     font: "inherit",
                     fontSize: "0.8125rem",
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
+                  },
+                }))}
+              />
               {/* Only offered when a fold was actually found — a page that isn't
-                  an open book never shows it. Save splits along the dashed line. */}
+                  an open book never shows it. Save splits along the dashed line.
+                  A sibling of the finish group, not a member: it is a switch, and a
+                  radiogroup that contained one announced four radios with an odd one
+                  out that the arrow keys could never reach. */}
               {flat?.gutterFrac != null && (
                 <button
                   type="button"
