@@ -24,6 +24,7 @@ import { countArchivedRuns, listArchivedRuns } from "../state/runArchive.ts";
 import { useCommunityAuth } from "../state/useCommunityAuth.ts";
 import { RunDetail } from "../history/RunDetail.tsx";
 import { ChevronRightIcon } from "../ui/icons.tsx";
+import { Segmented } from "../ui/Segmented.tsx";
 import { appLocale } from "../i18n.ts";
 import { Sparkline } from "./charts.tsx";
 import { agoLabel, dayLabel, minutesLabel } from "./insights.ts";
@@ -175,14 +176,20 @@ export function HistoryPanel({ focusPiece }: { focusPiece?: string | null }) {
           <span className="streak-chip">{streak > 0 ? `${streak}-day streak` : "no streak yet"}</span>
         </div>
 
-        <div className="segmented acct-sub" role="radiogroup" aria-label="Organise history">
-          <button className={["segment", view === "pieces" ? "segment-active" : ""].join(" ")} role="radio" aria-checked={view === "pieces"} onClick={() => setView("pieces")}>
-            By piece
-          </button>
-          <button className={["segment", view === "days" ? "segment-active" : ""].join(" ")} role="radio" aria-checked={view === "days"} onClick={() => setView("days")}>
-            By day
-          </button>
-        </div>
+        {/* The shared control owns the radiogroup pattern (roving tabindex,
+            arrows, aria-checked) that these two buttons only announced. The
+            strip's own class string keeps the compact cut `.acct-sub` gives
+            its items, so the screen does not change. */}
+        <Segmented<View>
+          className="segmented acct-sub"
+          label="Organise history"
+          value={view}
+          onChange={setView}
+          options={[
+            { key: "pieces", label: "By piece" },
+            { key: "days", label: "By day" },
+          ]}
+        />
 
         <div className="acct-chips" role="group" aria-label="Filter runs">
           {RUN_FILTERS.map((f) => (
