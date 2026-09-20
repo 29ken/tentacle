@@ -72,9 +72,13 @@ for (const seg of SEGMENTS) {
 // The PR the merge names: a number, URL or branch after the verb, skipping flags and
 // the values of the flags that take one. Empty means "the current branch", which
 // `gh pr checks` resolves the same way.
-const MERGE_VALUE_FLAGS = new Set(['--body', '-b', '--body-file', '-F', '--subject', '-t',
-  '--match-head-commit', '--author-email', '-A']);
 function prRef(seg) {
+  // Declared here, not at module level: the loop above calls prRef() before a
+  // module-level const below it would be initialised, and the resulting
+  // ReferenceError exited the hook with 1 — which fails OPEN. A function's own
+  // const has no such window.
+  const MERGE_VALUE_FLAGS = new Set(['--body', '-b', '--body-file', '-F', '--subject', '-t',
+    '--match-head-commit', '--author-email', '-A']);
   const toks = seg.trim().split(/\s+/);
   const i = toks.indexOf('merge');
   for (let j = i + 1; j < toks.length; j++) {
