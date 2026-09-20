@@ -42,11 +42,21 @@ expires about an hour after it's issued, so copy it immediately before running.
 
 The script is idempotent — re-run it freely. It will:
 
-1. `brew install postgresql@16` and start it as a login service.
+1. `brew install postgresql@16` and start it as a login service, and install the
+   pinned toolchains beside it: `node@22`, the Python the server image runs (read
+   from `apps/server/Dockerfile`'s `FROM` line — `python@3.12` today; nothing else
+   spells the version, `infra/ci/python-version.sh` prints it) and `ffmpeg`.
 2. Create a `postgres` superuser and a scratch `tentacle_test` database, so the
    suite gets the exact DSN it had under the old service container.
 3. Download the runner, register it with the labels `self-hosted, macOS`, and
    install it as a launchd service so it comes back after a reboot.
+
+**Re-run it when the image's Python moves.** The runner reads its `.path` once, when
+the listener starts, so after `FROM python:3.11-slim` became `3.12` every runner kept
+listening with the old keg first. CI does not wait for that: each Python-using job
+prepends the pinned keg to its own `PATH` (`infra/ci/python.sh`) and fails naming
+`brew install python@<X.Y>` if the keg is not on the host at all. The re-run is what
+puts the keg into `.path` and restarts the runners so the two agree again.
 
 Verify at `https://github.com/29ken/tentacle/settings/actions/runners` — the
 runner should read **Idle**. Open any PR and the checks should pick it up.
@@ -329,6 +339,19 @@ Both `setup.sh` and the `server` job do this automatically now. Worth knowing
 because the runner's own service (`svc.sh install`) is a LaunchAgent too and can
 plausibly land in the same state — same fix, swapping in its label
 (`actions.runner.*`, see `launchctl list | grep actions`).
+
+**`python3.12 is not installed on this runner host`** (whatever version the message
+names) from the "Put the pinned Python on the PATH" step. The image's interpreter moved
+and the keg is not on this Mac yet. On the host:
+
+```bash
+brew install python@3.12             # the version the message names
+./infra/runner/setup.sh unused-token # writes it into every runner's .path and restarts them
+```
+
+The step reads the version from `apps/server/Dockerfile`, so a PR that moves the image
+is also the PR that starts asking for the new keg — expect this once per interpreter
+move, on the first server PR after it merges, and never on a keg the runner already has.
 
 **`tar: command not found`** (or `git`, `psql`) — usually while unpacking
 `actions/checkout`, before any of our own steps run. The runner's `.path` file is

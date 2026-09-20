@@ -89,6 +89,7 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **The image runs Python 3.12 — IMAGE (branch `infra`; new base `python:3.12-slim`, lock re-resolved inside it).** The interpreter moves, the direct pins do not; two transitives the old interpreter held back come along (scipy 1.17.1 → 1.18.1, contourpy 1.3.3 → 1.4.0). `deploy.sh --pull` fetches the new base on its own. No stack, no migration. Then, once, in the OWNER's hands on the runner host: `./infra/runner/setup.sh unused-token` so each runner's `.path` carries `python@3.12` (CI prepends the keg per job in the meantime — `infra/ci/python.sh` — so nothing is red while it waits). **Verify:** `curl -s $API/v1/health | jq -r .sha` → the new sha; `docker run --rm --platform linux/arm64 <image> python --version` → `Python 3.12.x`; `docker run --rm --platform linux/arm64 --entrypoint pip <image> check` → `No broken requirements found.`
 - [ ] **uvicorn 0.53 · boto3 1.43.95 · anthropic 1.6 — IMAGE (Dependabot #1079, lock
       regenerated in the image).** Routine minor bumps; rides the next image roll with the
       entries below. No stack, no migration. **Verify:** `docker run --rm <image> pip show
