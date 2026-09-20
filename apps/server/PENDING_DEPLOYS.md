@@ -89,6 +89,10 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **uvicorn 0.53 · boto3 1.43.95 · anthropic 1.6 — IMAGE (Dependabot #1079, lock
+      regenerated in the image).** Routine minor bumps; rides the next image roll with the
+      entries below. No stack, no migration. **Verify:** `docker run --rm <image> pip show
+      uvicorn | grep Version` → `0.53.0`.
 - [x] **OSMD's optional native `gl` module is an empty stub — NO DEPLOY NEEDED.** Client
       tooling: the root `package.json` overrides `opensheetmusicdisplay`'s `gl` with
       `infra/npm-stubs/gl`, so `npm ci` no longer runs headless-gl's node-gyp install
