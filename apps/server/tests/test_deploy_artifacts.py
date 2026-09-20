@@ -170,8 +170,9 @@ def test_the_dependency_install_cannot_fall_back_to_a_source_build():
 
     Transitive versions float inside their parents' ranges, so a release that publishes
     an sdist hours before its wheel gets compiled instead — in an image with no compiler
-    (python:3.11-slim plus three runtime libs). Without the flag that is a failed deploy
-    with a confusing message; with it, pip names the package that has no wheel.
+    (the python:<X.Y>-slim base plus three runtime libs). Without the flag that is a
+    failed deploy with a confusing message; with it, pip names the package that has no
+    wheel.
     """
     installs = [ln for ln in DOCKERFILE.splitlines() if "pip install" in ln]
     reqs = [ln for ln in installs if "requirements" in ln]
