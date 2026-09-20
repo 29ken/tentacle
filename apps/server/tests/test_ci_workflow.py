@@ -30,6 +30,13 @@ WORKFLOW_PATH = REPO / ".github" / "workflows" / "ci.yml"
 WORKFLOW_TEXT = WORKFLOW_PATH.read_text()
 JOBS = yaml.safe_load(WORKFLOW_TEXT)["jobs"]
 
+# The Python the server runs, from the one place that decides it — the Dockerfile's FROM
+# line. CI, its venv helper and the runner provisioner are held to this below, and
+# test_deploy_artifacts.py holds the lock to it.
+PYTHON_VERSION = re.search(
+    r"^FROM python:(\d+\.\d+)-slim", (REPO / "apps" / "server" / "Dockerfile").read_text(), re.M
+).group(1)
+
 
 def _step_running(job: str, needle: str) -> dict:
     """The one step of `job` whose shell mentions `needle`."""
@@ -841,37 +848,43 @@ def test_audit_sh_keeps_npm_s_own_reason_when_it_writes_no_report(tmp_path):
 def _run_install_deps(
     tmp_path: Path, venv_age_days: float, *, ready: bool = True,
     lock_age_s: float | None = None, pip_body: str | None = None,
-    env: dict[str, str] | None = None,
+    env: dict[str, str] | None = None, venv_key: str | None = None,
 ) -> subprocess.CompletedProcess:
     """Run the server job's `Install deps` step against a cached venv of that age.
 
-    The stub stands in for `python3.11 -m venv`, so this exercises the reuse decision
-    itself rather than downloading 35 packages to observe it.
+    The stubs stand in for `python<X.Y> -m venv`, so this exercises the reuse decision
+    itself rather than downloading 35 packages to observe it. There is a stub for the
+    pinned interpreter and one for the previous 3.11, each answering its own version,
+    because that is the runner host after a move: the old keg is still installed, and
+    the question the venv key has to answer is which one built the cache.
 
     The age sets both the venv's mtime and the ISO week in its cache key, because the
     step spends the staleness window in the key rather than on an mtime test — see the
     comment above the step. `ready=False` plants the half-built venv a concurrent job
     would see: `bin/pytest` present, the completion marker not yet written.
     `lock_age_s` plants another job's build lock, last touched that long ago;
-    `pip_body` replaces the stub venv's pip with a script of your own.
+    `pip_body` replaces the stub venv's pip with a script of your own. `venv_key`
+    overrides the planted venv's name, for a cache built under another key scheme.
     """
     home = tmp_path / "home"
     bindir = tmp_path / "bin"
     for d in (home, bindir):
         d.mkdir(parents=True, exist_ok=True)
 
-    stub = bindir / "python3.11"
-    stub.write_text(
-        "#!/bin/sh\n"
-        'venv="$3"\n'
-        'mkdir -p "$venv/bin"\n'
-        'for f in python pip pytest; do\n'
-        '  printf "#!/bin/sh\\nexit 0\\n" > "$venv/bin/$f"\n'
-        '  chmod +x "$venv/bin/$f"\n'
-        "done\n"
-        'if [ -f "$HOME/pip.stub" ]; then cp "$HOME/pip.stub" "$venv/bin/pip"; chmod +x "$venv/bin/pip"; fi\n'
-    )
-    stub.chmod(0o755)
+    for version in sorted({PYTHON_VERSION, "3.11"}):
+        stub = bindir / f"python{version}"
+        stub.write_text(
+            "#!/bin/sh\n"
+            f'if [ "$1" = "-c" ]; then echo "{version}"; exit 0; fi\n'
+            'venv="$3"\n'
+            'mkdir -p "$venv/bin"\n'
+            'for f in python pip pytest; do\n'
+            '  printf "#!/bin/sh\\nexit 0\\n" > "$venv/bin/$f"\n'
+            '  chmod +x "$venv/bin/$f"\n'
+            "done\n"
+            'if [ -f "$HOME/pip.stub" ]; then cp "$HOME/pip.stub" "$venv/bin/pip"; chmod +x "$venv/bin/pip"; fi\n'
+        )
+        stub.chmod(0o755)
     if pip_body is not None:
         (home / "pip.stub").write_text("#!/bin/sh\n" + pip_body)
 
@@ -884,7 +897,8 @@ def _run_install_deps(
     built = time.time() - venv_age_days * 86400
     iso = datetime.fromtimestamp(built, timezone.utc).isocalendar()
     week = f"{iso[0]}W{iso[1]:02d}"  # matches `date -u +%GW%V` in the step
-    venv = home / "actions-runner" / "_venvs" / f"server-{digest}-{week}"
+    key = venv_key or f"server-{digest}-py{PYTHON_VERSION}-{week}"
+    venv = home / "actions-runner" / "_venvs" / key
     (venv / "bin").mkdir(parents=True)
     (venv / "bin" / "pytest").write_text("#!/bin/sh\nexit 0\n")
     (venv / "bin" / "pytest").chmod(0o755)
@@ -895,7 +909,7 @@ def _run_install_deps(
         (venv / ".ready").write_text("")
     os.utime(venv, (built, built))
     if lock_age_s is not None:
-        lock = venv.parent / f".build-server-{digest}-{week}.lock"
+        lock = venv.parent / f".build-{key}.lock"
         lock.mkdir()
         os.utime(lock, (time.time() - lock_age_s, time.time() - lock_age_s))
 
@@ -999,6 +1013,136 @@ def test_the_builder_keeps_its_lock_alive_while_pip_runs(tmp_path):
     assert end > start, "the lock's mtime never moved while pip was running"
 
 
+def test_a_venv_built_by_the_previous_interpreter_is_not_reused(tmp_path):
+    """The key was the requirements hash and the ISO week. The week the image moved from
+    3.11 to 3.12, a venv the old interpreter had built that Monday — same lock, same
+    week — was therefore THE venv, and every server PR tested the new lock's pins on
+    an interpreter the image no longer ran: cp311 wheels where the image installs
+    cp312, green on a set production would never see. The interpreter's version is in
+    the key now, and it comes from the interpreter (`sys.version_info`), not from the
+    name it was invoked by, so a `python3` that is secretly 3.11 does not pass either.
+
+    The planted cache is what such a Monday leaves: a ready venv under the pre-move key
+    scheme and another under the old interpreter's tag. Neither may answer."""
+    server = REPO / "apps" / "server"
+    digest = hashlib.sha256(
+        (server / "requirements.txt").read_bytes() + (server / "requirements.lock.txt").read_bytes()
+    ).hexdigest()[:12]
+    iso = datetime.now(timezone.utc).isocalendar()
+    week = f"{iso[0]}W{iso[1]:02d}"
+    for stale_key in (f"server-{digest}-{week}", f"server-{digest}-py3.11-{week}"):
+        box = tmp_path / stale_key
+        result = _run_install_deps(box, venv_age_days=0, venv_key=stale_key)
+        assert result.returncode == 0, result.stderr
+        assert "Reusing venv" not in result.stderr, f"{stale_key} was reused: {result.stderr}"
+        assert f"Building a fresh venv server-{digest} (py{PYTHON_VERSION}" in result.stderr, result.stderr
+        # And the one it built is named for the interpreter that built it.
+        built = box / "home" / "actions-runner" / "_venvs" / f"server-{digest}-py{PYTHON_VERSION}-{week}"
+        assert (built / ".ready").exists(), sorted(p.name for p in built.parent.iterdir())
+
+
+def _run_python_step(tmp_path: Path, *, installed: bool) -> subprocess.CompletedProcess:
+    """Run infra/ci/python.sh against a stub `brew` whose python@<X.Y> keg does or does
+    not hold the interpreter. `brew --prefix` answers for an uninstalled formula too —
+    "where it is or would be" — which is exactly why the script has to test the binary."""
+    bindir = tmp_path / "bin"
+    keg = tmp_path / "keg" / f"python@{PYTHON_VERSION}"
+    (keg / "bin").mkdir(parents=True)
+    bindir.mkdir()
+    (bindir / "brew").write_text(
+        "#!/bin/sh\n"
+        f'[ "$1" = "--prefix" ] && [ "$2" = "python@{PYTHON_VERSION}" ] && echo "{keg}" && exit 0\n'
+        "exit 1\n"
+    )
+    (bindir / "brew").chmod(0o755)
+    if installed:
+        py = keg / "bin" / f"python{PYTHON_VERSION}"
+        py.write_text(f"#!/bin/sh\necho 'Python {PYTHON_VERSION}.0-stub'\n")
+        py.chmod(0o755)
+    (tmp_path / "github_path").write_text("")
+    (tmp_path / "github_env").write_text("")
+    return subprocess.run(
+        [str(REPO / "infra" / "ci" / "python.sh")],
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": f"{bindir}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "GITHUB_PATH": str(tmp_path / "github_path"),
+            "GITHUB_ENV": str(tmp_path / "github_env"),
+        },
+    )
+
+
+def test_the_python_step_puts_the_image_s_interpreter_first_or_names_the_install(tmp_path):
+    """The runner reads its .path once, at listener start, so the day the image moves
+    every runner is still listening with the OLD keg first — and `command -v` of the
+    new interpreter is simply false until someone re-runs setup.sh and restarts them. A
+    check alone would redden every server PR until then; prepending the keg to the
+    job's own PATH keeps CI on the image's interpreter in between. When the keg is
+    genuinely absent the failure has to name the install, since the normal recovery is
+    a person at the host, not a merge."""
+    present = _run_python_step(tmp_path / "present", installed=True)
+    assert present.returncode == 0, present.stdout + present.stderr
+    keg_bin = tmp_path / "present" / "keg" / f"python@{PYTHON_VERSION}" / "bin"
+    assert (tmp_path / "present" / "github_path").read_text().splitlines() == [str(keg_bin)]
+    assert f"PYTHON=python{PYTHON_VERSION}" in (tmp_path / "present" / "github_env").read_text()
+
+    missing = _run_python_step(tmp_path / "missing", installed=False)
+    assert missing.returncode == 1, missing.stdout + missing.stderr
+    assert "::error::" in missing.stdout and f"brew install python@{PYTHON_VERSION}" in missing.stdout, missing.stdout
+    assert (tmp_path / "missing" / "github_path").read_text() == "", "a missing keg was still prepended"
+
+
+def test_every_python_job_takes_the_interpreter_from_the_dockerfile_not_its_path():
+    """Four jobs run Python (the suite, cfn-lint, the seed catalog for the image build,
+    pip-audit). Each used to spell `python3.11` and trust the runner's PATH to have it;
+    the version is now read from the Dockerfile by one script, run as the job's first
+    Python-using step, and no job names a version of its own — a spelled version is a
+    second source of truth, and the move off 3.11 is what found the copies."""
+    assert not re.search(r"python3\.\d+", WORKFLOW_TEXT), (
+        "ci.yml spells an interpreter version; infra/ci/python.sh reads it from the Dockerfile"
+    )
+    for job, uses_python in (
+        ("server", "venv.sh"), ("infra", "venv.sh"), ("image", "$PYTHON"), ("advisories", "venv.sh"),
+    ):
+        steps = JOBS[job]["steps"]
+        setup = [i for i, s in enumerate(steps) if s.get("run", "").strip().endswith("infra/ci/python.sh")]
+        assert len(setup) == 1, f"the {job} job does not run infra/ci/python.sh exactly once"
+        first_use = next(i for i, s in enumerate(steps) if uses_python in s.get("run", ""))
+        assert setup[0] < first_use, f"the {job} job uses Python before putting the pinned one on PATH"
+    # Jobs with no Python do not pay for the step.
+    for job in ("changes", "client", "ci"):
+        assert not any("python.sh" in s.get("run", "") for s in JOBS[job]["steps"]), job
+
+
+def test_the_runner_installs_the_python_the_image_runs():
+    """Same two-file drift as the Node pin, with a worse failure: a runner provisioned
+    with the previous interpreter keeps every server PR red the day the image moves
+    (or, before python.sh, kept them green on the wrong interpreter). setup.sh reads
+    the version through the same script CI does — this executes its assignment line
+    as shipped, with $0 set to the script's real path, and checks the tool loop asks
+    for that interpreter by name."""
+    setup_path = REPO / "infra" / "runner" / "setup.sh"
+    setup = setup_path.read_text()
+    line = re.search(r"^PY_FORMULA=.*$", setup, re.M)
+    assert line, "infra/runner/setup.sh no longer assigns PY_FORMULA"
+    formula = subprocess.run(
+        ["bash", "-c", line.group(0) + '; printf %s "$PY_FORMULA"', str(setup_path)],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    assert formula == f"python@{PYTHON_VERSION}", formula
+
+    loop = re.search(r"^\s*for t in ([^\n]*); do\n\s*PATH=\"\$newpath\" command -v", setup, re.M)
+    assert loop, "setup.sh no longer checks the runner PATH resolves its tools"
+    tools = subprocess.run(
+        ["bash", "-c", f'PY_FORMULA="{formula}"; for t in {loop.group(1)}; do echo "$t"; done'],
+        capture_output=True, text=True, check=True,
+    ).stdout.split()
+    assert f"python{PYTHON_VERSION}" in tools, tools
+    assert not any(re.fullmatch(r"python3\.\d+", t) and t != f"python{PYTHON_VERSION}" for t in tools), tools
+
+
 def test_every_ci_venv_goes_through_the_one_script():
     """The lock and the readiness marker were written for the server venv and copied by
     hand to the tool venvs without either — so two first-runs after a version bump
@@ -1010,7 +1154,7 @@ def test_every_ci_venv_goes_through_the_one_script():
         run = _step_running(job, needle)["run"]
         assert "infra/ci/venv.sh" in run, f"the {job} job builds its venv by hand"
         assert 'rm -rf "$VENV"' not in run, f"the {job} job still deletes a venv in place"
-        assert "python3.11 -m venv" not in run, f"the {job} job still creates a venv by hand"
+        assert not re.search(r"python[\d.]* -m venv", run), f"the {job} job still creates a venv by hand"
     script = (REPO / "infra" / "ci" / "venv.sh").read_text()
     assert 'touch "$READY"' in script and "mkdir \"$LOCK\"" in script
     assert "%GW%V" in script, "the weekly key is what retires a venv without deleting it in place"

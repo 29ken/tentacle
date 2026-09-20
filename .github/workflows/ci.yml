@@ -328,17 +328,18 @@ jobs:
       # the variable cannot be set from the runner side: .env is ignored in
       # service mode, and exporting it in runsvc.sh reaches the listener but not
       # the job (verified — the listener's environment carries it, the step's
-      # doesn't). Python 3.11 is a brew formula on the host instead, which is one
-      # fewer moving part and no download per run.
-      - name: Check Python 3.11 is present
-        run: |
-          set -euo pipefail
-          if ! command -v python3.11 >/dev/null 2>&1; then
-            echo "::error::python3.11 is not on the runner's PATH."
-            echo "Install it on the host: brew install python@3.11, then re-run infra/runner/setup.sh"
-            exit 1
-          fi
-          python3.11 --version
+      # doesn't). Python is a brew formula on the host instead, which is one fewer
+      # moving part and no download per run.
+      #
+      # WHICH Python is read from the Dockerfile's FROM line, and its keg is prepended
+      # to this job's PATH here rather than trusted to the runner's own: the runner
+      # reads its .path once, when the listener starts, so on the day the image moves
+      # to a new interpreter every runner is still listening with the old one first
+      # until someone re-runs infra/runner/setup.sh. A check alone could only redden
+      # every server PR until then; the prepend keeps CI on the interpreter the image
+      # runs in between. infra/ci/python.sh, one script, four jobs.
+      - name: Put the pinned Python on the PATH
+        run: ../../infra/ci/python.sh
       # ffmpeg is a production dependency — the Dockerfile installs it, and it is how
       # a phone .m4a reaches the grader — but on this runner it is only a host tool,
       # so the tests that pin the decoder's guards gate themselves on it and skip when
@@ -470,14 +471,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Same interpreter as the server job, put on the PATH the same way (see the
+      # server job's step): the tool venv below is keyed on it too, so a lint run
+      # on the runner's stale PATH the week the interpreter moves would otherwise
+      # rebuild — or reuse — a venv under a Python nobody chose.
+      - name: Put the pinned Python on the PATH
+        run: infra/ci/python.sh
       - name: Lint the CloudFormation templates
         run: |
           set -euo pipefail
-          if ! command -v python3.11 >/dev/null 2>&1; then
-            echo "::error::python3.11 is not on the runner's PATH."
-            echo "Install it on the host: brew install python@3.11, then re-run infra/runner/setup.sh"
-            exit 1
-          fi
           # cfn-lint reads the templates and resolves their intrinsics entirely offline:
           # no credentials, no API calls, nothing that can see or touch a live stack. That
           # matters here — infra changes in this repo go through the templates, never
@@ -520,6 +522,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The empty seed catalog below is written by this repo's own code, on the
+      # interpreter the image runs — the same one the server job tests on.
+      - name: Put the pinned Python on the PATH
+        run: infra/ci/python.sh
       - name: Build the API image for linux/arm64
         working-directory: apps/server
         run: |
@@ -533,8 +539,8 @@ jobs:
           fi
           # The Dockerfile COPYs seed_catalog.db; a real one lives on one machine. An
           # empty catalog is what deploy.sh builds without one, and it is the build
-          # being checked here, not the library.
-          "$(command -v python3.11)" -c "import sys; sys.path.insert(0, '.'); from app.library import catalog; catalog.connect('seed_catalog.db').close()"
+          # being checked here, not the library. $PYTHON is the step above's.
+          "$PYTHON" -c "import sys; sys.path.insert(0, '.'); from app.library import catalog; catalog.connect('seed_catalog.db').close()"
           # Tagged per run, not `tentacle-api:ci`: the three runners share one daemon
           # and a tag is a mutable pointer, so a fixed name let one server PR's `docker
           # run` read the image another PR had just built — a freeze diff naming a
@@ -566,6 +572,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Python is the one exception to "take the tool from the runner's PATH" below,
+      # and a deliberate one: the pip-audit venv is keyed on the interpreter's version
+      # and is the thing that says "no known advisories", so it runs on the Python the
+      # image runs, resolved from the Dockerfile — not on whichever keg the listener
+      # happened to start with. The keg is a pinned formula, not a floating one; the
+      # Node 20 mistake below was a keg setup.sh had abandoned, and this script reads
+      # the version from the file that decides it.
+      - name: Put the pinned Python on the PATH
+        run: infra/ci/python.sh
       - name: Advisory gate (npm + pip)
         run: |
           set -euo pipefail
@@ -574,7 +589,7 @@ jobs:
           # formula infra/runner/setup.sh had already replaced and Homebrew will delete;
           # once the directory is gone such an export is a no-op that falls through to
           # whatever Node the host uses day to day, silently.
-          for tool in npm python3.11; do
+          for tool in npm "$PYTHON"; do
             if ! command -v "$tool" >/dev/null 2>&1; then
               echo "::error::$tool is not on the runner's PATH — see infra/runner/setup.sh."
               exit 1
