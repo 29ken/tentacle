@@ -1,12 +1,12 @@
 import { useAnalyticsPrefs } from "../state/useAnalyticsPrefs.ts";
 import { trackSignOut } from "../analytics/track.ts";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { apiBaseUrl, defaultApiBaseUrl, isAllowedApiBase, setApiBaseUrl } from "../api/client.ts";
 import { ApiError, community } from "../api/community.ts";
 import { ParentConsentPanel } from "../community/ParentConsentPanel.tsx";
 import { currentDeviceToken } from "../notifications/push.ts";
 import { CalibrateLatencyButton } from "../live/LiveSettings.tsx";
-import { useTheme, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts";
+import { useTheme, type Skin, type ThemeMode, type WidgetStyle } from "../state/useTheme.ts";
 import { SKINS } from "../skins/index.ts";
 import { STUDIO_LAYOUT_META, useStudioLayout } from "../state/useStudioLayout.ts";
 import { LayoutThumb } from "../studio/LayoutThumb.tsx";
@@ -29,6 +29,9 @@ import { useStringAge } from "../state/useStringAge.ts";
 import { A4_OPTIONS, useA4 } from "../state/useA4.ts";
 import { isoDay, stringStatus, STRING_INTERVAL_CHOICES } from "./stringAge.ts";
 import { GLIMMER_PRESETS } from "./glimmerPresets.ts";
+import { optionClass } from "./pickerOptions.ts";
+import { signOutNeedsLessonConfirm } from "./signOutConfirm.ts";
+import { Segmented } from "../ui/Segmented.tsx";
 import { Select } from "../ui/Select.tsx";
 import { shareOrSaveFile } from "../ui/share.ts";
 import { useSheetPrefs } from "../state/useSheetPrefs.ts";
@@ -837,9 +840,38 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
   const user = useCommunityAuth((s) => s.user);
   const signOut = useCommunityAuth((s) => s.signOut);
   const [busy, setBusy] = useState(false);
+  // The sign-out confirm, when a lesson recording would go with the session. It
+  // is the same shape as the Delete/Reset confirms below — the row opens into the
+  // question and two buttons — rather than a modal: Settings confirms in place,
+  // and a portalled dialog from inside a tab has to fight the tab's own stacking.
+  // Focus follows the swap by hand, since the button that had it unmounts: in to
+  // "Finish it first" (the safe answer, never the destructive one) when the
+  // question opens, and back to Sign out when it is dismissed, so a keyboard or
+  // VoiceOver user is never dropped at the top of the document mid-flow.
+  const [confirming, setConfirming] = useState(false);
+  const signOutBtn = useRef<HTMLButtonElement>(null);
+  const finishFirstBtn = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+  const questionId = useId();
+  useEffect(() => {
+    if (confirming) finishFirstBtn.current?.focus();
+    else if (wasConfirming.current) signOutBtn.current?.focus();
+    wasConfirming.current = confirming;
+  }, [confirming]);
   const t = useT();
 
   if (token == null || user == null) return null;
+
+  const requestSignOut = () => {
+    // An untranscribed lesson recording is the one copy of that lesson, and
+    // sign-out deletes it (state/lessons.ts). Ask — synchronously, before any
+    // await, so the answer is about what is on the device right now.
+    if (signOutNeedsLessonConfirm()) {
+      setConfirming(true);
+      return;
+    }
+    void handleSignOut();
+  };
 
   const handleSignOut = async () => {
     setBusy(true);
@@ -872,10 +904,44 @@ function AccountRow({ onSignedOut }: { onSignedOut?: () => void }) {
           <span className="settings-row-title">{user.display_name}</span>
           <span className="settings-row-sub">@{user.username}</span>
         </div>
-        <button className="tonal" onClick={handleSignOut} disabled={busy}>
-          {busy ? "Signing out…" : "Sign out"}
-        </button>
+        {!confirming && (
+          <button ref={signOutBtn} className="tonal" onClick={requestSignOut} disabled={busy}>
+            {busy ? "Signing out…" : "Sign out"}
+          </button>
+        )}
       </div>
+      {confirming && (
+        <div
+          className="settings-row"
+          style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}
+          role="group"
+          aria-labelledby={questionId}
+        >
+          <span id={questionId} className="settings-row-sub">
+            An unfinished lesson recording will be deleted — finish it first?
+          </span>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              ref={finishFirstBtn}
+              className="tonal"
+              aria-describedby={questionId}
+              onClick={() => setConfirming(false)}
+              disabled={busy}
+            >
+              Finish it first
+            </button>
+            <button
+              className="primary"
+              style={{ background: "var(--md-sys-color-error)" }}
+              aria-describedby={questionId}
+              onClick={handleSignOut}
+              disabled={busy}
+            >
+              {busy ? "Signing out…" : "Sign out anyway"}
+            </button>
+          </div>
+        </div>
+      )}
       {/* First, for the one account that has something to wait for: an under-13's
           parent code goes here (the sign-up and the age prompt both say so), and
           the panel renders nothing for anyone else. */}
@@ -1145,69 +1211,70 @@ export function SettingsView({
         <div className="row">
           <strong>{t("settings.appearance")}</strong>
         </div>
-        <div className="segmented" role="radiogroup" aria-label={t("settings.appearance")} style={{ marginTop: 12 }}>
-          {MODES.map((m) => (
-            <button
-              key={m.id}
-              role="radio"
-              aria-checked={mode === m.id}
-              className={`segment ${mode === m.id ? "segment-active" : ""}`}
-              onClick={() => setMode(m.id)}
-            >
-              {t(m.key)}
-            </button>
-          ))}
+        {/* Every pick-one group on this screen is the shared control: it owns the
+            radiogroup, the roving tabindex and the arrow keys, which the
+            hand-rolled strips never did — they announced "radio button, 1 of 3"
+            and then Right arrow did nothing. The pill strips wear the default
+            `segmented` group and let the control's own item spelling
+            (`segmented-item` / `is-selected`) carry the look; styles.css styles
+            the two spellings identically for exactly this move. The control has
+            no `style` prop, so the strip's spacing sits on a plain wrapper. */}
+        <div style={{ marginTop: 12 }}>
+          <Segmented
+            label={t("settings.appearance")}
+            value={mode}
+            onChange={setMode}
+            options={MODES.map((m) => ({ key: m.id, label: t(m.key) }))}
+          />
         </div>
         <p className="hint">{t("theme.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
           <strong>{t("uistyle.title")}</strong>
         </div>
-        <div className="skin-picker" role="radiogroup" aria-label={t("uistyle.title")}>
-          <button
-            role="radio"
-            aria-checked={skin === "classic"}
-            className={`skin-option ${skin === "classic" ? "skin-option-active" : ""}`}
-            onClick={() => setSkin("classic")}
-          >
-            <span className="skin-swatch" data-skin-swatch="classic" aria-hidden="true" />
-            <span className="skin-option-name">{t("uistyle.classic")}</span>
-            <span className="skin-option-sub">{t("uistyle.classic.sub")}</span>
-          </button>
-          {SKINS.map((s) => (
-            <button
-              key={s.id}
-              role="radio"
-              aria-checked={skin === s.id}
-              className={`skin-option ${skin === s.id ? "skin-option-active" : ""}`}
-              onClick={() => setSkin(s.id)}
-            >
-              <span className="skin-swatch" data-skin-swatch={s.id} aria-hidden="true" />
-              <span className="skin-option-name">{s.name}</span>
-              <span className="skin-option-sub">{s.tagline}</span>
-            </button>
-          ))}
-        </div>
+        {/* The cards keep their own CSS, keyed on `skin-option-active` rather than
+            the control's `is-selected`, so the chosen one asks for that class by
+            name (pickerOptions.ts). */}
+        <Segmented<Skin>
+          className="skin-picker"
+          label={t("uistyle.title")}
+          value={skin}
+          onChange={setSkin}
+          options={[
+            {
+              key: "classic",
+              className: optionClass("skin-option", skin === "classic"),
+              label: (
+                <>
+                  <span className="skin-swatch" data-skin-swatch="classic" aria-hidden="true" />
+                  <span className="skin-option-name">{t("uistyle.classic")}</span>
+                  <span className="skin-option-sub">{t("uistyle.classic.sub")}</span>
+                </>
+              ),
+            },
+            ...SKINS.map((s) => ({
+              key: s.id,
+              className: optionClass("skin-option", skin === s.id),
+              label: (
+                <>
+                  <span className="skin-swatch" data-skin-swatch={s.id} aria-hidden="true" />
+                  <span className="skin-option-name">{s.name}</span>
+                  <span className="skin-option-sub">{s.tagline}</span>
+                </>
+              ),
+            })),
+          ]}
+        />
         <p className="hint">{t("uistyle.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
           <strong>{t("widgetstyle.title")}</strong>
         </div>
-        <div
-          className="segmented"
-          role="radiogroup"
-          aria-label={t("widgetstyle.title")}
-          style={{ marginTop: 12 }}
-        >
-          {WIDGET_STYLE_OPTIONS.map((w) => (
-            <button
-              key={w.id}
-              role="radio"
-              aria-checked={widgetStyle === w.id}
-              className={`segment ${widgetStyle === w.id ? "segment-active" : ""}`}
-              onClick={() => setWidgetStyle(w.id)}
-            >
-              {t(w.key)}
-            </button>
-          ))}
+        <div style={{ marginTop: 12 }}>
+          <Segmented
+            label={t("widgetstyle.title")}
+            value={widgetStyle}
+            onChange={setWidgetStyle}
+            options={WIDGET_STYLE_OPTIONS.map((w) => ({ key: w.id, label: t(w.key) }))}
+          />
         </div>
         <p className="hint">{t("widgetstyle.hint")}</p>
         <div className="row" style={{ marginTop: 18 }}>
@@ -1218,27 +1285,26 @@ export function SettingsView({
             these rooms is WHY you'd want one — so each row leads with that,
             next to a wireframe you'll recognise on the real screen. Same shape
             as the skin picker above. */}
-        <div
-          className="lay-picker"
-          role="radiogroup"
-          aria-label={t("studiolayout.title")}
-          style={{ marginTop: 12 }}
-        >
-          {STUDIO_LAYOUT_META.map((l) => (
-            <button
-              key={l.id}
-              role="radio"
-              aria-checked={studioLayout === l.id}
-              className={`lay-option ${studioLayout === l.id ? "lay-option-active" : ""}`}
-              onClick={() => setStudioLayout(l.id)}
-            >
-              <LayoutThumb id={l.id} />
-              <span className="lay-option-text">
-                <span className="lay-option-name">{l.name}</span>
-                <span className="lay-option-sub">{l.blurb}</span>
-              </span>
-            </button>
-          ))}
+        <div style={{ marginTop: 12 }}>
+          <Segmented
+            className="lay-picker"
+            label={t("studiolayout.title")}
+            value={studioLayout}
+            onChange={setStudioLayout}
+            options={STUDIO_LAYOUT_META.map((l) => ({
+              key: l.id,
+              className: optionClass("lay-option", studioLayout === l.id),
+              label: (
+                <>
+                  <LayoutThumb id={l.id} />
+                  <span className="lay-option-text">
+                    <span className="lay-option-name">{l.name}</span>
+                    <span className="lay-option-sub">{l.blurb}</span>
+                  </span>
+                </>
+              ),
+            }))}
+          />
         </div>
         <p className="hint">{t("studiolayout.hint")}</p>
         {import.meta.env.DEV && <TestingSection />}
@@ -1253,18 +1319,16 @@ export function SettingsView({
           <span className="settings-row-title">{t("textsize.title")}</span>
           <span className="settings-row-sub">{t("textsize.sub")}</span>
         </div>
-        <div className="segmented" role="radiogroup" aria-label={t("textsize.title")} style={{ marginTop: 8 }}>
-          {TEXT_SIZES.map((sz) => (
-            <button
-              key={sz.key}
-              role="radio"
-              aria-checked={sz === activeSize}
-              className={`segment ${sz === activeSize ? "segment-active" : ""}`}
-              onClick={() => setTextScale(sz.scale)}
-            >
-              {t(sz.key)}
-            </button>
-          ))}
+        <div style={{ marginTop: 8 }}>
+          <Segmented
+            label={t("textsize.title")}
+            value={activeSize.key}
+            onChange={(key) => {
+              const sz = TEXT_SIZES.find((s) => s.key === key);
+              if (sz) setTextScale(sz.scale);
+            }}
+            options={TEXT_SIZES.map((sz) => ({ key: sz.key, label: t(sz.key) }))}
+          />
         </div>
       </div>
 
@@ -1323,38 +1387,20 @@ export function SettingsView({
             What happens when you leave Tentacle for another app during a session.
           </span>
         </div>
-        <div
-          className="segmented"
-          role="radiogroup"
-          aria-label="Studio shield"
-          style={{ marginTop: 8 }}
-        >
-          {/* Written out rather than mapped: each label is then a JSX text node
-              the dictionary test can see, so a new level can't ship untranslated. */}
-          <button
-            role="radio"
-            aria-checked={shield === "off"}
-            className={`segment ${shield === "off" ? "segment-active" : ""}`}
-            onClick={() => setShield("off")}
-          >
-            Off
-          </button>
-          <button
-            role="radio"
-            aria-checked={shield === "nudge"}
-            className={`segment ${shield === "nudge" ? "segment-active" : ""}`}
-            onClick={() => setShield("nudge")}
-          >
-            Nudge me back
-          </button>
-          <button
-            role="radio"
-            aria-checked={shield === "lock"}
-            className={`segment ${shield === "lock" ? "segment-active" : ""}`}
-            onClick={() => setShield("lock")}
-          >
-            Lock the phone
-          </button>
+        <div style={{ marginTop: 8 }}>
+          {/* Written out rather than mapped, and each label a JSX fragment rather
+              than a string: a fragment's text is a JSX text node the dictionary
+              test can see, so a new level can't ship untranslated. */}
+          <Segmented
+            label="Studio shield"
+            value={shield}
+            onChange={setShield}
+            options={[
+              { key: "off", label: <>Off</> },
+              { key: "nudge", label: <>Nudge me back</> },
+              { key: "lock", label: <>Lock the phone</> },
+            ]}
+          />
         </div>
         {shield === "off" ? (
           <p className="hint">
