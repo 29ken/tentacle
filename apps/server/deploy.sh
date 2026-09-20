@@ -374,7 +374,7 @@ elif [ "${TENTACLE_DEPLOY_ANY_COMMIT:-0}" != "1" ]; then
 fi
 
 echo "==> building image (linux/arm64, matches the Fargate task)…"
-# --pull matters more than it looks. BuildKit resolves `FROM python:3.11-slim`
+# --pull matters more than it looks. BuildKit resolves `FROM python:3.12-slim`
 # from the LOCAL image store when a copy is already there, so without it the
 # parent image is frozen at whenever this machine first pulled it — and the
 # apt-get layer that installs ffmpeg and libsndfile is cached on top of that.

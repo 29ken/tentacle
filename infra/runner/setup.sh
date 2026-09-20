@@ -27,7 +27,13 @@ TEST_DB="tentacle_test"
 # Node 20 runner outright now that every runner has been moved on: it is below the
 # floor package.json declares, which vitest and the Capacitor CLI in the lock enforce.
 NODE_FORMULA="node@22"
-PY_FORMULA="python@3.11"
+# The Python is not spelled here: it is whatever apps/server/Dockerfile runs, read by
+# infra/ci/python-version.sh — the same script CI's venv asks. This file was one of the
+# six places the interpreter used to be written, and the runner is the one that fails
+# quietly when forgotten: it keeps listening with the old keg on its .path, and CI's
+# own step (infra/ci/python.sh) papers over that per job. Re-run this script after the
+# image moves so .path catches up; the brew install below is what puts the keg there.
+PY_FORMULA="python@$("$(dirname "$0")/../ci/python-version.sh")"
 # ffmpeg is not a toolchain, it is a production dependency the server shells out to:
 # apps/server/Dockerfile installs it, and every phone .m4a is decoded through it. The
 # pytest cases that pin its guards — the sample-rate clamp that stops a crafted
@@ -174,18 +180,22 @@ configure_runner_env() {
     # of our own steps run. Keep the system paths in here: everything from
     # checkout onward needs tar and git.
     #
-    # $NODE_FORMULA and python@3.11 are keg-only and MUST precede $(brew --prefix)/bin,
-    # which carries whatever Node the host uses day to day (26 at time of
-    # writing). CI has to test the version we ship, not that one. This ordering
-    # replaces actions/setup-node and setup-python, which can't work here — they
-    # install into /Users/runner/hostedtoolcache, a path that only exists on
-    # GitHub's own macOS images.
+    # $NODE_FORMULA and $PY_FORMULA (python@3.12) are keg-only and MUST precede
+    # $(brew --prefix)/bin, which carries whatever Node and Python the host uses day
+    # to day (26 and 3.14 at time of writing). CI has to test the version we ship,
+    # not that one. This ordering replaces actions/setup-node and setup-python,
+    # which can't work here — they install into /Users/runner/hostedtoolcache, a
+    # path that only exists on GitHub's own macOS images. (CI's Python-using jobs
+    # also prepend the keg themselves — infra/ci/python.sh — because this file is
+    # read once, at listener start, and goes stale the day the image moves.)
     local newpath="$PG_BIN:$NODE_BIN:$PY_BIN:$(brew --prefix)/bin:$(brew --prefix)/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     printf '%s\n' "$newpath" > .path
 
-    # Fail loudly here rather than 20 minutes into a job.
+    # Fail loudly here rather than 20 minutes into a job. The interpreter's name comes
+    # from the formula, the way the Node major does below: a third spelling of the
+    # version is the one nobody remembers to move.
     local t
-    for t in tar git psql pg_isready python3.11 node npm ffmpeg ffprobe; do
+    for t in tar git psql pg_isready "python${PY_FORMULA##*@}" node npm ffmpeg ffprobe; do
       PATH="$newpath" command -v "$t" >/dev/null 2>&1 \
         || { echo "error: '$t' is not on the runner's PATH ($newpath)" >&2; return 1; }
     done

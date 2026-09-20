@@ -345,7 +345,7 @@ def test_the_fresh_clone_docs_point_at_the_per_clone_xcode_targets():
 def test_readme_names_the_server_prerequisites_that_are_not_optional():
     """Neither prerequisite was written down anywhere. Without ffmpeg every take recorded
     on iOS comes back from /analyze as "couldn't read that recording"; on the wrong
-    interpreter the cp311 pins fall back to a source build and fail as a compiler error
+    interpreter the wheels-only pins fall back to a source build and fail as a compiler error
     deep inside a native package."""
     m = re.search(r"^FROM python:(\d+\.\d+)", read("apps/server/Dockerfile"), re.M)
     assert m, "the image no longer pins a python version — update this test"

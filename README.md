@@ -56,7 +56,7 @@ a drop-in change.
 
 ## Develop
 
-You need **Node 22**, **Python 3.11**, **ffmpeg** and a local **PostgreSQL 16** before
+You need **Node 22**, **Python 3.12**, **ffmpeg** and a local **PostgreSQL 16** before
 any of this works.
 
 - **Node 22** (`brew install node@22`). It is what CI runs and what `infra/runner/setup.sh`
@@ -69,12 +69,14 @@ any of this works.
   not optional for anything with a sign-in: without a reachable database the server
   starts fine and every such request waits out the 90 s pool timeout before failing, with
   nothing in the response that says "no Postgres".
-- **Python 3.11**, not just "a python3". `requirements.txt` holds exact pins that were
-  resolved as a wheels-only install for cp311 — the interpreter both the Docker image and
-  CI run. On a newer interpreter a pin with no matching wheel falls back to a source build,
+- **Python 3.12** (`brew install python@3.12`), not just "a python3". `requirements.txt`
+  holds exact pins that were resolved as a wheels-only install for cp312 — the
+  interpreter both the Docker image and CI run. On a newer interpreter a pin with no
+  matching wheel falls back to a source build,
   and that surfaces as a compiler error deep inside a native package with nothing to say
   the version was the problem. `run.sh` builds its venv from `$PYTHON`, so
-  `PYTHON=python3.11 ./run.sh` when 3.11 isn't your default `python3`.
+  `PYTHON=python3.12 ./run.sh` when 3.12 isn't your default `python3`. The version lives in
+  one place, `apps/server/Dockerfile`'s `FROM` line; `infra/ci/python-version.sh` prints it.
 - **ffmpeg** on `PATH`. It is what decodes the AAC/M4A the app records on iOS; without it
   every take from a phone comes back from `/analyze` as "couldn't read that recording",
   which is why the Dockerfile installs it into the image. `brew install ffmpeg`.

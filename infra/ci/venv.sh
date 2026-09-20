@@ -30,16 +30,28 @@
 #     install (this runner is on home broadband: one 30 MB wheel is ~15 minutes) keeps
 #     its lock, and a lock whose heartbeat has stopped for VENV_STALE_S is reclaimed.
 #     Reclaiming on age alone deleted a live builder's tree from under its pip.
+#
+# The interpreter is $PYTHON when the caller sets it (ci.yml's python.sh step does), and
+# otherwise the one the server image runs (infra/ci/python-version.sh). Its version is
+# part of the key, taken from the interpreter itself rather than its name: the key was
+# once the requirements hash and the week alone, which meant the week the image moved
+# from 3.11 to 3.12 a venv built by the old interpreter that Monday answered for the
+# new one — pins resolved for cp311, tested green, uninstallable in the image. The
+# tool venvs (cfn-lint, pip-audit) get the same treatment for free, which is the point
+# of one script.
 set -euo pipefail
 
 KEY="${1:?usage: venv.sh <key> [pip install args...]}"
 shift
 
+PYTHON="${PYTHON:-python$("$(dirname "$0")/python-version.sh")}"
+PY_TAG="py$("$PYTHON" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+
 VENVS="$HOME/actions-runner/_venvs"
 WEEK="$(date -u +%GW%V)"
-VENV="$VENVS/$KEY-$WEEK"
+VENV="$VENVS/$KEY-$PY_TAG-$WEEK"
 READY="$VENV/.ready"
-LOCK="$VENVS/.build-$KEY-$WEEK.lock"
+LOCK="$VENVS/.build-$KEY-$PY_TAG-$WEEK.lock"
 HEARTBEAT_S="${VENV_HEARTBEAT_S:-60}"
 STALE_S="${VENV_STALE_S:-300}"
 WAIT_MAX_S="${VENV_WAIT_MAX_S:-3000}"
@@ -55,7 +67,7 @@ lock_is_stale() {   # no heartbeat for STALE_S — the builder is gone
 }
 
 if [ -e "$READY" ]; then
-  log "Reusing venv $KEY ($WEEK)"
+  log "Reusing venv $KEY ($PY_TAG, $WEEK)"
 else
   waited=0
   until mkdir "$LOCK" 2>/dev/null; do
@@ -88,9 +100,9 @@ else
   if [ -e "$READY" ]; then
     log "Another job built venv $KEY while we waited — reusing it."
   else
-    log "Building a fresh venv $KEY ($WEEK)"
+    log "Building a fresh venv $KEY ($PY_TAG, $WEEK)"
     rm -rf "$VENV"
-    python3.11 -m venv "$VENV"
+    "$PYTHON" -m venv "$VENV"
     "$VENV/bin/python" -m pip install --quiet --upgrade pip 1>&2
     if [ "$#" -gt 0 ]; then
       "$VENV/bin/pip" install --quiet "$@" 1>&2
