@@ -249,10 +249,12 @@ describe("a radiogroup or tablist answers the arrow keys", () => {
   });
 
   it("and the rest of the app is not getting worse", () => {
-    // Settings, the account tabs and history, the scan finish pickers, the
-    // practice set and the dev harness still write theirs by hand. Lower the
-    // ceiling as they move to <Segmented>.
-    expect(handRolledGroups().length).toBeLessThanOrEqual(7);
+    // Every product screen is on <Segmented> now — Settings, the account tabs
+    // and history, the scan finish pickers and the practice wheel all moved. The
+    // one file still writing the role by hand is the dev harness, which ships
+    // to nobody; a second entry here is a new hand-rolled group somewhere in the
+    // app, and this is where it turns red.
+    expect(handRolledGroups()).toEqual(["dev/studioHarness.tsx"]);
   });
 });
 
