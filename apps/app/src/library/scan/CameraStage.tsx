@@ -96,6 +96,7 @@ import {
   type StabilityStatus,
 } from "./autoCapture.ts";
 import type { CapturedShot, NormQuad } from "./scanSession.ts";
+import { Segmented } from "../../ui/Segmented.tsx";
 
 /**
  * Long edge of the frame we run detection on.
@@ -1065,38 +1066,37 @@ export function CameraStage({
         {/* MODE STRIP — the AUTO/MANUAL pair rendered as iOS renders PHOTO/VIDEO: two
             words, the live one in the camera's yellow. Auto-capture used to be a
             checkbox labelled "Auto", which said nothing about what the alternative was;
-            as a mode strip both states are named and the current one is unmissable. */}
-        <div
-          role="radiogroup"
-          aria-label="Shutter mode"
-          style={{ display: "flex", alignItems: "center", gap: 22 }}
-        >
-          {(
+            as a mode strip both states are named and the current one is unmissable.
+            The shared control owns the radiogroup semantics and the arrow keys; the
+            look stays entirely ours (`.scan-cam-modes` for the row, inline for the
+            words) because nothing of the app's pill styling belongs over a viewfinder. */}
+        <Segmented<"auto" | "manual">
+          label="Shutter mode"
+          className="scan-cam-modes"
+          value={autoCapture ? "auto" : "manual"}
+          onChange={(mode) => onAutoCaptureChange(mode === "auto")}
+          options={(
             [
-              ["AUTO", true],
-              ["MANUAL", false],
+              ["auto", "AUTO"],
+              ["manual", "MANUAL"],
             ] as const
-          ).map(([label, on]) => (
-            <button
-              key={label}
-              type="button"
-              role="radio"
-              aria-checked={autoCapture === on}
-              className="scan-cam-plain"
-              onClick={() => onAutoCaptureChange(on)}
-              style={{
-                fontSize: "0.66rem",
-                fontWeight: 600,
-                letterSpacing: "0.12em",
-                padding: "4px 2px",
-                color: autoCapture === on ? IOS_YELLOW : "rgba(255,255,255,0.55)",
-                transition: "color 140ms linear",
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+          ).map(([key, label]) => ({
+            key,
+            label,
+            // The item's whole look is inline — the strip sits over the camera preview,
+            // where nothing from the app's stylesheet (and none of the `.segmented`
+            // pill, which is scoped to that class) may reach it.
+            className: "scan-cam-plain",
+            style: {
+              fontSize: "0.66rem",
+              fontWeight: 600,
+              letterSpacing: "0.12em",
+              padding: "4px 2px",
+              color: (key === "auto") === autoCapture ? IOS_YELLOW : "rgba(255,255,255,0.55)",
+              transition: "color 140ms linear",
+            },
+          }))}
+        />
 
         {/* CONTROL ROW — the camera's three slots. `1fr auto 1fr` puts the shutter on the
             screen's true centre line whatever the side buttons weigh, which is the
@@ -1256,6 +1256,7 @@ const CONTROL_CSS = `
   color: #fff; font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
 }
 .scan-cam-plain:active { opacity: 0.5; }
+.scan-cam-modes { display: flex; align-items: center; gap: 22px; }
 `;
 
 /**
