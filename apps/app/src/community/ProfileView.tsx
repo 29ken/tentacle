@@ -1,8 +1,8 @@
 /**
  * A player's profile — head, bio, follower counts, badges, repertoire — plus the
- * owner's editor and the followers/following drill-in. Opened from the Account
- * header for your own, and from any name tapped anywhere in Community for
- * someone else's.
+ * owner's editor and the followers/following drill-in, each a screen of its own
+ * pushed over the profile. Opened from the Account header for your own, and from
+ * any name tapped anywhere in Community for someone else's.
  */
 import { type CSSProperties, useEffect, useState } from "react";
 import { community, type Post, type Profile, type RepertoireItem } from "../api/community.ts";
@@ -135,6 +135,24 @@ export function ProfileView({
     );
   }
 
+  // "Edit profile" opens the owner's editor as its own screen — not a form
+  // unfolded above the badges, which left the profile's own sections in view
+  // and shoved them down. Back discards; a save returns with the new profile.
+  if (editing && profile?.is_me) {
+    return (
+      <EditProfile
+        token={token}
+        profile={profile}
+        onBack={() => setEditing(false)}
+        onSaved={(p) => {
+          setProfile(p);
+          onMeChanged(p);
+          setEditing(false);
+        }}
+      />
+    );
+  }
+
   // Followers / following drilled in from the profile's stat counts.
   if (followList) {
     return (
@@ -200,8 +218,8 @@ export function ProfileView({
             )}
           </div>
           {profile.is_me ? (
-            <button className="tonal" onClick={() => setEditing((e) => !e)}>
-              {editing ? "Close" : "Edit profile"}
+            <button className="tonal" onClick={() => setEditing(true)}>
+              Edit profile
             </button>
           ) : (
             <FollowButton token={token} profile={profile} onChanged={setProfile} />
@@ -232,17 +250,6 @@ export function ProfileView({
         <p className="hint profile-meta" style={{ margin: "6px 0 0" }}>
           Level {levelFromXp(profile.xp ?? 0).level} · Joined {joinedLabel(profile.created_at)}
         </p>
-        {editing && profile.is_me && (
-          <EditProfile
-            token={token}
-            profile={profile}
-            onSaved={(p) => {
-              setProfile(p);
-              onMeChanged(p);
-              setEditing(false);
-            }}
-          />
-        )}
         <ProfileBadges
           badges={profile.badges ?? []}
           featured={profile.featured_badges ?? []}
@@ -414,13 +421,18 @@ const joinInstruments = (xs: string[]): string => xs.join(", ");
 /** Live availability state for the username field as the user types. */
 type UsernameAvail = { state: "idle" | "checking" | "ok" | "bad"; reason: string | null };
 
+/** The owner's editor, shown in place of the profile: a Back row, a title, and
+ *  the form. Back throws the edits away; a save hands the new profile up and the
+ *  caller returns to the profile. */
 function EditProfile({
   token,
   profile,
+  onBack,
   onSaved,
 }: {
   token: string;
   profile: Profile;
+  onBack: () => void;
   onSaved: (p: Profile) => void;
 }) {
   const [username, setUsername] = useState(profile.username);
@@ -505,7 +517,17 @@ function EditProfile({
   const usernameBlocks = usernameChanged && avail.state !== "ok";
 
   return (
-    <>
+    <div className="panel">
+      {/* Held while a save is in flight so its result — or its error — lands here. */}
+      <button className="text-btn" onClick={onBack} style={{ marginBottom: 10 }} disabled={busy}>
+        ← Back
+      </button>
+      <div className="row">
+        <strong>Edit profile</strong>
+        <span className="hint mono" style={{ margin: 0 }} translate="no">
+          @{profile.username}
+        </span>
+      </div>
       <div className="auth-form" style={{ marginTop: 14 }}>
         <AvatarPicker
           name={displayName || profile.display_name}
@@ -560,7 +582,7 @@ function EditProfile({
           {busy ? "Saving…" : "Save profile"}
         </button>
       </div>
-    </>
+    </div>
   );
 }
 
