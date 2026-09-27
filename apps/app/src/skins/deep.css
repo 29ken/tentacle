@@ -285,8 +285,7 @@ html[data-skin="deep"].dark {
    on a darkened photo: the greeting measured 1.01:1 — invisible — the wordmark
    2.61:1 and the pill 2.70:1, all under WCAG. The rank and its label were
    already light down there; this brings the rest in line. */
-html[data-skin="deep"] .sk-banner .sk-wordmark,
-html[data-skin="deep"] .sk-banner .sk-customize {
+html[data-skin="deep"] .sk-banner .sk-wordmark {
   color: #eef7fa;
 }
 html[data-skin="deep"] .sk-banner .sk-hello {
@@ -1853,27 +1852,6 @@ html[data-skin="deep"] .inky.is-swimming.poke-cheer .inky-swim {
   100% {
     transform: translate(0, 0) rotate(360deg) scale(1, 1);
   }
-}
-
-/* ---- "Your Inky" ---------------------------------------------------------- */
-html[data-skin="deep"] .sk-customize {
-  align-self: center;
-  margin-top: -6px;
-  padding: 5px 14px;
-  border: 1px solid color-mix(in srgb, var(--sk-hero-glow) 40%, transparent);
-  border-radius: var(--shape-full);
-  background: color-mix(in srgb, #04101c 55%, transparent);
-  color: var(--md-on-surface);
-  font-size: 0.71875rem;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  cursor: pointer;
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-}
-html[data-skin="deep"] .sk-customize:active {
-  transform: scale(0.96);
 }
 
 /* ---- how big a slot is worn ---------------------------------------------

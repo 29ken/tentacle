@@ -2085,7 +2085,6 @@ const DICT: Record<string, string> = {
  "Forget every draw and put Inky back in his own look. Cannot be undone. Accessories bought back when the shop existed stay owned — a signed-in account syncs those back anyway.": "지금까지의 모든 뽑기를 잊고 Inky를 본래 모습으로 되돌립니다. 되돌릴 수 없습니다. 상점이 있던 시절에 구매한 장식은 그대로 보유하며, 로그인한 계정이라면 어차피 다시 동기화됩니다.",
  "Automatic practice sessions": "자동 연습 세션",
  "Starting a graded activity — scales, a piece, an assignment — quietly opens a practice session in the background, so the time counts without opening the Studio first.": "채점되는 활동 — 음계, 곡, 과제 — 을 시작하면 백그라운드에서 조용히 연습 세션이 열려, 스튜디오를 먼저 열지 않아도 시간이 집계됩니다.",
- "Customize your Inky": "내 Inky 꾸미기",
  "Your Inky": "내 Inky",
  "Practice stats — open your account": "연습 통계 — 계정 열기",
  "Streak": "연속 기록",

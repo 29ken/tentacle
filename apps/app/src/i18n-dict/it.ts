@@ -2085,7 +2085,6 @@ const DICT: Record<string, string> = {
  "Forget every draw and put Inky back in his own look. Cannot be undone. Accessories bought back when the shop existed stay owned — a signed-in account syncs those back anyway.": "Dimentica ogni estrazione e rimetti Inky nel suo aspetto originale. Non si può annullare. Gli accessori comprati quando esisteva il negozio restano tuoi — con un account collegato tornano comunque in sincronia.",
  "Automatic practice sessions": "Sessioni di pratica automatiche",
  "Starting a graded activity — scales, a piece, an assignment — quietly opens a practice session in the background, so the time counts without opening the Studio first.": "Iniziare un'attività valutata — scale, un brano, un compito — apre in silenzio una sessione di pratica in background, così il tempo conta senza dover aprire prima lo Studio.",
- "Customize your Inky": "Personalizza il tuo Inky",
  "Your Inky": "Il tuo Inky",
  "Practice stats — open your account": "Statistiche di pratica — apri il tuo account",
  "Streak": "Serie",
