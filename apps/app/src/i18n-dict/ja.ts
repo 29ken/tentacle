@@ -2085,7 +2085,6 @@ const DICT: Record<string, string> = {
  "Forget every draw and put Inky back in his own look. Cannot be undone. Accessories bought back when the shop existed stay owned — a signed-in account syncs those back anyway.": "これまでの抽選をすべて忘れ、Inkyを元の姿に戻します。元に戻せません。ショップがあった頃に買い戻したアクセサリーは所持したままです — サインイン済みのアカウントなら、どのみち同期で戻ってきます。",
  "Automatic practice sessions": "練習セッションの自動開始",
  "Starting a graded activity — scales, a piece, an assignment — quietly opens a practice session in the background, so the time counts without opening the Studio first.": "採点のあるアクティビティ（音階、曲、課題）を始めると、バックグラウンドで練習セッションが静かに開きます。スタジオを先に開かなくても、その時間が記録されます。",
- "Customize your Inky": "Inkyをカスタマイズ",
  "Your Inky": "あなたのInky",
  "Practice stats — open your account": "練習の記録 — アカウントを開く",
  "Streak": "連続記録",

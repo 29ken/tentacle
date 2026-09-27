@@ -476,18 +476,6 @@ export function SkinHome(props: SkinHomeProps) {
             <EmptySea signedIn={signedIn} onSignIn={props.onSignIn} />
           )}
         </div>
-        {skin === "deep" && hasInky && (
-          <button
-            className="sk-customize"
-            onClick={() => {
-              tapLight();
-              setCustomizeOpen(true);
-            }}
-            aria-label="Customize your Inky"
-          >
-            Your Inky
-          </button>
-        )}
         <button
           className="sk-rank"
           onClick={openCollection}
