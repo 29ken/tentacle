@@ -3345,8 +3345,10 @@ html[data-skin="deep"] .sk-hatchery-bar {
 html[data-skin="deep"] .sk-hatchery-head {
   display: flex;
   flex-direction: column;
-  min-width: 0;
-  flex: 1;
+  /* the title keeps its own width — the text face is wider than the old serif,
+     so on a phone it was the title that got cut ("The Hatche…"); the art row
+     below gives way instead */
+  flex: 1 0 auto;
 }
 html[data-skin="deep"] .sk-hatchery-title {
   font-family: var(--font-display, Georgia, serif); font-weight: 600;
@@ -3361,7 +3363,9 @@ html[data-skin="deep"] .sk-hatchery-art {
   display: flex;
   align-items: center;
   gap: 1px;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
 }
 html[data-skin="deep"] .sk-hatchery-art img {
   width: 26px;
