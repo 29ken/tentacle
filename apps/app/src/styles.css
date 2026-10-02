@@ -10,17 +10,11 @@
    11 compare · 12 player & score viewer · 13 OMR · 14 library · 15 a11y
    ========================================================================== */
 
-/* Fonts bundled via @fontsource (offline-safe, like the rest of the app) — the
-   marketing-site faces: Instrument Serif (display), Plus Jakarta Sans (the bold
-   wordmark), Space Grotesk (body), JetBrains Mono (numerals). Latin subsets. */
+/* Fonts bundled via @fontsource (offline-safe, like the rest of the app). Only
+   the two wordmarks are bundled: Plus Jakarta Sans (classic) and Instrument
+   Serif (The Deep). Everything you read is the platform's own face (--font-text). */
 @import "@fontsource/instrument-serif/latin-400.css";
-@import "@fontsource/plus-jakarta-sans/latin-700.css";
 @import "@fontsource/plus-jakarta-sans/latin-800.css";
-@import "@fontsource/space-grotesk/latin-400.css";
-@import "@fontsource/space-grotesk/latin-500.css";
-@import "@fontsource/space-grotesk/latin-700.css";
-@import "@fontsource/jetbrains-mono/latin-400.css";
-@import "@fontsource/jetbrains-mono/latin-500.css";
 
 /* ----------------------------------------------------------------------------
    1. DESIGN TOKENS
@@ -127,11 +121,15 @@
   --emph-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
   --emph-accel: cubic-bezier(0.3, 0, 0.8, 0.15);
 
-  /* Type — site faces: serif display, Plus Jakarta wordmark, grotesk body, mono numerals */
-  --font-display: "Instrument Serif", Georgia, serif;
-  --font-brand: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-body: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* Type — ONE face for everything you read: the platform's own (SF Pro on iOS,
+     Roboto on Android). The only other face is the wordmark (--font-brand; The
+     Deep swaps in its serif one). Display and mono are aliases of the text face,
+     kept so no rule has to change; numerals that used mono get tabular-nums. */
+  --font-text: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, system-ui, sans-serif;
+  --font-body: var(--font-text);
+  --font-display: var(--font-text);
+  --font-mono: var(--font-text);
+  --font-brand: "Plus Jakarta Sans", var(--font-text);
 
   /* Legacy aliases */
   --md-corner-xs: 8px;
@@ -360,6 +358,7 @@ textarea,
 
 code {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 0.85em;
   background: var(--md-surface-container-high);
   padding: 1px 6px;
@@ -2152,6 +2151,7 @@ html.dark .fnd-reco {
   border-radius: var(--shape-full);
   background: var(--md-surface-container-high);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 0.8rem;
   color: var(--md-on-surface-variant);
   white-space: nowrap;
@@ -2428,6 +2428,7 @@ html[data-cb].dark {
 
 .note-name {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--md-on-surface);
 }
@@ -2471,6 +2472,7 @@ html[data-cb].dark {
 .chord-pitch {
   white-space: nowrap;
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 0.78rem;
   padding: 2px 9px;
   border-radius: var(--shape-full);
@@ -7323,6 +7325,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   font-size: 0.5625rem;
   fill: var(--md-on-surface-variant);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .acct-line-avg {
   fill: none;
@@ -8737,6 +8740,7 @@ html:not(.dark) .app-shell.shell-account .panel {
   background: var(--mint-container);
   color: var(--on-mint-container);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 0.75rem;
   font-weight: 700;
 }
