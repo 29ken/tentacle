@@ -22,6 +22,7 @@
     "node": ">=22.13"
   },
   "overrides": {
+    "@grpc/grpc-js": "^1.14.5",
     "opensheetmusicdisplay": {
       "gl": "file:../../infra/npm-stubs/gl"
     }
