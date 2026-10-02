@@ -2121,7 +2121,7 @@ html[data-skin="deep"] .sk-purse {
   align-items: center;
   gap: 4px;
   height: 40px;
-  padding: 0 12px;
+  padding: 0 8px;
   border-radius: var(--shape-full);
   background: color-mix(in srgb, var(--md-surface-container-high) 70%, transparent);
   color: var(--md-on-surface);

@@ -179,7 +179,7 @@ html[data-skin] .segmented {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px; /* the corner holds five pills; the greeting beside them gets every spare px */
 }
 
 .sk-wordmark {
@@ -819,7 +819,7 @@ button.sk-plan-seg {
 .sk-spot {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   width: 100%;
   padding: 16px;
   border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
