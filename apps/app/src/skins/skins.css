@@ -28,6 +28,7 @@ html[data-skin] {
   --font-brand: "Instrument Serif", Georgia, serif;
 
   /* Softer, larger shape scale. */
+  --shape-xs: 8px;
   --shape-s: 12px;
   --shape-m: 16px;
   --shape-l: 24px;
@@ -131,8 +132,8 @@ html[data-skin] .studio-minibar {
   width: auto;
   min-width: 230px;
   max-width: calc(100% - 32px);
-  margin: 0 auto 10px;
-  padding: 10px 18px;
+  margin: 0 auto 12px;
+  padding: 12px 20px;
   border-radius: var(--shape-full);
   background: color-mix(in srgb, var(--md-surface-container-high) 72%, transparent);
   color: var(--md-on-surface);
@@ -159,9 +160,9 @@ html[data-skin] .segmented {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
   min-height: 100dvh;
-  padding: calc(14px + env(safe-area-inset-top, 0px)) 18px 0;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 20px 0;
   isolation: isolate;
 }
 
@@ -178,7 +179,7 @@ html[data-skin] .segmented {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .sk-wordmark {
@@ -219,7 +220,7 @@ html[data-skin] .segmented {
    wordmark just overrun a 320px screen at full size — tighten there. */
 @media (max-width: 360px) {
   .sk-top-actions {
-    gap: 6px;
+    gap: 8px;
   }
   .sk-iconbtn {
     width: 36px;
@@ -243,7 +244,7 @@ html[data-skin] .segmented {
 .sk-banner {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
 }
 
 /* The stage — one lit object, room to breathe. */
@@ -277,10 +278,10 @@ html[data-skin] .segmented {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 12px;
   width: 100%;
   height: 100%;
-  padding: 20px 18px;
+  padding: 20px 20px;
   border: none;
   background: none;
   color: inherit;
@@ -313,7 +314,7 @@ html[data-skin] .segmented {
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 4px 10px 6px;
+  padding: 4px 12px 8px;
   border: none;
   background: none;
   color: inherit;
@@ -432,7 +433,7 @@ html[data-skin] .segmented {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 10px;
+  gap: 12px;
   padding: 16px;
   border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
   border-radius: var(--shape-xl);
@@ -446,7 +447,7 @@ html[data-skin] .segmented {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 .sk-next-frac {
   font-size: var(--text-footnote);
@@ -512,7 +513,7 @@ html[data-skin] .segmented {
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  border-radius: 8px;
+  border-radius: var(--shape-s);
   display: grid;
   place-items: center;
   background: var(--md-error);
@@ -534,7 +535,7 @@ html[data-skin] .segmented {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 13px 16px;
+  padding: 12px 16px;
   border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
   border-radius: var(--shape-l);
   background: color-mix(in srgb, var(--md-surface-container) 88%, transparent);
@@ -580,7 +581,7 @@ html[data-skin] .segmented {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 .sk-more {
   display: inline-flex;
@@ -605,7 +606,7 @@ html[data-skin] .segmented {
 .sk-today-sec {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 .sk-today-side {
   display: inline-flex;
@@ -649,13 +650,13 @@ html[data-skin] .segmented {
 }
 /* Upper half: the suggested-focus plan, its label sharing the box's padding. */
 .sk-today-plan {
-  padding: 13px 16px 14px;
+  padding: 12px 16px 16px;
 }
 .sk-today-plan-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 .sk-today-plan-label {
   font-size: var(--text-footnote);
@@ -686,7 +687,7 @@ html[data-skin] .segmented {
 .sk-practice-box {
   display: block;
   width: 100%;
-  padding: 2px 0 6px;
+  padding: 2px 0 8px;
   border: none;
   background: none;
   color: var(--md-on-surface);
@@ -707,7 +708,7 @@ html[data-skin] .segmented {
   align-items: center;
   gap: 12px;
   width: 100%;
-  padding: 14px 16px;
+  padding: 16px 16px;
 }
 .sk-practice-row-no {
   text-align: center;
@@ -783,9 +784,9 @@ html[data-skin] .segmented {
   justify-content: center;
   gap: 1px;
   min-width: 0;
-  padding: 0 9px;
+  padding: 0 8px;
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
-  border-radius: 10px;
+  border-radius: var(--shape-s);
   background: color-mix(in srgb, var(--accent) 12%, var(--md-surface-container-high));
   color: var(--md-on-surface);
   overflow: hidden;
@@ -813,12 +814,12 @@ button.sk-plan-seg {
 .sk-spot-sec {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 .sk-spot {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 16px;
   width: 100%;
   padding: 16px;
   border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
@@ -858,7 +859,7 @@ button.sk-plan-seg {
   align-items: flex-end;
   justify-content: center;
   gap: 3px;
-  padding-bottom: 6px;
+  padding-bottom: 8px;
 }
 .sk-spot-eq i {
   width: 4px;
@@ -954,7 +955,7 @@ button.sk-plan-seg {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 14px;
+  padding: 16px;
   border: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
   border-radius: var(--shape-l);
   background: color-mix(in srgb, var(--md-surface-container) 80%, transparent);
@@ -980,9 +981,9 @@ button.sk-plan-seg {
 .sk-mini-piece {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   width: 100%;
-  padding: 6px;
+  padding: 8px;
   border: none;
   background: none;
   border-radius: var(--shape-s);
@@ -1032,7 +1033,7 @@ button.sk-plan-seg {
 /* Grade chip on resume rows — the grade tokens stay semantic across skins. */
 .sk-grade {
   min-width: 30px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: var(--shape-full);
   text-align: center;
   font-size: var(--text-caption);
@@ -1070,7 +1071,7 @@ button.sk-plan-seg {
   overflow: hidden;
 }
 .sk-avatar + .sk-avatar {
-  margin-left: -10px;
+  margin-left: -12px;
 }
 .sk-avatar img {
   width: 100%;
@@ -1113,8 +1114,8 @@ button.sk-plan-seg {
 .sk-collection-top {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: calc(14px + env(safe-area-inset-top, 0px)) 18px 10px;
+  gap: 16px;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 20px 12px;
 }
 
 .sk-collection-heading {
@@ -1134,7 +1135,7 @@ button.sk-plan-seg {
 .sk-ladder {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .sk-ladder-sub {
