@@ -998,10 +998,10 @@ html[data-skin="deep"] .cer-prompt {
   right: 0;
   bottom: 22%;
   font-family: var(--font-body);
-  font-size: 0.75rem;
+  font-size: var(--text-footnote);
   font-weight: 600;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  text-transform: none;
   color: rgba(223, 233, 242, 0.75);
   animation: inky-freckle 4s ease-in-out infinite;
 }
@@ -1030,20 +1030,20 @@ html[data-skin="deep"] .cer-card {
 }
 html[data-skin="deep"] .cer-card-name {
   font-family: var(--font-display); font-weight: 600;
-  font-size: 1.875rem;
+  font-size: var(--text-title1);
   color: #f2ead8;
 }
 html[data-skin="deep"] .cer-card-sub {
-  font-size: 0.8125rem;
+  font-size: var(--text-footnote);
   color: rgba(223, 233, 242, 0.6);
   font-variant-numeric: tabular-nums;
 }
 html[data-skin="deep"] .cer-card-hint {
   margin-top: 8px;
-  font-size: 0.6875rem;
+  font-size: var(--text-footnote);
   font-weight: 600;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  text-transform: none;
   color: rgba(223, 233, 242, 0.4);
 }
 
@@ -1142,7 +1142,7 @@ html[data-skin="deep"] .den-chip {
   color: var(--md-on-surface);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 0.6875rem;
+  font-size: var(--text-micro);
   white-space: nowrap;
 }
 
@@ -1227,16 +1227,16 @@ html[data-skin="deep"] .den-pending-shell svg {
   filter: drop-shadow(0 0 10px var(--sk-hero-glow));
 }
 html[data-skin="deep"] .den-pending-label {
-  font-size: 0.8125rem;
+  font-size: var(--text-footnote);
   font-weight: 600;
 }
 html[data-skin="deep"] .den-hint {
   margin: 6px 18px 14px;
   text-align: center;
-  font-size: 0.71875rem;
+  font-size: var(--text-footnote);
   font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  text-transform: none;
   color: var(--md-on-surface-variant);
 }
 html[data-skin="deep"] .den-slot {
@@ -1256,7 +1256,7 @@ html[data-skin="deep"] .den-peek-text {
   fill: var(--md-on-surface);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 0.6875rem;
+  font-size: var(--text-micro);
 }
 html[data-skin="deep"] .den-inky {
   animation: inky-bob 7s ease-in-out infinite alternate;
@@ -1652,9 +1652,9 @@ html[data-skin="deep"] .inky-cue::before {
 /* `translate` rather than a transform, so the bob's transform cannot silently
    drop the centring (the animation would replace it outright) */
 html[data-skin="deep"] .inky-cue > i {
-  font-size: 1.625rem;
+  font-size: var(--text-title2);
   font-style: normal;
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1;
   color: #04121d;
   text-shadow: 0 1px 0 color-mix(in srgb, #fff 45%, transparent);
@@ -1868,11 +1868,11 @@ html[data-skin="deep"] .ink-size {
   gap: 10px;
   padding: 2px 2px 0;
   color: var(--md-on-surface-variant);
-  font-size: 0.75rem;
+  font-size: var(--text-caption);
 }
 html[data-skin="deep"] .ink-size-label {
   flex: none;
-  letter-spacing: 0.02em;
+  letter-spacing: normal;
 }
 html[data-skin="deep"] .ink-size-range {
   flex: 1;
@@ -2064,7 +2064,7 @@ html[data-skin="deep"] .ink-cat-name {
   max-width: 100%;
   font-size: calc(var(--cust-text, 11px) - 1px);
   line-height: 1.1;
-  letter-spacing: -0.01em;
+  letter-spacing: normal;
   text-align: center;
   white-space: nowrap;
   overflow: hidden;
@@ -2105,7 +2105,7 @@ html[data-skin="deep"] .ink-purse {
   border-radius: var(--shape-full);
   background: color-mix(in srgb, #04101c 60%, transparent);
   font-variant-numeric: tabular-nums;
-  font-size: 0.8125rem;
+  font-size: var(--text-footnote);
   white-space: nowrap;
 }
 html[data-skin="deep"] .ink-purse i {
@@ -2125,7 +2125,7 @@ html[data-skin="deep"] .sk-purse {
   border-radius: var(--shape-full);
   background: color-mix(in srgb, var(--md-surface-container-high) 70%, transparent);
   color: var(--md-on-surface);
-  font-size: 0.8125rem;
+  font-size: var(--text-footnote);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -2139,7 +2139,7 @@ html[data-skin="deep"] .sk-purse i {
   html[data-skin="deep"] .sk-purse {
     height: 36px;
     padding: 0 9px;
-    font-size: 0.75rem;
+    font-size: var(--text-caption);
   }
 }
 /* A 320px phone cannot seat five items in that row AND both identity lines:
@@ -2224,7 +2224,7 @@ html[data-skin="deep"] .ink-tryon {
   border: 1px dashed color-mix(in srgb, var(--sk-hero-glow) 45%, transparent);
   border-radius: var(--shape-l);
   background: color-mix(in srgb, #04101c 60%, transparent);
-  font-size: 0.8125rem;
+  font-size: var(--text-footnote);
 }
 html[data-skin="deep"] .ink-tryon-what {
   margin-right: auto;
@@ -2237,7 +2237,7 @@ html[data-skin="deep"] .ink-tryon-back {
   display: block;
   margin-top: 2px;
   color: var(--md-on-surface-variant);
-  font-size: 0.6875rem;
+  font-size: var(--text-micro);
 }
 html[data-skin="deep"] .ink-tryon-acts {
   display: flex;
@@ -2253,7 +2253,7 @@ html[data-skin="deep"] .ink-tryon-buy {
   border-radius: var(--shape-full);
   background: var(--sk-hero-glow);
   color: #04101c;
-  font-size: 0.75rem;
+  font-size: var(--text-caption);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -2280,7 +2280,7 @@ html[data-skin="deep"] .ink-cust-reset {
   border-radius: var(--shape-full);
   background: color-mix(in srgb, #04101c 55%, transparent);
   color: inherit;
-  font-size: 0.75rem;
+  font-size: var(--text-caption);
   cursor: pointer;
 }
 /* Nothing to reset (or a try-on is on show): the button goes invisible rather
@@ -2405,7 +2405,7 @@ html[data-skin="deep"] .ink-face-opt {
   border-radius: var(--shape-l);
   background: color-mix(in srgb, #04101c 45%, transparent);
   color: var(--md-on-surface-variant);
-  font-size: 0.6875rem;
+  font-size: var(--text-micro);
   cursor: pointer;
 }
 html[data-skin="deep"] .ink-face-opt.is-on {
@@ -2890,13 +2890,13 @@ html[data-skin="deep"] .hx-back {
   background: none;
   border: 0;
   color: inherit;
-  font-size: 1.3rem;
+  font-size: var(--text-title3);
   padding: 0.4rem 0.6rem;
   cursor: pointer;
 }
 html[data-skin="deep"] .hx-title {
   font-family: var(--font-display, Georgia, serif); font-weight: 600;
-  font-size: 1.5rem;
+  font-size: var(--text-title2);
   margin: 0.1rem 0 0;
 }
 
@@ -2912,7 +2912,7 @@ html[data-skin="deep"] .hx-tab {
   border: 1px solid color-mix(in srgb, var(--hx-banner) 45%, transparent);
   background: none;
   color: inherit;
-  font-size: 0.92rem;
+  font-size: var(--text-body);
   cursor: pointer;
   transition: background 200ms ease, border-color 200ms ease;
 }
@@ -2931,7 +2931,7 @@ html[data-skin="deep"] .hx-panel {
 }
 html[data-skin="deep"] .hx-blurb {
   margin: 0;
-  font-size: 0.82rem;
+  font-size: var(--text-footnote);
   opacity: 0.8;
   text-align: center;
 }
@@ -3051,9 +3051,9 @@ html[data-skin="deep"] .hx-card {
    on its own beat, a moment after the card, with a hard overshoot and a
    settle — a rarity STAMP, not a caption. */
 html[data-skin="deep"] .hx-tier {
-  font-size: 0.72rem;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  font-size: var(--text-footnote);
+  letter-spacing: normal;
+  text-transform: none;
   color: var(--hx-color);
   display: inline-block;
   /* ONE overshoot, not two stacked. A three-stop keyframe (an explicit 60%
@@ -3095,7 +3095,7 @@ html[data-skin="deep"] .hx-swatch {
 }
 html[data-skin="deep"] .hx-name {
   font-family: var(--font-display, Georgia, serif); font-weight: 600;
-  font-size: 1.45rem;
+  font-size: var(--text-title2);
   display: inline-block;
   animation: hx-name-in 460ms 260ms var(--spring) both;
 }
@@ -3106,13 +3106,13 @@ html[data-skin="deep"] .hx-name {
 html[data-skin="deep"] .hx-slot,
 html[data-skin="deep"] .hx-new,
 html[data-skin="deep"] .hx-pity {
-  font-size: 0.8rem;
+  font-size: var(--text-footnote);
   opacity: 0.72;
 }
 html[data-skin="deep"] .hx-pity { color: var(--hx-color); opacity: 1; }
 html[data-skin="deep"] .hx-tap {
   margin-top: 0.5rem;
-  font-size: 0.74rem;
+  font-size: var(--text-caption);
   opacity: 0.45;
 }
 html[data-skin="deep"] .hx-tap-skip {
@@ -3167,7 +3167,7 @@ html[data-skin="deep"] .hx-summary {
 }
 html[data-skin="deep"] .hx-summary-title {
   font-family: var(--font-display, Georgia, serif); font-weight: 600;
-  font-size: 1.25rem;
+  font-size: var(--text-title3);
   margin: 0;
 }
 html[data-skin="deep"] .hx-grid {
@@ -3204,8 +3204,8 @@ html[data-skin="deep"] .hx-cell img {
   object-fit: contain;
 }
 html[data-skin="deep"] .hx-cell .hx-swatch { width: clamp(40px, 7vmin, 76px); height: clamp(40px, 7vmin, 76px); }
-html[data-skin="deep"] .hx-cell-name { font-size: 0.72rem; }
-html[data-skin="deep"] .hx-summary-note { font-size: 0.8rem; opacity: 0.7; margin: 0; }
+html[data-skin="deep"] .hx-cell-name { font-size: var(--text-caption); }
+html[data-skin="deep"] .hx-summary-note { font-size: var(--text-footnote); opacity: 0.7; margin: 0; }
 html[data-skin="deep"] .hx-summary-actions { display: flex; gap: 0.6rem; margin-top: 0.4rem; }
 /* Load-bearing, not a nicety: without it a run is a trap. */
 html[data-skin="deep"] .hx-skipall {
@@ -3218,7 +3218,7 @@ html[data-skin="deep"] .hx-skipall {
   border: 1px solid rgba(220, 235, 242, 0.35);
   background: rgba(4, 8, 15, 0.6);
   color: inherit;
-  font-size: 0.78rem;
+  font-size: var(--text-caption);
   cursor: pointer;
 }
 
@@ -3227,13 +3227,13 @@ html[data-skin="deep"] .hx-purse {
   display: flex;
   gap: 0.8rem;
   align-items: baseline;
-  font-size: 0.95rem;
+  font-size: var(--text-body);
   margin: 0.2rem 0 0;
 }
-html[data-skin="deep"] .hx-found { font-size: 0.82rem; opacity: 0.78; }
-html[data-skin="deep"] .hx-left { font-size: 0.84rem; opacity: 0.92; margin: 0; text-align: center; }
-html[data-skin="deep"] .hx-pity-note { font-size: 0.8rem; opacity: 0.78; margin: 0; text-align: center; }
-html[data-skin="deep"] .hx-done-line { font-size: 0.9rem; margin: 0.4rem 0; text-align: center; }
+html[data-skin="deep"] .hx-found { font-size: var(--text-footnote); opacity: 0.78; }
+html[data-skin="deep"] .hx-left { font-size: var(--text-footnote); opacity: 0.92; margin: 0; text-align: center; }
+html[data-skin="deep"] .hx-pity-note { font-size: var(--text-footnote); opacity: 0.78; margin: 0; text-align: center; }
+html[data-skin="deep"] .hx-done-line { font-size: var(--text-body); margin: 0.4rem 0; text-align: center; }
 html[data-skin="deep"] .hx-link {
   background: none;
   border: 0;
@@ -3250,11 +3250,11 @@ html[data-skin="deep"] .hx-done {
   border: 1px solid rgba(63, 224, 200, 0.5);
   background: rgba(63, 224, 200, 0.12);
   color: inherit;
-  font-size: 0.9rem;
+  font-size: var(--text-body);
   cursor: pointer;
 }
 html[data-skin="deep"] .hx-draw:disabled { opacity: 0.55; cursor: default; }
-html[data-skin="deep"] .hx-short { font-size: 0.8rem; opacity: 0.8; margin: 0.1rem 0 0; text-align: center; }
+html[data-skin="deep"] .hx-short { font-size: var(--text-footnote); opacity: 0.8; margin: 0.1rem 0 0; text-align: center; }
 
 /* the eight at the top of a banner — dimmed once they are yours */
 html[data-skin="deep"] .hx-crown {
@@ -3282,7 +3282,7 @@ html[data-skin="deep"] .hx-crown-cell.is-owned { opacity: 0.32; }
 html[data-skin="deep"] .hx-odds,
 html[data-skin="deep"] .hx-policy {
   max-width: 30rem;
-  font-size: 0.72rem;
+  font-size: var(--text-caption);
   opacity: 0.7;
   line-height: 1.5;
   text-align: center;
@@ -3352,11 +3352,11 @@ html[data-skin="deep"] .sk-hatchery-head {
 }
 html[data-skin="deep"] .sk-hatchery-title {
   font-family: var(--font-display, Georgia, serif); font-weight: 600;
-  font-size: 1.05rem;
+  font-size: var(--text-callout);
   line-height: 1.15;
 }
 html[data-skin="deep"] .sk-hatchery-sub {
-  font-size: 0.7rem;
+  font-size: var(--text-micro);
   opacity: 0.72;
 }
 html[data-skin="deep"] .sk-hatchery-art {
@@ -3388,7 +3388,7 @@ html[data-skin="deep"] .sk-hatchery-purse {
   padding: 0.25rem 0.6rem;
   border-radius: 999px;
   background: rgba(4, 8, 15, 0.55);
-  font-size: 0.82rem;
+  font-size: var(--text-footnote);
   font-variant-numeric: tabular-nums;
 }
 html[data-skin="deep"] .sk-hatchery-purse i {
@@ -3418,11 +3418,11 @@ html[data-skin="deep"] .sk-ladder-head {
 }
 html[data-skin="deep"] .sk-ladder-title {
   font-family: var(--font-display, Georgia, serif); font-weight: 600;
-  font-size: 0.95rem;
+  font-size: var(--text-body);
   flex-shrink: 0;
 }
 html[data-skin="deep"] .sk-ladder-sub {
-  font-size: 0.7rem;
+  font-size: var(--text-micro);
   opacity: 0.72;
   min-width: 0;
 }
@@ -3437,7 +3437,7 @@ html[data-skin="deep"] .sk-ladder-pip {
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(4, 8, 15, 0.4);
-  font-size: 0.64rem;
+  font-size: var(--text-micro);
   font-style: normal;
   font-variant-numeric: tabular-nums;
   text-align: center;
@@ -4165,7 +4165,7 @@ html[data-skin="deep"] .hxb-tab {
   border: 1px solid rgba(220, 235, 242, 0.16);
   background: rgba(9, 19, 32, 0.7);
   color: inherit;
-  font-size: 0.8rem;
+  font-size: var(--text-footnote);
   opacity: 0.6;
   cursor: pointer;
   transition: opacity 200ms ease, border-color 200ms ease, background 200ms ease;
@@ -4186,7 +4186,7 @@ html[data-skin="deep"] .hxb-purse {
   border-radius: 999px;
   border: 1px solid rgba(220, 235, 242, 0.22);
   background: rgba(4, 8, 15, 0.6);
-  font-size: 0.95rem;
+  font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
 }
 
@@ -4226,12 +4226,12 @@ html[data-skin="deep"] .hxb-hero::before {
 @keyframes hxb-rings { from { transform: scale(0.94); } to { transform: scale(1.06); } }
 html[data-skin="deep"] .hxb-hero-text { position: absolute; left: 0.9rem; top: 0.8rem; right: 0.9rem; z-index: 1; }
 html[data-skin="deep"] .hxb-kicker {
-  font-size: 0.62rem;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  font-size: var(--text-footnote);
+  letter-spacing: normal;
+  text-transform: none;
   color: var(--hx-banner);
 }
-html[data-skin="deep"] .hxb-rule { margin: 0.15rem 0 0; font-size: 0.8rem; opacity: 0.9; }
+html[data-skin="deep"] .hxb-rule { margin: 0.15rem 0 0; font-size: var(--text-footnote); opacity: 0.9; }
 html[data-skin="deep"] .hxb-rule b { color: var(--hx-banner); font-weight: 600; }
 html[data-skin="deep"] .hxb-inky {
   position: relative;
@@ -4277,7 +4277,7 @@ html[data-skin="deep"] .hxb-plate-icon .hx-flask { font-size: 22px; }
 html[data-skin="deep"] .hxb-plate-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.15; }
 html[data-skin="deep"] .hxb-plate-name {
   font-family: var(--font-display, Georgia, serif); font-weight: 600;
-  font-size: 1.05rem;
+  font-size: var(--text-callout);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4286,9 +4286,9 @@ html[data-skin="deep"] .hxb-tag {
   flex-shrink: 0;
   padding: 0.12rem 0.45rem;
   border-radius: 999px;
-  font-size: 0.62rem;
+  font-size: var(--text-micro);
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   background: var(--hx-banner);
   color: #0a1620;
@@ -4301,7 +4301,7 @@ html[data-skin="deep"] .hx-stars {
   display: inline-flex;
   gap: 1px;
   color: var(--hx-color, #dcebf2);
-  font-size: 0.78rem;
+  font-size: var(--text-caption);
   line-height: 1;
 }
 html[data-skin="deep"] .hx-stars i { display: inline-block; font-style: normal; }
@@ -4319,7 +4319,7 @@ html[data-skin="deep"] .hxb-dots {
   grid-template-columns: 4.4rem 1fr auto;
   align-items: center;
   gap: 0.5rem;
-  font-size: 0.74rem;
+  font-size: var(--text-caption);
 }
 html[data-skin="deep"] .hxb-dots-label { opacity: 0.75; }
 html[data-skin="deep"] .hxb-dots-row { display: flex; align-items: center; gap: 4px; }
@@ -4390,10 +4390,10 @@ html[data-skin="deep"] .hxb-feat.is-path::after {
   position: absolute;
   right: 2px;
   top: -1px;
-  font-size: 0.6rem;
+  font-size: var(--text-micro);
   color: var(--sk-deep-lure, #ffd98a);
 }
-html[data-skin="deep"] .hxb-count { flex-shrink: 0; font-size: 0.82rem; font-variant-numeric: tabular-nums; opacity: 0.75; }
+html[data-skin="deep"] .hxb-count { flex-shrink: 0; font-size: var(--text-footnote); font-variant-numeric: tabular-nums; opacity: 0.75; }
 
 /* actions: icons bottom-left, pulls bottom-right, ×5 on the far right */
 html[data-skin="deep"] .hxb-actions {
@@ -4412,7 +4412,7 @@ html[data-skin="deep"] .hxb-icon {
   background: rgba(9, 19, 32, 0.7);
   color: inherit;
   font-family: var(--font-display, Georgia, serif);
-  font-size: 0.95rem;
+  font-size: var(--text-body);
   cursor: pointer;
 }
 html[data-skin="deep"] .hxb-draw {
@@ -4432,8 +4432,8 @@ html[data-skin="deep"] .hxb-draw.is-ten {
   border-color: var(--sk-deep-lure, #ffd98a);
   background: color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 18%, transparent);
 }
-html[data-skin="deep"] .hxb-draw-n { font-size: 0.95rem; }
-html[data-skin="deep"] .hxb-draw-cost { font-size: 0.76rem; opacity: 0.8; font-variant-numeric: tabular-nums; }
+html[data-skin="deep"] .hxb-draw-n { font-size: var(--text-body); }
+html[data-skin="deep"] .hxb-draw-cost { font-size: var(--text-caption); opacity: 0.8; font-variant-numeric: tabular-nums; }
 html[data-skin="deep"] .hxb-draw-cost.is-short { color: #ff9a8a; opacity: 1; }
 html[data-skin="deep"] .hxb-draw:disabled { opacity: 0.55; cursor: default; }
 
@@ -4532,9 +4532,9 @@ html[data-skin="deep"] .hxs-head {
   padding: 0.8rem 0.9rem 0.6rem 1.1rem;
   border-bottom: 1px solid rgba(42, 38, 32, 0.14);
 }
-html[data-skin="deep"] .hxs-head h2 { margin: 0; font-family: var(--font-display, Georgia, serif); font-weight: 600; font-size: 1.3rem; }
-html[data-skin="deep"] .hxs-close { background: none; border: 0; color: inherit; font-size: 1.1rem; padding: 0.3rem 0.5rem; cursor: pointer; }
-html[data-skin="deep"] .hxs-body { overflow-y: auto; padding: 0.7rem 1rem 1rem; font-size: 0.86rem; line-height: 1.45; }
+html[data-skin="deep"] .hxs-head h2 { margin: 0; font-family: var(--font-display, Georgia, serif); font-weight: 600; font-size: var(--text-title3); }
+html[data-skin="deep"] .hxs-close { background: none; border: 0; color: inherit; font-size: var(--text-callout); padding: 0.3rem 0.5rem; cursor: pointer; }
+html[data-skin="deep"] .hxs-body { overflow-y: auto; padding: 0.7rem 1rem 1rem; font-size: var(--text-footnote); line-height: 1.45; }
 html[data-skin="deep"] .hxs-tier { margin-bottom: 0.7rem; }
 html[data-skin="deep"] .hxs-bar {
   display: flex;
@@ -4546,7 +4546,7 @@ html[data-skin="deep"] .hxs-bar {
   color: #fff;
 }
 html[data-skin="deep"] .hxs-bar b { font-weight: 600; }
-html[data-skin="deep"] .hxs-bar span { margin-left: auto; font-variant-numeric: tabular-nums; font-size: 0.8rem; }
+html[data-skin="deep"] .hxs-bar span { margin-left: auto; font-variant-numeric: tabular-nums; font-size: var(--text-footnote); }
 html[data-skin="deep"] .hxs-bar .hx-stars { color: #fff; }
 html[data-skin="deep"] .hxs-items {
   display: grid;
@@ -4564,12 +4564,12 @@ html[data-skin="deep"] .hxs-items .hx-flask { font-size: 18px; }
 html[data-skin="deep"] .hxs-items li.is-potion { grid-column: 1 / -1; }
 html[data-skin="deep"] .hxs-items li.is-owned { opacity: 0.6; }
 html[data-skin="deep"] .hxs-items li i { margin-left: auto; font-style: normal; color: #2f7f5a; }
-html[data-skin="deep"] .hxs-items li em { margin-left: auto; flex-shrink: 0; font-style: normal; font-size: 0.78rem; opacity: 0.7; }
+html[data-skin="deep"] .hxs-items li em { margin-left: auto; flex-shrink: 0; font-style: normal; font-size: var(--text-caption); opacity: 0.7; }
 html[data-skin="deep"] .hxs-rules h3 {
   margin: 0.7rem 0 0.2rem;
-  font-size: 0.74rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  font-size: var(--text-footnote);
+  letter-spacing: normal;
+  text-transform: none;
   opacity: 0.7;
 }
 html[data-skin="deep"] .hxs-rules p { margin: 0.2rem 0; }
@@ -4581,15 +4581,15 @@ html[data-skin="deep"] .hxs-ramp {
   list-style: none;
   padding: 0;
   margin: 0.3rem 0;
-  font-size: 0.72rem;
+  font-size: var(--text-caption);
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
 html[data-skin="deep"] .hxs-ramp li { display: flex; flex-direction: column; padding: 0.2rem 0; border-radius: 6px; background: rgba(42, 38, 32, 0.07); }
-html[data-skin="deep"] .hxs-ramp li b { font-weight: 400; font-size: 0.62rem; color: inherit; opacity: 0.55; }
+html[data-skin="deep"] .hxs-ramp li b { font-weight: 400; font-size: var(--text-micro); color: inherit; opacity: 0.55; }
 html[data-skin="deep"] .hxs-ramp li.is-ramp { background: color-mix(in srgb, #e2b256 35%, transparent); }
 html[data-skin="deep"] .hxs-vow { margin-top: 0.8rem; font-weight: 600; }
-html[data-skin="deep"] .hxs-counters { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; margin-bottom: 0.5rem; font-size: 0.8rem; opacity: 0.85; }
+html[data-skin="deep"] .hxs-counters { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; margin-bottom: 0.5rem; font-size: var(--text-footnote); opacity: 0.85; }
 html[data-skin="deep"] .hxs-counters b { font-weight: 600; }
 html[data-skin="deep"] .hxs-filter { display: flex; gap: 0.3rem; margin-bottom: 0.5rem; }
 html[data-skin="deep"] .hxs-filter button {
@@ -4598,7 +4598,7 @@ html[data-skin="deep"] .hxs-filter button {
   border: 1px solid rgba(42, 38, 32, 0.25);
   background: none;
   color: inherit;
-  font-size: 0.78rem;
+  font-size: var(--text-caption);
   cursor: pointer;
 }
 html[data-skin="deep"] .hxs-filter button.is-on { background: #2a2620; color: #f3ecdc; border-color: #2a2620; }
@@ -4617,9 +4617,9 @@ html[data-skin="deep"] .hxs-run {
   position: absolute;
   left: 0.2rem;
   top: 0.2rem;
-  font-size: 0.66rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--text-footnote);
+  letter-spacing: normal;
+  text-transform: none;
   opacity: 0.6;
 }
 html[data-skin="deep"] .hxs-row img,
@@ -4627,9 +4627,9 @@ html[data-skin="deep"] .hxs-row .hx-swatch { width: 26px; height: 26px; object-f
 html[data-skin="deep"] .hxs-row .hx-flask { font-size: 18px; }
 html[data-skin="deep"] .hxs-row-name { color: color-mix(in srgb, var(--hx-color) 70%, #2a2620); font-weight: 600; }
 html[data-skin="deep"] .hxs-row.is-three .hxs-row-name { color: inherit; font-weight: 400; }
-html[data-skin="deep"] .hxs-row .hx-stars { font-size: 0.68rem; }
-html[data-skin="deep"] .hxs-row-tag { font-size: 0.72rem; opacity: 0.75; font-variant-numeric: tabular-nums; }
-html[data-skin="deep"] .hxs-row-g { grid-column: 2 / -1; font-size: 0.66rem; letter-spacing: 0.08em; text-transform: uppercase; color: #8a5a12; }
+html[data-skin="deep"] .hxs-row .hx-stars { font-size: var(--text-micro); }
+html[data-skin="deep"] .hxs-row-tag { font-size: var(--text-caption); opacity: 0.75; font-variant-numeric: tabular-nums; }
+html[data-skin="deep"] .hxs-row-g { grid-column: 2 / -1; font-size: var(--text-footnote); letter-spacing: normal; text-transform: none; color: #8a5a12; }
 html[data-skin="deep"] .hxs-empty { text-align: center; opacity: 0.6; }
 
 /* ---- the door and the run on a screen bigger than a phone -------------- */
@@ -4637,23 +4637,23 @@ html[data-skin="deep"] .hxs-empty { text-align: center; opacity: 0.6; }
   html[data-skin="deep"] .hxb { max-width: min(46rem, 92vw); gap: 0.8rem; }
   html[data-skin="deep"] .hxb-hero { min-height: clamp(320px, 48vh, 560px); border-radius: 22px; }
   html[data-skin="deep"] .hxb-inky { width: max(160px, calc(clamp(220px, 34vmin, 420px) * var(--inky-scale, 1))); }
-  html[data-skin="deep"] .hxb-plate-name { font-size: 1.3rem; }
-  html[data-skin="deep"] .hxb-rule { font-size: 0.95rem; }
-  html[data-skin="deep"] .hxb-tab { font-size: 0.95rem; padding: 0.45rem 0.8rem; }
+  html[data-skin="deep"] .hxb-plate-name { font-size: var(--text-title3); }
+  html[data-skin="deep"] .hxb-rule { font-size: var(--text-body); }
+  html[data-skin="deep"] .hxb-tab { font-size: var(--text-body); padding: 0.45rem 0.8rem; }
   html[data-skin="deep"] .hxb-tab img,
   html[data-skin="deep"] .hxb-tab .hx-swatch { width: 36px; height: 36px; }
-  html[data-skin="deep"] .hxb-dots { font-size: 0.86rem; }
+  html[data-skin="deep"] .hxb-dots { font-size: var(--text-footnote); }
   html[data-skin="deep"] .hxb-dots-row i { width: 12px; height: 12px; }
   html[data-skin="deep"] .hxb-draw { padding: 0.9rem 0.8rem; border-radius: 18px; }
-  html[data-skin="deep"] .hxb-draw-n { font-size: 1.15rem; }
-  html[data-skin="deep"] .hxb-draw-cost { font-size: 0.9rem; }
+  html[data-skin="deep"] .hxb-draw-n { font-size: var(--text-callout); }
+  html[data-skin="deep"] .hxb-draw-cost { font-size: var(--text-body); }
   html[data-skin="deep"] .hxb-icon { width: 48px; height: 48px; }
   /* the run, at the size of the door it came from */
-  html[data-skin="deep"] .hx-name { font-size: 1.9rem; }
-  html[data-skin="deep"] .hx-tier { font-size: 0.86rem; }
+  html[data-skin="deep"] .hx-name { font-size: var(--text-title1); }
+  html[data-skin="deep"] .hx-tier { font-size: var(--text-footnote); }
   html[data-skin="deep"] .hx-card { padding: 2rem 2.6rem 1.6rem; border-radius: 26px; }
-  html[data-skin="deep"] .hx-summary-title { font-size: 1.6rem; }
-  html[data-skin="deep"] .hx-done { padding: 0.85rem 1.5rem; font-size: 1.05rem; }
+  html[data-skin="deep"] .hx-summary-title { font-size: var(--text-title2); }
+  html[data-skin="deep"] .hx-done { padding: 0.85rem 1.5rem; font-size: var(--text-callout); }
 }
 @media (min-width: 900px) and (orientation: landscape) {
   html[data-skin="deep"] .hxb {
@@ -4700,9 +4700,9 @@ html[data-skin="deep"] .hx-plate { display: flex; align-items: center; gap: 0.5r
 html[data-skin="deep"] .hx-badge {
   padding: 0.14rem 0.5rem;
   border-radius: 999px;
-  font-size: 0.64rem;
+  font-size: var(--text-micro);
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   background: rgba(220, 235, 242, 0.18);
   color: #dcebf2;
@@ -4713,8 +4713,8 @@ html[data-skin="deep"] .hx-badge.is-new { background: var(--hx-color); color: #0
   from { opacity: 0; transform: scale(1.6); }
   to { opacity: 1; transform: none; }
 }
-html[data-skin="deep"] .hx-card .hx-stars { font-size: 1.15rem; gap: 3px; }
-html[data-skin="deep"] .hx-pips { display: inline-flex; align-items: center; gap: 4px; margin-top: 0.15rem; font-size: 0.72rem; opacity: 0.85; }
+html[data-skin="deep"] .hx-card .hx-stars { font-size: var(--text-callout); gap: 3px; }
+html[data-skin="deep"] .hx-pips { display: inline-flex; align-items: center; gap: 4px; margin-top: 0.15rem; font-size: var(--text-caption); opacity: 0.85; }
 html[data-skin="deep"] .hx-pips i { width: 18px; height: 6px; border-radius: 3px; background: rgba(220, 235, 242, 0.18); }
 html[data-skin="deep"] .hx-pips i.is-on { background: var(--hx-color); }
 html[data-skin="deep"] .hx-pips i.is-up { animation: hx-pip-up 600ms 500ms ease-out both; }
@@ -4769,22 +4769,22 @@ html[data-skin="deep"] .hx-cell button:disabled { cursor: default; }
 html[data-skin="deep"] .hx-cell img,
 html[data-skin="deep"] .hx-cell .hx-swatch { width: 72%; height: auto; aspect-ratio: 1; object-fit: contain; }
 html[data-skin="deep"] .hx-cell .hx-flask { font-size: clamp(26px, 6vmin, 48px); }
-html[data-skin="deep"] .hx-cell .hx-stars { font-size: 0.62rem; }
-html[data-skin="deep"] .hx-cell-name { font-size: 0.62rem; line-height: 1.1; text-align: center; }
+html[data-skin="deep"] .hx-cell .hx-stars { font-size: var(--text-micro); }
+html[data-skin="deep"] .hx-cell-name { font-size: var(--text-micro); line-height: 1.1; text-align: center; }
 html[data-skin="deep"] .hx-cell-ribbon {
   position: absolute;
   left: 0;
   top: 0.35rem;
   padding: 0.08rem 0.35rem;
   border-radius: 0 6px 6px 0;
-  font-size: 0.54rem;
+  font-size: var(--text-micro);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   background: rgba(220, 235, 242, 0.18);
 }
 html[data-skin="deep"] .hx-cell-ribbon.is-new { background: var(--hx-color); color: #0a1620; font-weight: 700; }
 html[data-skin="deep"] .hx-summary-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.3rem; list-style: none; padding: 0; margin: 0; }
-html[data-skin="deep"] .hx-summary-chips li { padding: 0.16rem 0.55rem; border-radius: 999px; border: 1px solid rgba(220, 235, 242, 0.25); font-size: 0.72rem; }
+html[data-skin="deep"] .hx-summary-chips li { padding: 0.16rem 0.55rem; border-radius: 999px; border: 1px solid rgba(220, 235, 242, 0.25); font-size: var(--text-caption); }
 html[data-skin="deep"] .hx-done.is-again {
   border-color: var(--sk-deep-lure, #ffd98a);
   background: color-mix(in srgb, var(--sk-deep-lure, #ffd98a) 18%, transparent);
