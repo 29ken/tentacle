@@ -23,9 +23,9 @@
 /* ---- 1. Re-registers: the new UI reads as a different app ---------------- */
 
 html[data-skin] {
-  /* Working sans (the OS voice — SF on iOS); the serif stays for ceremony. */
-  --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-brand: system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Text is the app-wide face (styles.css --font-text); only the wordmark
+     differs — the skin's serif. */
+  --font-brand: "Instrument Serif", Georgia, serif;
 
   /* Softer, larger shape scale. */
   --shape-s: 12px;
@@ -182,7 +182,7 @@ html[data-skin] .segmented {
 }
 
 .sk-wordmark {
-  font-family: var(--font-display);
+  font-family: var(--font-brand);
   font-size: 1.5rem;
   letter-spacing: 0.01em;
   color: var(--md-on-surface);
@@ -293,7 +293,7 @@ html[data-skin] .segmented {
 .sk-empty-sea-title {
   font-family: var(--font-display);
   font-size: 1.6875rem;
-  font-weight: 400;
+  font-weight: 600;
   line-height: 1.15;
   color: var(--md-on-surface);
 }
@@ -342,7 +342,7 @@ html[data-skin] .segmented {
   margin: 0;
   font-family: var(--font-display);
   font-size: 1.875rem;
-  font-weight: 400;
+  font-weight: 600;
   line-height: 1.1;
   color: var(--md-on-surface);
 }
@@ -843,7 +843,7 @@ button.sk-plan-seg {
   border-radius: var(--shape-m);
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--accent);
-  font-family: var(--font-display);
+  font-family: var(--font-display); font-weight: 600;
   font-size: 2rem;
   overflow: hidden;
 }
@@ -913,7 +913,7 @@ button.sk-plan-seg {
   color: var(--accent-text);
 }
 .sk-spot-title {
-  font-family: var(--font-display);
+  font-family: var(--font-display); font-weight: 600;
   font-size: 1.25rem;
   line-height: 1.2;
   white-space: nowrap;
@@ -1127,7 +1127,7 @@ button.sk-plan-seg {
   margin: 0;
   font-family: var(--font-display);
   font-size: 1.75rem;
-  font-weight: 400;
+  font-weight: 600;
   color: var(--md-on-surface);
 }
 
