@@ -245,6 +245,45 @@ describe("the text-size setting", () => {
 });
 
 /**
+ * The type scale. Every text size in the three sheets is one of the nine
+ * `--text-*` steps declared in styles.css — the app had drifted to 111 distinct
+ * sizes, a hair apart, and a screen built from 0.82rem next to 0.85rem next to
+ * 0.86rem reads as clutter even when nobody can say why. What may stay off the
+ * scale: a viewport-fitted clamp(), a size relative to its parent (em / %), the
+ * root text-size rule, the customize rail's own px variable, and the px glyphs
+ * the test above already allows.
+ */
+describe("the type scale", () => {
+  const STEPS = ["micro", "caption", "footnote", "body", "callout", "title3", "title2", "title1", "display"];
+  it("declares every step once, in rem", () => {
+    for (const s of STEPS) {
+      expect(CSS.match(new RegExp(`--text-${s}:\\s*[\\d.]+rem;`, "g"))?.length).toBe(1);
+    }
+  });
+  for (const [name, css] of [
+    ["styles.css", CSS],
+    ["skins/skins.css", SKINS],
+    ["skins/deep.css", DEEP],
+  ] as const) {
+    it(`keeps every font-size in ${name} on the scale`, () => {
+      const off = [...css.matchAll(/font-size:\s*([^;}\n]+)/g)]
+        .map((m) => m[1].trim())
+        .filter(
+          (v) =>
+            !new RegExp(`^var\\(--text-(${STEPS.join("|")})\\)$`).test(v) &&
+            !/^clamp\(/.test(v) &&
+            !/^[\d.]+(em|%)$/.test(v) &&
+            !/^(inherit|calc\(100% \* min\(var\(--text-scale)/.test(v) &&
+            !/var\(--cust-text/.test(v) &&
+            !/^calc\(1\.1rem \+ \(var\(--n\)/.test(v) &&
+            !/^[\d.]+px$/.test(v),
+        );
+      expect(off).toEqual([]);
+    });
+  }
+});
+
+/**
  * A token that nothing declares.
  *
  * `var(--x)` with no fallback and no declaration anywhere is not an error the
