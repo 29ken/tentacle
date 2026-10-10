@@ -41,7 +41,7 @@
     "@types/three": "^0.186.0",
     "firebase": "^12.19.0",
     "opensheetmusicdisplay": "^2.2.0",
-    "pdfjs-dist": "^6.3.289",
+    "pdfjs-dist": "^6.4.299",
     "pitchy": "^4.1.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -53,12 +53,12 @@
     "@playwright/test": "^1.63.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^6.1.1",
+    "@vitejs/plugin-react": "^6.1.2",
     "concurrently": "^10.0.3",
     "esbuild": "^0.28.2",
     "playwright": "^1.60.0",
     "typescript": "^6.0.3",
-    "vite": "^8.3.2",
+    "vite": "^8.3.3",
     "vitest": "^5.0.3"
   }
 }
