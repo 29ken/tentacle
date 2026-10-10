@@ -9,13 +9,13 @@ Description: >
 Parameters:
   CloudflaredImage:
     Type: String
-    Default: cloudflare/cloudflared:2026.9.1
+    Default: cloudflare/cloudflared:2026.9.3
     Description: >
       The tunnel sidecar image, pinned. It is as Essential as the API container — if it
       does not start, nothing reaches the service — and on ':latest' every task restart
       was a silent upgrade to whatever Cloudflare had published that morning, with no
       record of which version the last good deploy ran. 2026.8.3 (2026-08-31) is what
-      ':latest' resolved to when this was pinned; 2026.9.1 followed Dependabot's #1026. Moving it
+      ':latest' resolved to when this was pinned; 2026.9.1 followed Dependabot's #1026, 2026.9.3 its #1103. Moving it
       is a one-line edit here plus a stack update. Dependabot proposes the move: it
       watches infra/aws/pins/cloudflared.Dockerfile, and a test keeps this default
       equal to that file's FROM line, so a bump PR stays red until both agree.

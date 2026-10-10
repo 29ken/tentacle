@@ -89,6 +89,12 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **cloudflared 2026.9.1 → 2026.9.3 — STACK `tentacle-ecs` (branch `infra`).** Dependabot's
+      #1103 moved the pin file; `ecs.yaml`'s `CloudflaredImage` default follows it here.
+      The usual stack update; the sidecar restarts on the new tag. **Verify:**
+      `aws ecs describe-task-definition --task-definition tentacle-api --query
+      'taskDefinition.containerDefinitions[?name==`cloudflared`].image'` shows `2026.9.3`
+      and `GET /v1/health` answers through the tunnel.
 - [ ] **numpy 2.5.3 · boto3 1.43.96 · google-genai 2.24 — IMAGE (Dependabot #1094, lock
       regenerated in the 3.12 image).** The first library bump the Python 3.12 move
       unblocked; the scoring/compare suites pass on it. Rides the next image roll. No stack,
