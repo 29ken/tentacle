@@ -89,6 +89,10 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **google-auth 2.59.1 → 2.60.0 — IMAGE (Dependabot #1114's good half, lock regenerated in
+      the 3.12 image).** Its partner tenacity 9.2 is google-genai's ceiling and is floored in
+      `dependabot.yml`. Rides the next image roll. No stack, no migration. **Verify:**
+      `docker run --rm --entrypoint pip <image> show google-auth | grep Version` → `2.60.0`.
 - [ ] **fastapi 0.142.2 · uvicorn 0.54 · anthropic 1.11 · google-genai 2.28 — IMAGE (Dependabot
       #1111, lock regenerated in the 3.12 image).** The grouped python bump of 2026-10-06
       (psycopg 3.3.6, psycopg-pool 3.3.3, google-auth 2.59.1, boto3 1.43.108, cryptography
