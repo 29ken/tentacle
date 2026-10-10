@@ -245,6 +245,99 @@ describe("the text-size setting", () => {
 });
 
 /**
+ * The type scale. Every text size in the three sheets is one of the nine
+ * `--text-*` steps declared in styles.css — the app had drifted to 111 distinct
+ * sizes, a hair apart, and a screen built from 0.82rem next to 0.85rem next to
+ * 0.86rem reads as clutter even when nobody can say why. What may stay off the
+ * scale: a viewport-fitted clamp(), a size relative to its parent (em / %), the
+ * root text-size rule, the customize rail's own px variable, and the px glyphs
+ * the test above already allows.
+ */
+describe("the type scale", () => {
+  const STEPS = ["micro", "caption", "footnote", "body", "callout", "title3", "title2", "title1", "display"];
+  it("declares every step once, in rem", () => {
+    for (const s of STEPS) {
+      expect(CSS.match(new RegExp(`--text-${s}:\\s*[\\d.]+rem;`, "g"))?.length).toBe(1);
+    }
+  });
+  for (const [name, css] of [
+    ["styles.css", CSS],
+    ["skins/skins.css", SKINS],
+    ["skins/deep.css", DEEP],
+  ] as const) {
+    it(`keeps every font-size in ${name} on the scale`, () => {
+      const off = [...css.matchAll(/font-size:\s*([^;}\n]+)/g)]
+        .map((m) => m[1].trim())
+        .filter(
+          (v) =>
+            !new RegExp(`^var\\(--text-(${STEPS.join("|")})\\)$`).test(v) &&
+            !/^clamp\(/.test(v) &&
+            !/^[\d.]+(em|%)$/.test(v) &&
+            !/^(inherit|calc\(100% \* min\(var\(--text-scale)/.test(v) &&
+            !/var\(--cust-text/.test(v) &&
+            !/^calc\(1\.1rem \+ \(var\(--n\)/.test(v) &&
+            !/^[\d.]+px$/.test(v),
+        );
+      expect(off).toEqual([]);
+    });
+  }
+});
+
+/**
+ * Corners and spacing. Corners come from the --shape-* scale (xs/s/m/l/xl/full;
+ * The Deep scales the same names up); spacing sits on a 4px grid. Before this,
+ * 55 corner values and ~650 off-grid gaps and paddings (6, 10, 14, 18…) made
+ * neighbouring cards and rows disagree by a pixel or two everywhere.
+ *
+ * Out of scope on purpose: drawn shapes (multi-value or % corners), circles,
+ * hairline rounding ≤3px, em / calc math, and rules whose spacing is measured or
+ * mirrored by code or art — the score reader, OMR, page turning, the live stage,
+ * the Hatchery and Inky, the app shell and tab bar, form-control centring.
+ */
+describe("corners and spacing", () => {
+  const GEOMETRY = ["score", "sheet", "reader", "flip", "page-", "pages", "stage", "omr", "scan", "organizer",
+    "pdf", "osmd", "staff", "notation", "turn", "marks", "annot", "pen-", "eraser", "lasso", "hx", "inky", "den-",
+    "egg", "cer-", "app-shell", "bottom-nav", "boot", "fs-", "fullscreen", "immersive", "cursor", "perform",
+    "needle", "dial", "gauge", "pendulum", "hatch", "gate", "waveform", "spectro", "heatmap", "timeline-track",
+    "range", "thumb", "track"];
+  const rules = (css: string) =>
+    [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+      sel: m[1].replace(/[\s\S]*\*\//, "").replace(/\s+/g, " ").trim().toLowerCase(),
+      body: m[2],
+    }));
+  for (const [name, css] of [
+    ["styles.css", CSS],
+    ["skins/skins.css", SKINS],
+    ["skins/deep.css", DEEP],
+  ] as const) {
+    it(`keeps every single-value corner in ${name} on the --shape-* scale`, () => {
+      const off = rules(css).flatMap(({ sel, body }) =>
+        [...body.matchAll(/border-radius:\s*([^;}]+)/g)]
+          .map((m) => m[1].trim())
+          .filter((v) => /^[\d.]+px$/.test(v) && parseFloat(v) > 3)
+          .map((v) => `${sel} → ${v}`),
+      );
+      expect(off).toEqual([]);
+    });
+    it(`keeps spacing in ${name} on the 4px grid`, () => {
+      const prop = /(?:padding|margin)(?:-[a-z-]+)?\s*:\s*([^;}]+)|(?:row-|column-)?gap\s*:\s*([^;}]+)/g;
+      const off = rules(css)
+        .filter(({ sel }) => !sel.startsWith("@") && !GEOMETRY.some((k) => sel.includes(k)))
+        .flatMap(({ sel, body }) =>
+          [...body.matchAll(prop)]
+            .map((m) => (m[1] ?? m[2]).trim())
+            .filter((v) => !(v.startsWith("calc(") && !v.includes("env(")))
+            .flatMap((v) => [...v.matchAll(/-?([\d.]+)(px|rem)\b/g)])
+            .map((t) => (t[2] === "rem" ? parseFloat(t[1]) * 16 : parseFloat(t[1])))
+            .filter((px) => px >= 3.75 && Math.abs(px / 4 - Math.round(px / 4)) > 1e-6)
+            .map((px) => `${sel} → ${px}px`),
+        );
+      expect(off).toEqual([]);
+    });
+  }
+});
+
+/**
  * A token that nothing declares.
  *
  * `var(--x)` with no fallback and no declaration anywhere is not an error the
