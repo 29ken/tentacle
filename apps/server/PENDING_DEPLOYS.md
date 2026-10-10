@@ -89,6 +89,18 @@ it can actually decide:
 
 ### Dark — merged, not live
 
+- [ ] **fastapi 0.142.2 · uvicorn 0.54 · anthropic 1.11 · google-genai 2.28 — IMAGE (Dependabot
+      #1111, lock regenerated in the 3.12 image).** The grouped python bump of 2026-10-06
+      (psycopg 3.3.6, psycopg-pool 3.3.3, google-auth 2.59.1, boto3 1.43.108, cryptography
+      50.0.2 alongside; the fresh resolve also moves numba 0.68 / llvmlite 0.50). Rides the
+      next image roll. No stack, no migration. **Verify:** `docker run --rm --entrypoint pip
+      <image> show fastapi | grep Version` → `0.142.2`.
+- [ ] **cloudflared 2026.9.1 → 2026.9.3 — STACK `tentacle-ecs` (branch `infra`).** Dependabot's
+      #1103 moved the pin file; `ecs.yaml`'s `CloudflaredImage` default follows it here.
+      The usual stack update; the sidecar restarts on the new tag. **Verify:**
+      `aws ecs describe-task-definition --task-definition tentacle-api --query
+      'taskDefinition.containerDefinitions[?name==`cloudflared`].image'` shows `2026.9.3`
+      and `GET /v1/health` answers through the tunnel.
 - [ ] **numpy 2.5.3 · boto3 1.43.96 · google-genai 2.24 — IMAGE (Dependabot #1094, lock
       regenerated in the 3.12 image).** The first library bump the Python 3.12 move
       unblocked; the scoring/compare suites pass on it. Rides the next image roll. No stack,
