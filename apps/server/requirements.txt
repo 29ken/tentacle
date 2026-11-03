@@ -22,24 +22,24 @@
 # PENDING_DEPLOYS.md.
 
 # Core API
-fastapi==0.142.2
+fastapi==0.162.0
 uvicorn[standard]==0.54.0
-pydantic==2.13.5
+pydantic==2.14.2
 python-multipart==0.0.32      # multipart/form-data uploads (recordings + scores)
 psycopg[binary,pool]==3.3.6   # Postgres driver + connection pool (see app/db_pg.py)
 psycopg-pool==3.3.3           # the `pool` extra above resolves this separately — pinned
                               # so the pool that fronts Aurora can't change under a rebuild
 
 # MusicXML + library
-music21==10.5.0              # MusicXML parse/normalize (scoring + library timelines)
-google-auth==2.60.0          # verify Google Sign-In ID tokens (/community/oauth/google); lazily imported, only needed when Google sign-in is configured
+music21==10.5.2              # MusicXML parse/normalize (scoring + library timelines)
+google-auth==2.62.0          # verify Google Sign-In ID tokens (/community/oauth/google); lazily imported, only needed when Google sign-in is configured
                              # Floor is set by google-genai below (google-auth[requests]>=2.56), so the two move together.
-boto3==1.43.108               # S3 for imported PDF scans (app/library/scanstore.py); lazily imported, only needed when TENTACLE_SCAN_BUCKET is set
+boto3==1.43.123               # S3 for imported PDF scans (app/library/scanstore.py); lazily imported, only needed when TENTACLE_SCAN_BUCKET is set
 
 # Score-based intonation scoring (adapted from 29ken/main-tentacles)
 librosa==0.11.0              # pYIN pitch detection + onset detection; chroma + DTW (compare)
 soundfile==0.14.0            # WAV/AIFF I/O for librosa + sample generation
-numpy==2.5.3                 # array ops for the scoring/compare pipelines
+numpy==2.5.4                 # array ops for the scoring/compare pipelines
 # Optional, self-disabling neural pitch detectors (see app/scoring/pitch_detectors.py).
 # Both are probed at runtime and fall back when absent, so neither is required.
 #
@@ -59,7 +59,7 @@ numpy==2.5.3                 # array ops for the scoring/compare pipelines
 # settled behaviour in the 1.x line. Now pinned outright, which is the same argument
 # taken to its conclusion — an image rebuild could otherwise resolve to an SDK that
 # handles a truncated/thinking response differently.
-google-genai==2.28.0      # /lessons/process summary via Gemini (default when GEMINI_API_KEY set)
+google-genai==2.34.0      # /lessons/process summary via Gemini (default when GEMINI_API_KEY set)
 anthropic==1.11.0        # …or via Claude (when ANTHROPIC_API_KEY set); self-disables without a key
 
 # Push notifications (APNs). Both are OPTIONAL and probed at runtime — without
@@ -72,5 +72,5 @@ cryptography==50.0.2
 h2==4.4.1                 # httpx HTTP/2 transport (APNs speaks HTTP/2 only)
 
 # Dev/test
-pytest==9.1.1
+pytest==9.2.0
 httpx==0.28.1             # FastAPI TestClient transport (also Gladia HTTP in lessons)
